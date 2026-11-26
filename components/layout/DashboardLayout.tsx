@@ -19,6 +19,9 @@ import styles from './DashboardLayout.module.css';
 import { Button } from '../ui';
 import { ConnectionBanner } from '../ui/ConnectionBanner';
 import { SettingsModal } from './SettingsModal';
+import dynamic from 'next/dynamic';
+
+const DrawingStudio = dynamic(() => import('../draw/DrawingStudio').then((m) => m.DrawingStudio), { ssr: false });
 import { HomeLeftPanel } from '../dashboard/HomeLeftPanel';
 import { PipelineStatusCard } from '../dashboard/PipelineStatusCard';
 import { ThreeDViewer } from '../dashboard/ThreeDViewer';
@@ -216,69 +219,6 @@ export function DashboardLayout() {
   const [showTemplates, setShowTemplates] = useState(false);
   const [show3DScene, setShow3DScene] = useState(false);
   const [drawOpen, setDrawOpen] = useState(false);
-  const [drawTool, setDrawTool] = useState('brush');
-  const [drawColor, setDrawColor] = useState('#ffffff');
-  const [drawSize, setDrawSize] = useState(8);
-  const [drawBgColor, setDrawBgColor] = useState('#1a1a2e');
-  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
-  const drawCanvasWidth = 1000;
-  const isDrawingRef = useRef(false);
-
-  const handleDrawStart = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    isDrawingRef.current = true;
-    const canvas = drawCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (drawCanvasWidth / rect.width);
-    const y = (e.clientY - rect.top) * (400 / rect.height);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.strokeStyle = drawTool === 'eraser' ? drawBgColor : drawColor;
-    ctx.lineWidth = drawSize;
-    ctx.lineCap = 'round';
-  };
-
-  const handleDrawMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current) return;
-    const canvas = drawCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (drawCanvasWidth / rect.width);
-    const y = (e.clientY - rect.top) * (400 / rect.height);
-    ctx.lineTo(x, y);
-    ctx.stroke();
-  };
-
-  const handleDrawEnd = () => {
-    isDrawingRef.current = false;
-  };
-
-  const handleClearCanvas = () => {
-    const canvas = drawCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.fillStyle = drawBgColor;
-    ctx.fillRect(0, 0, drawCanvasWidth, 400);
-  };
-
-  const handleExportDrawing = () => {
-    const canvas = drawCanvasRef.current;
-    if (!canvas) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    setGeneratedImages(prev => [{
-      id: `draw-${Date.now()}`,
-      dataUrl,
-      prompt: 'Hand-drawn composition',
-      seed: undefined,
-      assetId: undefined,
-      createdAt: Date.now(),
-    }, ...prev]);
-  };
   const [triggerNewProject, setTriggerNewProject] = useState(0);
   const [activeToolbarAction, setActiveToolbarAction] = useState<string>('');
 
@@ -611,7 +551,6 @@ export function DashboardLayout() {
       case 'picker':
       case 'pointer':
         setDrawOpen(true);
-        setDrawTool(id);
         break;
       case 'export': {
         const recent = useProjectsStore.getState().projects[0];
@@ -879,47 +818,21 @@ export function DashboardLayout() {
           )}
 
           {/* ── DRAW BOARD — opens when draw tools selected ────── */}
-          {drawOpen && (
-            <div id="draw-board-panel" className={styles.drawPanel}>
-              <div className={styles.drawToolbar}>
-                {[
-                  { id: 'brush', label: 'Brush', icon: <Pencil size={13} /> },
-                  { id: 'eraser', label: 'Eraser', icon: <Eraser size={13} /> },
-                ].map(t => (
-                  <button key={t.id} title={t.label}
-                    className={`${styles.drawToolBtn} ${drawTool === t.id ? styles.drawToolActive : ''}`}
-                    onClick={() => setDrawTool(t.id)}>
-                    {t.icon}
-                  </button>
-                ))}
-                <input type="color" className={styles.drawColorPicker} value={drawColor}
-                  onChange={e => setDrawColor(e.target.value)} title="Brush color" />
-                <input type="range" className={styles.drawSizeSlider} min={2} max={40} value={drawSize}
-                  onChange={e => setDrawSize(Number(e.target.value))} title={`Size: ${drawSize}px`} />
-                <span className={styles.drawSizeLabel}>{drawSize}px</span>
-                <div className={styles.drawToolDivider} />
-                <button className={styles.drawToolBtn} onClick={handleClearCanvas} title="Clear canvas">
-                  <Eraser size={13} />
-                </button>
-                <button className={`${styles.drawToolBtn} ${styles.drawExportBtn}`}
-                  onClick={handleExportDrawing} title="Add drawing to results">
-                  <Sparkles size={13} /> Add to Results
-                </button>
-                <button className={styles.drawCloseBtn} onClick={() => setDrawOpen(false)} title="Close draw board">✕</button>
-              </div>
-              <canvas
-                ref={drawCanvasRef}
-                width={drawCanvasWidth}
-                height={400}
-                className={styles.drawCanvas}
-                style={{ background: drawBgColor }}
-                onMouseDown={handleDrawStart}
-                onMouseMove={handleDrawMove}
-                onMouseUp={handleDrawEnd}
-                onMouseLeave={handleDrawEnd}
-              />
-            </div>
-          )}
+          {/* Drawing Studio (components/draw) replaces the inline board: brushes, layers, text, AI fill. */}
+          <DrawingStudio
+            open={drawOpen}
+            onClose={() => setDrawOpen(false)}
+            initial={{ name: 'Drawing', width: 1600, height: 1000, source: { kind: 'home' } }}
+            applyLabel="Add to results"
+            onApply={({ png }) => {
+              setGeneratedImages(prev => [{
+                id: `draw-${Date.now()}`, dataUrl: png, prompt: 'Hand-drawn composition',
+                seed: undefined, assetId: undefined, createdAt: Date.now(),
+              }, ...prev]);
+              setDrawOpen(false);
+            }}
+            onOpenSettings={() => { setSettingsTab('api'); setSettingsOpen(true); }}
+          />
 
           {/* ── QUICK-CREATE HERO — compact by default ────────── */}
           {heroExpanded && <section id="creation-hero-section-main" className={`${styles.hero} ${styles.heroExpanded}`}>

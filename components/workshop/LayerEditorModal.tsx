@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X, MousePointer2, Square, Circle, MoveUpRight, Type as TypeIcon,
-  Scan, Ban, Image as ImageIcon, Layers as LayersIcon, Pencil,
+  Scan, Ban, Image as ImageIcon, Layers as LayersIcon, Pencil, Brush,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import type { AssetLayer, LayerKind, ShapeKind } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { LayersPanelBody, activeVariantOf } from './LayerSystem';
 import styles from './WorkshopFlow.module.css';
+
+const DrawingStudio = dynamic(() => import('../draw/DrawingStudio').then((m) => m.DrawingStudio), { ssr: false });
+
+/** Which Drawing Studio document belongs to a node version, so reopening restores its editable layers. */
+const studioDocKey = (nodeId: string, variantId: string) => `ars-draw-variant-doc:${nodeId}:${variantId}`;
 
 type Tool =
   | { id: 'select' }
@@ -41,6 +47,7 @@ export const LayerEditorModal: React.FC = () => {
   const [tool, setTool] = useState<Tool>({ id: 'select' });
   const [inkColor, setInkColor] = useState('#ff4d6d');
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const [frame, setFrame] = useState({ w: 0, h: 0 });
   const stageRef = useRef<HTMLDivElement>(null);
@@ -193,6 +200,15 @@ export const LayerEditorModal: React.FC = () => {
             <span className={styles.editorTitle} title={`${node.title} — v${variant.version ?? 1} · ${variant.label}`}>
               {node.title} — v{variant.version ?? 1} · {variant.label}
             </span>
+            <button
+              type="button"
+              className={styles.editorToolBtn}
+              onClick={() => setStudioOpen(true)}
+              title="Open in Drawing Studio — brushes, layers, text, AI fill"
+              aria-label="Open in Drawing Studio"
+            >
+              <Brush size={14} /> <span style={{ marginLeft: 4 }}>Drawing Studio</span>
+            </button>
             <button className={styles.inspectorClose} onClick={closeEditor} title="Close editor">
               <X size={16} />
             </button>
@@ -347,6 +363,31 @@ export const LayerEditorModal: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <DrawingStudio
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        initial={{
+          docId: typeof window !== 'undefined' ? localStorage.getItem(studioDocKey(node.id, variant.id)) ?? undefined : undefined,
+          backgroundImage: variant.image || undefined,
+          width: natural.w || 1600,
+          height: natural.h || 1000,
+          name: `${node.title} — v${variant.version ?? 1}`,
+          source: { kind: 'node-variant', nodeId: node.id, variantId: variant.id },
+        }}
+        applyLabel="Apply to this version"
+        onApply={({ png, doc }) => {
+          try { localStorage.setItem(studioDocKey(node.id, variant.id), doc.id); } catch { /* quota: the doc stays in IndexedDB */ }
+          // The studio's flattened result lands as one full-frame image layer; the original picture is untouched.
+          const existing = (variant.layers ?? []).find((l) => l.kind === 'image' && l.name === 'Drawing Studio');
+          if (existing) updateLayer(node.id, variant.id, existing.id, { image: png, x: 0, y: 0, w: 1, h: 1 });
+          else {
+            const layer = addLayer(node.id, variant.id, 'image', { image: png, name: 'Drawing Studio', x: 0, y: 0, w: 1, h: 1 });
+            setSelectedLayerId(layer.id);
+          }
+          setStudioOpen(false);
+        }}
+      />
 
       <input
         ref={fileRef}

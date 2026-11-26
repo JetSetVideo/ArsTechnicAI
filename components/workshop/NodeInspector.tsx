@@ -10,6 +10,9 @@ import { nodeIcon } from './PipelineNodeCard';
 import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from './LayerSystem';
 import { RetouchPanel } from './RetouchPanel';
 import styles from './WorkshopFlow.module.css';
+import dynamic from 'next/dynamic';
+
+const DrawingStudio = dynamic(() => import('../draw/DrawingStudio').then((m) => m.DrawingStudio), { ssr: false });
 
 interface Props {
   node: PipelineNode;
@@ -205,6 +208,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const stage = STAGES[node.stage];
   const isRunning = node.status === 'running';
   const [tab, setTab] = useState<'params' | 'retouch' | 'layers' | 'info'>('params');
+  const [studioOpen, setStudioOpen] = useState(false);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   // Accordion: first section open, the rest collapsed — long forms stay scannable
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
@@ -272,8 +276,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         <button className={`${styles.deckTab} ${tab === 'info' ? styles.deckTabActive : ''}`} onClick={() => setTab('info')}>
           <Info size={11} /> Info
         </button>
-        {variant?.image && (
-          <button className={styles.layerIconBtn} title="Open full layer editor" onClick={() => openEditor(node.id)}>
+        {variant && (
+          <button className={styles.layerIconBtn} title="Open full layer editor" aria-label="Open full layer editor" onClick={() => openEditor(node.id)}>
             <Maximize2 size={12} />
           </button>
         )}
@@ -308,8 +312,25 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
               />
             </>
           ) : (
-            <div className={styles.layerEmptyHint}>Generate or import first — layers attach to a result.</div>
+            <div className={styles.layerEmptyHint}>
+              Generate or import first — layers attach to a result.
+              <button type="button" className={styles.layerIconBtn} style={{ marginTop: 8, width: 'auto', padding: '4px 10px' }}
+                onClick={() => setStudioOpen(true)} aria-label="Draw this node in the Drawing Studio">
+                Draw it in the Drawing Studio
+              </button>
+            </div>
           )}
+          <DrawingStudio
+            open={studioOpen}
+            onClose={() => setStudioOpen(false)}
+            initial={{ name: node.title, width: 1600, height: 1000, source: { kind: 'node-variant', nodeId: node.id } }}
+            applyLabel="Use as a new version"
+            onApply={({ png }) => {
+              // A drawing becomes a version of the node like any generated result (non-destructive, versioned).
+              addVariant(node.id, { label: 'Drawing', image: png, meta: { source: 'drawing-studio' }, layers: [] });
+              setStudioOpen(false);
+            }}
+          />
         </div>
       )}
 

@@ -60,16 +60,16 @@
   /* States */
   --gn-on-fill: rgba(255, 255, 255, 0.14);
   --gn-on-text: #ffffff;
-  --gn-focus: #ffe066;          /* distinct from every category hue */
+  --gn-focus: #f4f4ff;          /* near-white: distinct from every category hue (D1: was #ffe066, too close to amber SR) */
   --gn-focus-ring: 0 0 0 2px var(--gn-bg), 0 0 0 4px var(--gn-focus);
 
   /* Category design codes (DESIGN_CODES.md): CR SR WR GN ED SQ SD PB LB SY */
   --gn-cat-create: var(--gn-neon-cyan);
-  --gn-cat-sources: var(--gn-neon-amber);
+  --gn-cat-sources: #ffd23f;     /* gold 47° — 30° from SQ (was amber #ffc24d, 15° from SQ) */
   --gn-cat-write: var(--gn-neon-blue);
   --gn-cat-generate: var(--gn-neon-violet);
   --gn-cat-edit: var(--gn-neon-magenta);
-  --gn-cat-sequence: #ff9f5a;
+  --gn-cat-sequence: #ff7a45;    /* orange 17° */
   --gn-cat-sound: var(--gn-neon-lime);
   --gn-cat-publish: #5affa0;
   --gn-cat-library: #b8c4d6;
