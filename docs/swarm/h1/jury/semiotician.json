@@ -1,0 +1,1234 @@
+{
+ "lane": "semiotician",
+ "method": "whole → 4–6 region parts per frame (vision_analyze region on originals) → pixel probes (PIL 1-D run scans, tools in scratch/semio/h1/probe.py). Measured numbers are in part notes; vision-only claims are marked as such.",
+ "scale": "Scores 1–5 (5 = best): hierarchy (L0–L4 order and weight), harmony (sibling variable sharing, H1), spacing (H5), state (H2 legibility), responsive (H6).",
+ "frames": [
+  {
+   "file": "01-w390.png",
+   "whole": {
+    "understand": "Projects dashboard at phone width. The desktop shell is squeezed, not reflowed: a 36 CSS px icon rail stays, the tabs wrap so New Project drops to its own row, and the pipeline banner collapses. Order L1 tabs > L2 banner > L3 filters > L4 card holds, but weight is inverted: the banner and the white thumbnail outrank everything.",
+    "hierarchyScore": 3,
+    "harmonyScore": 3,
+    "spacingScore": 2,
+    "stateScore": 4,
+    "responsiveScore": 2,
+    "scoreRevision": "own first read h/ha/sp=(3, 4, 3) -> (3, 3, 2): Lowered after reconciling. Overflow and banner collision are sibling failures inside the banner, not only responsive ones (artist 2/2/1, director 2/2.5/1.5 on a 5-scale)."
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      230
+     ],
+     "name": "header + tabs",
+     "reading": "Tabs Projects (tinted fill) / All Assets (bare) / Favorites (outlined pill), and New Project wrapped onto a second row.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Same three-family split as at 1440 (measured there). Every target is under 44 CSS px; tabs are about 24 CSS tall."
+    },
+    {
+     "region": [
+      72,
+      230,
+      780,
+      680
+     ],
+     "name": "pipeline banner",
+     "reading": "Title collapses to 9 lines (one word per line, the separators alone). Stats overlap 'nodes' and the last stat is cut by the viewport.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Measured: ink touches x=768–779 in band y 400–500 (the viewport edge); a horizontal scrollbar thumb spans x 72–627 of a 72–779 track at y 1680–1687, so the content is about 1.27× the scrollport (about 96 CSS px of overflow)."
+    },
+    {
+     "region": [
+      72,
+      630,
+      780,
+      760
+     ],
+     "name": "filters + path",
+     "reading": "Platform/Source/Recent chips with equal gaps; '/projects/' crumb.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The family is clean, but no applied state is visible, and 'Recent' is a sort styled as a filter."
+    },
+    {
+     "region": [
+      72,
+      760,
+      780,
+      1400
+     ],
+     "name": "project card",
+     "reading": "White thumbnail with a gradient footer holding the title and meta.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "At 1440 the title contrast measures 1.94:1 (white on luma 176–196). The same component is used here."
+    },
+    {
+     "region": [
+      0,
+      82,
+      72,
+      1688
+     ],
+     "name": "icon rail",
+     "reading": "5 outline icons at an even ~62 px pitch (31 CSS); no current-location state.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The rail takes 72/780 px (9 %) and gives no 'you are here' signifier."
+    }
+   ]
+  },
+  {
+   "file": "02-w768.png",
+   "whole": {
+    "understand": "Dashboard at tablet width. The rail is still icons only, and the tab row and banner fit on one line, although the banner title wraps mid-phrase. One card hugs the left; about 65 % of the frame is void. Hierarchy order is the same as desktop.",
+    "hierarchyScore": 4,
+    "harmonyScore": 3,
+    "spacingScore": 3,
+    "stateScore": 4,
+    "responsiveScore": 3,
+    "scoreRevision": "own first read h/ha/sp=(4, 4, 3) -> (4, 3, 3): The tab-row family split is a harmony fail at every width (all 3 jurors)."
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      100,
+      1536,
+      220
+     ],
+     "name": "tab row",
+     "reading": "4 siblings in 3 treatments; Favorites is shorter and pill-shaped; New Project sits 12 jpg px (≈8 CSS) from Favorites.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Matches the 1440 measurement (gap 21 vs about 4 px)."
+    },
+    {
+     "region": [
+      100,
+      230,
+      1536,
+      420
+     ],
+     "name": "banner",
+     "reading": "The title wraps as '…1 with / results'; the stats stay on one line.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The break splits a semantic unit; a declared wrap rule is missing."
+    },
+    {
+     "region": [
+      100,
+      600,
+      1536,
+      1320
+     ],
+     "name": "grid",
+     "reading": "A single card at about 222 CSS width; the empty area to its right could hold 3 tracks.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "No create/empty tile; the distribution rule is undeclared (auto-fill with fixed width)."
+    },
+    {
+     "region": [
+      0,
+      100,
+      90,
+      600
+     ],
+     "name": "icon rail",
+     "reading": "Even pitch; no active item.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "03-w1440.png",
+   "whole": {
+    "understand": "Dashboard at 1440: top bar, a 220 px labelled sidebar, a content column with tabs, pipeline banner, filter chips, path and a 1-card grid. Left axis x=240 is shared by every block (measured) and the margins are symmetric (20/20). Hierarchy is inverted: the L2 banner (teal border and gradient) and the L4 white thumbnail outrank the L1 tabs and the page title.",
+    "hierarchyScore": 3,
+    "harmonyScore": 3,
+    "spacingScore": 3,
+    "stateScore": 3,
+    "responsiveScore": 4,
+    "scoreRevision": "own first read h/ha/sp=(3, 4, 3) -> (3, 3, 3): Same tab-row and sidebar-axis harmony fail; measured."
+   },
+   "parts": [
+    {
+     "region": [
+      220,
+      40,
+      760,
+      90
+     ],
+     "name": "tab row",
+     "reading": "Projects = tinted rectangle 236–325 × 52–76 (25 px tall). All Assets = no container. Favorites = outlined pill 436–516 × 53–74 (22 px). New Project = bordered and glowing, starting at x 519/521 (box about 32 px plus glow).",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Measured gaps: Projects box → All Assets text 15 px; All Assets → Favorites box 21 px; Favorites → New Project 3–5 px. These are H1 and H5 failures: 3 container families and 3 different gaps in one row. The action (New Project) borrows the selected tab's green fill."
+    },
+    {
+     "region": [
+      0,
+      40,
+      222,
+      340
+     ],
+     "name": "sidebar nav",
+     "reading": "8 rows at a 30 px pitch (even). Labels start at x=59 on rows with a chevron and at x=39 on rows without one (measured; 20 px jog). No current-row state.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Header emphasis is inverted: the 'Workspace' label is dim while the counts are bright and bold."
+    },
+    {
+     "region": [
+      222,
+      90,
+      1440,
+      160
+     ],
+     "name": "pipeline banner",
+     "reading": "Bold title, an unlabeled 9-segment bar, right-aligned stats and an 'Open Workshop →' link.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "It spans 240–1419. The strongest container on the page is a status summary, not the page content."
+    },
+    {
+     "region": [
+      222,
+      160,
+      1000,
+      520
+     ],
+     "name": "filters, path, card",
+     "reading": "Vertical block gaps measured: tabs hairline 85 → banner 97 (11), banner → chips 10, chips → path 13, path → card 23.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "There is no single step; the path sits closer to the toolbar than to the grid it labels. Card title contrast is 1.94:1 (white on a luma 176–196 overlay at y 436–442); the meta line is 2.72:1."
+    }
+   ]
+  },
+  {
+   "file": "04-w2560.png",
+   "whole": {
+    "understand": "Dashboard at 2560: the identical vertical layout (blocks at y 97–152, 163–184, 198–208, 232–511, the same numbers as at 1440). The banner stretches 240–2540 (2300 px), and one 282 px card sits on the left. Over 80 % of the main area is void; nothing reorganises for the large screen.",
+    "hierarchyScore": 2,
+    "harmonyScore": 3,
+    "spacingScore": 2,
+    "stateScore": 3,
+    "responsiveScore": 2,
+    "scoreRevision": "own first read h/ha/sp=(3, 4, 3) -> (2, 3, 2): Large-screen void and the 2300 px banner break proximity; agree with artist 2/3/2."
+   },
+   "parts": [
+    {
+     "region": [
+      220,
+      90,
+      2560,
+      160
+     ],
+     "name": "banner",
+     "reading": "The title on the left and the stats on the right are about 1800 px apart.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "There is no max-width or measure; the eye travel breaks the proximity between label and value (gestalt)."
+    },
+    {
+     "region": [
+      220,
+      220,
+      2560,
+      1440
+     ],
+     "name": "grid",
+     "reading": "1 card plus void; with 282 px tracks the row would hold 7.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "There is no grid rule at large widths and no empty-state tile."
+    },
+    {
+     "region": [
+      0,
+      40,
+      222,
+      340
+     ],
+     "name": "sidebar",
+     "reading": "Same 20 px label jog as at 1440.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      220,
+      40,
+      800,
+      90
+     ],
+     "name": "tab row",
+     "reading": "Same 3-family tab row.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "05-w390.png",
+   "whole": {
+    "understand": "Create-project modal full screen on the phone: a fixed header, scroll body (Identity card, Outputs card), and a sticky footer with status and Cancel/Create. Section colour-coding (teal/orange) gives clear common regions. Fixed chrome takes about 28 % of the height, and the Format chips are cut under the footer.",
+    "hierarchyScore": 4,
+    "harmonyScore": 4,
+    "spacingScore": 3,
+    "stateScore": 3,
+    "responsiveScore": 3,
+    "scoreRevision": "own first read h/ha/sp=(4, 5, 4) -> (4, 4, 3): Label-gap spread (10/10/13) and the CR badge reuse keep harmony from 5; the footer cut lowers spacing."
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      200
+     ],
+     "name": "header",
+     "reading": "CR badge, CREATE eyebrow, display-face title, italic default-name subtitle, and close ×.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The close target is about 33 CSS px. 'CR' repeats on the Identity section with a different meaning."
+    },
+    {
+     "region": [
+      0,
+      210,
+      780,
+      890
+     ],
+     "name": "identity card",
+     "reading": "Name input (focused, white double ring), logline textarea, preview tile below.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The focus ring is the brightest stroke on the screen; the placeholder reads like a value."
+    },
+    {
+     "region": [
+      0,
+      900,
+      780,
+      1430
+     ],
+     "name": "outputs chips",
+     "reading": "Chip rows are 64 img px = 32 CSS tall (measured rows 1212–1275, 1292–1355). The Audio row starts at 1372 and the footer begins at y=1426, so the chip is cut.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Targets are under 44 CSS. A chip is occluded by the sticky footer, and no fade or shadow signals the scroll."
+    },
+    {
+     "region": [
+      0,
+      1426,
+      780,
+      1688
+     ],
+     "name": "sticky footer",
+     "reading": "'0 CHOICES' plus a bold 2-line status plus 50/50 Cancel/Create.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Footer = 262 img px (131 CSS, 15.5 % of the height). The status sentence is set at L2 weight for an L4 message."
+    }
+   ]
+  },
+  {
+   "file": "06-w768.png",
+   "whole": {
+    "understand": "Create modal at 768: 94 % wide with 82 CSS of top/bottom gutter. Identity is 2-column (fields plus preview), Outputs has 3 chip groups, and a third card is cut by the footer. Equal 8-ish CSS chip gaps; the Format row orphans 'Audio'.",
+    "hierarchyScore": 4,
+    "harmonyScore": 4,
+    "spacingScore": 3,
+    "stateScore": 4,
+    "responsiveScore": 3,
+    "scoreRevision": "own first read h/ha/sp=(4, 5, 4) -> (4, 4, 3): The same label-gap spread and orphan row."
+   },
+   "parts": [
+    {
+     "region": [
+      60,
+      900,
+      1180,
+      1320
+     ],
+     "name": "format/aspect/runtime chips",
+     "reading": "Row 1 holds 7 chips; Audio wraps alone; aspect and runtime rows end at 3 different x.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The gap rhythm is equal (consistent with the 8 px measured at 1440). Right edges are ragged, and the orphan breaks closure."
+    },
+    {
+     "region": [
+      60,
+      1300,
+      1180,
+      1480
+     ],
+     "name": "footer/clipped card",
+     "reading": "Card 3 shows about 10 jpg px above the footer, with no scroll shadow.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "It reads as a rendering glitch rather than 'more below'."
+    },
+    {
+     "region": [
+      60,
+      320,
+      1180,
+      760
+     ],
+     "name": "identity",
+     "reading": "Preview tile top aligns with the input; its bottom aligns with nothing.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "07-w1440.png",
+   "whole": {
+    "understand": "Create modal at 1440: modal 358–1081 (724 px, centred to 0.5 px), header 21–128, body cards Identity 146–413 / Outputs 428–770 / third card 785 → cut at the footer (810). Strong common-region gestalt via accent bars and badges. The cleanest sibling rhythm of all four surfaces.",
+    "hierarchyScore": 4,
+    "harmonyScore": 4,
+    "spacingScore": 4,
+    "stateScore": 3,
+    "responsiveScore": 4,
+    "scoreRevision": "own first read h/ha/sp=(4, 5, 4) -> (4, 4, 4): The 3 px label-gap spread breaks the 1 px rule even though the chip gaps are a perfect 8."
+   },
+   "parts": [
+    {
+     "region": [
+      358,
+      129,
+      1081,
+      420
+     ],
+     "name": "identity card",
+     "reading": "Label → field → helper rhythm is even; the preview tile is a second column.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The focused input has a white double ring, which is off-palette and louder than the primary CTA."
+    },
+    {
+     "region": [
+      380,
+      428,
+      1060,
+      772
+     ],
+     "name": "outputs chips",
+     "reading": "Measured: all chip rows are 32 px tall. Gaps are exactly 8 px in every row (Format 6×8, Aspect 5×8, Runtime 5×8). Row right ends: 1004 / 476 (Audio orphan) / 966 / 879.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "H5 passes on gaps (equal 8). Label→chips gaps are 10 / 10 / 13 px and group separations 18 / 17 px; that 3 px spread breaks the 1 px rule. Audio needs 85 px but only about 36 px remain, so it wraps."
+    },
+    {
+     "region": [
+      358,
+      770,
+      1081,
+      880
+     ],
+     "name": "clip + footer",
+     "reading": "Card 3 is visible for 25 px (785–809) and then cut by the footer border at 810, with no fade.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "State legibility: 'Create Project' is enabled at 0 choices and the copy explains it, but the gradient still says 'go'."
+    },
+    {
+     "region": [
+      358,
+      20,
+      1081,
+      130
+     ],
+     "name": "header",
+     "reading": "Eyebrow, display title, italic subtitle, and the close button aligned with the card right edge at 1058.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Right axis 1058 is shared by the close button, card and Create button (good)."
+    },
+    {
+     "region": [
+      358,
+      140,
+      1081,
+      780
+     ],
+     "name": "card gaps",
+     "reading": "Body top pad 16 px; inter-card gaps 14 and 14.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Equal (H5 pass)."
+    }
+   ]
+  },
+  {
+   "file": "08-w2560.png",
+   "whole": {
+    "understand": "Create modal at 2560: measured 920–1640 × 291–1151 (720 × 860, 28 % × 60 % of the screen), the same box as at 1440. The third section is still clipped by the footer while 920 px of scrim flanks each side. No large-screen organisation.",
+    "hierarchyScore": 3,
+    "harmonyScore": 4,
+    "spacingScore": 3,
+    "stateScore": 3,
+    "responsiveScore": 2,
+    "scoreRevision": "own first read h/ha/sp=(4, 5, 4) -> (3, 4, 3): The modal does not use the frame; agree with artist 3/4/3."
+   },
+   "parts": [
+    {
+     "region": [
+      920,
+      290,
+      1640,
+      1152
+     ],
+     "name": "modal",
+     "reading": "Identical contents and order to 1440.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "There is no breakpoint above 1440, so the body clips even though the viewport could show everything."
+    },
+    {
+     "region": [
+      940,
+      800,
+      1620,
+      1060
+     ],
+     "name": "chip rows",
+     "reading": "Audio still orphaned; 3 ragged right edges.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      920,
+      1040,
+      1640,
+      1152
+     ],
+     "name": "footer clip",
+     "reading": "Section 3 is a 24 px sliver.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "09-w390.png",
+   "whole": {
+    "understand": "Node workshop at phone width: the desktop IDE shell squeezed. The explorer takes about 60 % of the width, the canvas becomes a sliver, the toolbar wraps into a ragged column with orphan dividers, the storyboard is clipped, and the inspector is absent. L1 order is lost (secondary pane dominant, primary work surface demoted).",
+    "hierarchyScore": 1,
+    "harmonyScore": 2,
+    "spacingScore": 1,
+    "stateScore": 2,
+    "responsiveScore": 1,
+    "scoreRevision": "own first read h/ha/sp=(1, 3, 2) -> (1, 2, 1): Agree with artist and director."
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      400,
+      320
+     ],
+     "name": "top-left",
+     "reading": "Logo shows '…rs Technic'; the explorer icon and filter-input left border are cut.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Measured: white logo glyph pixels at x=0–2 (y 40–57), so ink touches the left viewport edge. It is clipped, not padded."
+    },
+    {
+     "region": [
+      440,
+      100,
+      780,
+      660
+     ],
+     "name": "toolbar",
+     "reading": "Add node / Run / Workflows / undo / zoom split across rows; vertical dividers orphaned.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "The zoom trio (+ / % / −) no longer reads as one group (continuity broken)."
+    },
+    {
+     "region": [
+      0,
+      300,
+      460,
+      860
+     ],
+     "name": "explorer tree",
+     "reading": "Even 45 img px pitch (≈24 CSS); three rows share one amber highlight.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Selected vs ancestor-path are indistinguishable; tree rows are 24 CSS tall (< 44)."
+    },
+    {
+     "region": [
+      440,
+      1200,
+      780,
+      1688
+     ],
+     "name": "storyboard dock",
+     "reading": "Cards left-clipped by the explorer; the 'Generate' label is cut to '…ate'.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "10-w768.png",
+   "whole": {
+    "understand": "Workshop at 768: the explorer keeps about 260 CSS, the toolbar wraps to 2 rows (zoom group split), and the floating inspector covers about 60 % of the canvas width including the selected node and the Film-order dock.",
+    "hierarchyScore": 2,
+    "harmonyScore": 3,
+    "spacingScore": 2,
+    "stateScore": 3,
+    "responsiveScore": 2,
+    "scoreRevision": "own first read h/ha/sp=(2, 3, 3) -> (2, 3, 2): The film-order fragmenting and the inspector covering are spacing/distribution failures."
+   },
+   "parts": [
+    {
+     "region": [
+      620,
+      120,
+      1536,
+      300
+     ],
+     "name": "toolbar 2 rows",
+     "reading": "Zoom-in on row 1; % / zoom-out / fit on row 2; the warning text sits among buttons.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      880,
+      260,
+      1536,
+      2048
+     ],
+     "name": "inspector",
+     "reading": "Tabs: 'Layers (1)' wraps; inputs about 42 vs selects about 46 jpg px; 390 jpg px of dead space above the CTA.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Same defects measured at 1440 (wrap; 28 vs 30 px heights)."
+    },
+    {
+     "region": [
+      520,
+      1800,
+      1100,
+      2048
+     ],
+     "name": "film order dock",
+     "reading": "The empty-state sentence breaks into 3 flex columns and is cut ('from any r…').",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Occluded by the inspector."
+    }
+   ]
+  },
+  {
+   "file": "11-w1440.png",
+   "whole": {
+    "understand": "Workshop at 1440: top bar, explorer 0–259, canvas with toolbar, a floating inspector 1117–1427 over the canvas, and the film-order dock. The selected node and the inspector title pair well (selection→property signifier). The storyboard group's right edge runs under the inspector.",
+    "hierarchyScore": 3,
+    "harmonyScore": 3,
+    "spacingScore": 3,
+    "stateScore": 3,
+    "responsiveScore": 3,
+    "scoreRevision": "own first read h/ha/sp=(3, 3, 4) -> (3, 3, 3): Node gaps 52/55 and form gaps 31 vs 25 fail the 1 px rule."
+   },
+   "parts": [
+    {
+     "region": [
+      300,
+      380,
+      1120,
+      600
+     ],
+     "name": "node cards",
+     "reading": "Measured outer lefts 322 / 602 / 881 (pitch 280 / 279), widths 228 (selected, thicker border) / 224 / 223, gaps 52 / 55.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Equal within 3 px, not within 1 px; the selected border changes the box (ring should be an outline or shadow, not border width). Card 3's Generate is cyan vs violet on cards 1–2 with no legend (similarity broken)."
+    },
+    {
+     "region": [
+      1117,
+      100,
+      1428,
+      900
+     ],
+     "name": "inspector form",
+     "reading": "Control heights at x=1300: textarea 50, Protagonist 28, Stakes 28, Genre/Tone/Format 30/30/30. Gaps: 31 after the textarea, then 25/25/26/25. Empty 682 → 847 (165 px) above the Regenerate CTA.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "H1: inputs 28 vs selects 30 in one parent. The textarea → next gap is 6 px larger. Native select chevrons."
+    },
+    {
+     "region": [
+      1120,
+      148,
+      1428,
+      192
+     ],
+     "name": "inspector tabs",
+     "reading": "Text rows: Params 164–174, Retouch 164–173, Layers (1) 159–168 + 171–180 (WRAPS), Info 164–174; the expand icon ends at 1422 (5 px from the panel edge 1427).",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "One sibling wraps, so baselines differ; H6 at 1440 already fails."
+    },
+    {
+     "region": [
+      260,
+      425,
+      1130,
+      435
+     ],
+     "name": "group vs inspector",
+     "reading": "Group border at x 311; no right border before the inspector at 1116.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Occlusion: canvas content continues under the floating panel; fit/pan do not reserve the panel width."
+    },
+    {
+     "region": [
+      0,
+      90,
+      260,
+      460
+     ],
+     "name": "explorer tree",
+     "reading": "24 px pitch, counts on one right axis; empty folders italic-dim (reads as disabled); 3 amber rows.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "State legibility: 'selected', 'ancestor' and 'empty' need 3 distinct signifiers."
+    }
+   ]
+  },
+  {
+   "file": "12-w2560.png",
+   "whole": {
+    "understand": "Workshop at 2560: explorer 261, canvas about 1974 (77 %), inspector about 310. The inspector no longer covers content but still floats; nodes occupy about 9 % of the canvas at 76 % zoom; the 'Layers (1)' tab still wraps; side panels do not scale.",
+    "hierarchyScore": 3,
+    "harmonyScore": 3,
+    "spacingScore": 3,
+    "stateScore": 3,
+    "responsiveScore": 3,
+    "scoreRevision": "own first read h/ha/sp=(3, 3, 4) -> (3, 3, 3): Same as 11."
+   },
+   "parts": [
+    {
+     "region": [
+      300,
+      420,
+      1420,
+      600
+     ],
+     "name": "4 nodes",
+     "reading": "Pitch 277–278 px; gutters about 57 (vision, consistent with the 1440 probe).",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      2237,
+      100,
+      2547,
+      200
+     ],
+     "name": "inspector tabs",
+     "reading": "'Layers (1)' wraps at 310 px panel width.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      2300,
+      40,
+      2560,
+      95
+     ],
+     "name": "toolbar right",
+     "reading": "Warning text plus red trash about 2000 px from the selection.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Fitts: the destructive control is far from its object and adjacent to an unrelated target."
+    }
+   ]
+  },
+  {
+   "file": "13-w390.png",
+   "whole": {
+    "understand": "Drawing studio at phone width: the rail (10–55 CSS) and the right panels keep their widths, and the canvas collapses to a white strip x 164–171 (8 img px = 4 CSS px). The panels run to x=779 (the viewport edge, no right margin) vs a 10 CSS left margin. The primary surface is lost: H6 blocker.",
+    "hierarchyScore": 1,
+    "harmonyScore": 3,
+    "spacingScore": 2,
+    "stateScore": 4,
+    "responsiveScore": 1,
+    "scoreRevision": "own first read h/ha/sp=(1, 4, 3) -> (1, 3, 2): Paper row, Delete wrap and right-edge clipping."
+   },
+   "parts": [
+    {
+     "region": [
+      100,
+      140,
+      420,
+      700
+     ],
+     "name": "canvas sliver",
+     "reading": "White strip with gutters on both sides; it is the canvas.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Measured: min channel > 240 only at x 164–171."
+    },
+    {
+     "region": [
+      20,
+      140,
+      150,
+      1600
+     ],
+     "name": "tool rail",
+     "reading": "Even pitch within groups; Move V sits alone between two dividers.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Shortcut letters are useless on touch."
+    },
+    {
+     "region": [
+      170,
+      140,
+      780,
+      830
+     ],
+     "name": "brush panel",
+     "reading": "Tabs cut at the right edge; the StreamLine row clipped at the panel bottom.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Right edge ink at x=777–779 (no margin)."
+    },
+    {
+     "region": [
+      170,
+      830,
+      780,
+      1600
+     ],
+     "name": "layers",
+     "reading": "Paper row offset vs Layer 1; Delete wraps to a 2nd row; about 90 CSS of void.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "14-w768.png",
+   "whole": {
+    "understand": "Studio at 768: canvas column about 46 % of the width; the landscape paper is letterboxed at 19 % zoom (about 6 % of the screen). Panels keep their structure; Delete wraps; the Paper row is misaligned; DYNAMICS sits flush with the brush panel bottom.",
+    "hierarchyScore": 3,
+    "harmonyScore": 4,
+    "spacingScore": 3,
+    "stateScore": 4,
+    "responsiveScore": 3
+   },
+   "parts": [
+    {
+     "region": [
+      200,
+      190,
+      1070,
+      2040
+     ],
+     "name": "canvas",
+     "reading": "Black letterbox above and below the paper; the zoom pill floats bottom-right.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The canvas is not dominant in area once the paper is fitted."
+    },
+    {
+     "region": [
+      1095,
+      1250,
+      1480,
+      2040
+     ],
+     "name": "layers footer",
+     "reading": "Opacity track about 75 jpg px vs about 177 for the brush sliders; Delete alone on row 2.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    },
+    {
+     "region": [
+      1095,
+      190,
+      1480,
+      1260
+     ],
+     "name": "brush panel",
+     "reading": "Even 50 jpg px slider pitch; TIP→DYNAMICS 72 px; tab gaps 30–60 px.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  },
+  {
+   "file": "15-w1440.png",
+   "whole": {
+    "understand": "Drawing studio at 1440: frame 11–1429; header; rail 20–78; canvas 88–1052; side column 1062–1420 (brush panel then layers). Gutters 8–9 px everywhere (measured); frame inner pad 9/9/9. Clear 3-column figure/ground; the canvas has a 2–3 px white border that reads like a focus ring.",
+    "hierarchyScore": 4,
+    "harmonyScore": 4,
+    "spacingScore": 4,
+    "stateScore": 3,
+    "responsiveScore": 4
+   },
+   "parts": [
+    {
+     "region": [
+      1062,
+      80,
+      1421,
+      460
+     ],
+     "name": "brush panel",
+     "reading": "5 sliders at an exact 32 px pitch (rows 288/320/352/384/416); track start x=1180, 100 % fill ends at 1352 (≈173 px track).",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The 'TIP (6)' label ink occupies y 446–456 while the panel border sits at 455–457, so the label is clipped by its own panel."
+    },
+    {
+     "region": [
+      1062,
+      465,
+      1421,
+      640
+     ],
+     "name": "layer rows",
+     "reading": "Layer 1 thumbnail x 1111–1150 / label 1158; Paper thumbnail 1085–1124 / label 1132.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "H1: 26 px column offset between sibling rows; row heights 42 (selected) vs about 30."
+    },
+    {
+     "region": [
+      1062,
+      740,
+      1421,
+      880
+     ],
+     "name": "layer footer + actions",
+     "reading": "Layer opacity fill 1128–1234 at 100 % (≈107 px) vs 173 px for the brush sliders. Buttons Duplicate 1073–1165 / Merge 1174–1285 / Delete 1294–1369; gaps 8/8; row ends 40 px short of the content edge (≈1409).",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The same component has 2 geometries. Actions have equal gaps but content widths, so the row is ragged and no distribution rule is declared."
+    },
+    {
+     "region": [
+      20,
+      80,
+      90,
+      880
+     ],
+     "name": "tool rail",
+     "reading": "Pitch about 46 px within groups; dividers add about 13; Move V alone.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "4 selected vocabularies on screen (tool fill+bar, tab pill+underline, toggle outline+check, layer border+bar)."
+    },
+    {
+     "region": [
+      10,
+      10,
+      1430,
+      80
+     ],
+     "name": "header",
+     "reading": "Undo/redo pill, a large gap, then status / lang / CTA / close packed at 8–12 px.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Two different spacing densities in one bar."
+    }
+   ]
+  },
+  {
+   "file": "16-w2560.png",
+   "whole": {
+    "understand": "Studio at 2560: rail 20–78, canvas 88–2172 (≈81 %), panel 2182–2540 (358). The canvas dominates correctly. The zoom pill (y 1368–1410) overlaps the paper (bottom at 1386) by about 18 px. Layers has about 430 px of void while the brush card holds 6 collapsed sections.",
+    "hierarchyScore": 4,
+    "harmonyScore": 4,
+    "spacingScore": 4,
+    "stateScore": 3,
+    "responsiveScore": 4
+   },
+   "parts": [
+    {
+     "region": [
+      1940,
+      1350,
+      2180,
+      1420
+     ],
+     "name": "zoom pill vs paper",
+     "reading": "Measured at x=2100: pill transitions 1368–1410; paper bottom edge 1386.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Figure/ground conflict: a control sits on the artwork."
+    },
+    {
+     "region": [
+      2182,
+      720,
+      2540,
+      1420
+     ],
+     "name": "layers",
+     "reading": "Rows end about 853; the footer starts about 1290.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Unequal distribution between the two stacked panels (H5 at panel level)."
+    },
+    {
+     "region": [
+      88,
+      80,
+      2172,
+      1420
+     ],
+     "name": "canvas",
+     "reading": "Paper margins: 22 px left and right, 31 top / 32 bottom (measured).",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": ""
+    }
+   ]
+  }
+ ],
+ "consensus": [
+  {
+   "topic": "390 horizontal overflow on home (01): scrollbar thumb x 72–627 at y 1680–1687; stats ink to the viewport edge",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Three independent pixel probes found the same scrollbar band."
+  },
+  {
+   "topic": "Workshop 390 left-edge clipping (09): logo ink at x=0",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Director and I both probed it."
+  },
+  {
+   "topic": "Studio 390 has no usable canvas (13)",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "I measured a 4 CSS px white strip (x 164–171); the director reads it as 'no canvas'. Same finding: the canvas exists but has collapsed."
+  },
+  {
+   "topic": "Home tab row: 3 sibling treatments; Projects 25 px vs Favorites 22 px",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Identical heights from the director's probe and mine. The artist measured the Favorites→New Project gap as 7 px; I measured 3–5 px. The difference is glow inclusion (tolerance), so it is not a contest."
+  },
+  {
+   "topic": "Sidebar labels on 2 x-axes (39 vs 59)",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "All three measured or read a 19–20 px jog."
+  },
+  {
+   "topic": "White project thumbnail is the unintended lead (home)",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Answers Q-director-2: yes. Card title contrast measures 1.94:1."
+  },
+  {
+   "topic": "Create modal footer cuts section 3 with no cue; the modal does not grow at 2560",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "07: card 3 is visible 785–809 and the footer is at 810. 08: the modal is 720×860."
+  },
+  {
+   "topic": "Create 'Audio' orphan chip",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Row 1 ends at 1004; Audio needs 85 px and about 36 px are free."
+  },
+  {
+   "topic": "Create modal is the best-organised surface",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "All 3 jurors give it the top scores. The chip gaps are a measured 8 px everywhere."
+  },
+  {
+   "topic": "Workshop inspector covers the canvas, group and film-order dock",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "11: the group has no right border before the inspector at 1116."
+  },
+  {
+   "topic": "Inspector tab 'Layers (1)' wraps at 768/1440/2560",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "11: text rows 159–168 + 171–180 vs 164–174 for the siblings."
+  },
+  {
+   "topic": "Studio Paper row misaligned with Layer 1 (26 px)",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "The artist's part read overturned its own whole read, which is a good H7 case."
+  },
+  {
+   "topic": "Studio brush panel clips while layers has void",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "15: TIP ink y 446–456 vs border 455–457."
+  },
+  {
+   "topic": "Studio zoom pill covers about 18 px of the artboard at 2560",
+   "agreeWith": {
+    "artist": true,
+    "director": true
+   },
+   "note": "Same 18 px from 2 independent probes (director x=2050, mine x=2100)."
+  },
+  {
+   "topic": "Canvas white border outranks the artwork (studio)",
+   "agreeWith": {
+    "artist": true,
+    "director": null
+   },
+   "note": "The artist calls it a 'line-weight inversion'; the director does not mention it. I measured a 2–3 px white border at 88–90."
+  },
+  {
+   "topic": "Two equal primaries in the workshop (Run pipeline vs Regenerate)",
+   "agreeWith": {
+    "artist": null,
+    "director": true
+   },
+   "note": "Director R-5; same as my ladder."
+  },
+  {
+   "topic": "Score scale",
+   "agreeWith": {
+    "artist": true,
+    "director": false
+   },
+   "note": "The director scores 1–10 and the artist and I score 1–5. Normalised (director ÷ 2), my first reads were about +1 on harmony and spacing. I revised 13 frames where my own measurements support the lower score (see scoreRevision)."
+  }
+ ]
+}

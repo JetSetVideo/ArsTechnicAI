@@ -1,0 +1,1545 @@
+{
+ "lane": "director",
+ "frames": [
+  {
+   "file": "01-w390.png",
+   "whole": {
+    "understand": "Projects library (home) at phone width: brand bar, icon rail, view tabs, 'New Project', a 'Creation pipeline' status card, filters, one project card. Eye-trace: white thumbnail → broken pipeline card → red avatar / teal tab / New Project compete. No single lead actor.",
+    "hierarchyScore": 4,
+    "harmonyScore": 5,
+    "spacingScore": 3
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      240
+     ],
+     "name": "header+tabs",
+     "reading": "Logo, search, red avatar ring; tabs Projects (filled) / All Assets (bare) / Favorites (outlined pill); New Project alone on its own row.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Three treatments for three sibling tabs; red avatar is the hottest colour in the frame and pulls the first glance away from the stage."
+    },
+    {
+     "region": [
+      100,
+      250,
+      780,
+      670
+     ],
+     "name": "pipeline card",
+     "reading": "Title 'Creation pipeline — 4 nodes · 1 with results' collapses to one word per line; stats row collides with 'nodes' and runs past the card edge.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Pixel probe: card border at x=738–739, stats ink continues at x=770–779 (y 452–467) — overflow past card and to viewport edge. Card ~400 px tall for one sentence."
+    },
+    {
+     "region": [
+      100,
+      670,
+      780,
+      800
+     ],
+     "name": "filter chips + crumb",
+     "reading": "Platform / Source / Recent chips, '/projects/' crumb.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Clean family; low contrast makes them recede (acceptable for tertiary)."
+    },
+    {
+     "region": [
+      100,
+      810,
+      760,
+      1390
+     ],
+     "name": "project card",
+     "reading": "White thumbnail with scribble, title, '3.8 MB · 6 assets', pink 'Still' tag.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Brightest mass on screen carries least information; white title over light gradient top is weak."
+    },
+    {
+     "region": [
+      0,
+      90,
+      110,
+      520
+     ],
+     "name": "icon rail",
+     "reading": "Chevron, folder, people, book, branch icons; no active state.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Rail eats 71/780 px (18 %) of a phone width and does not say where we are."
+    },
+    {
+     "region": [
+      0,
+      1380,
+      780,
+      1688
+     ],
+     "name": "bottom edge",
+     "reading": "Empty; thin grey line at the bottom.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Probe: y 1680–1687, x 70–627 is a horizontal scrollbar thumb → main pane is wider than the viewport."
+    }
+   ],
+   "sizeNotes": "Phone: layout is the desktop layout squeezed — horizontal overflow (scrollbar measured), pipeline card unreadable, rail costs 18 % of width, ~300 px dead below the only card."
+  },
+  {
+   "file": "02-w768.png",
+   "whole": {
+    "understand": "Projects library at tablet width. Same set as 01 with the banner on one line pair. Eye-trace: white thumbnail → pipeline banner title → 'Open Workshop →' far right; New Project and red avatar compete.",
+    "hierarchyScore": 5,
+    "harmonyScore": 6,
+    "spacingScore": 5
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      1536,
+      180
+     ],
+     "name": "header+tabs",
+     "reading": "Logo, centred icon-only search, red avatar; tabs Projects / All Assets / Favorites + '+ New Project' action in the same row.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Action staged as a tab; four siblings, four styles."
+    },
+    {
+     "region": [
+      100,
+      180,
+      1536,
+      345
+     ],
+     "name": "pipeline banner",
+     "reading": "Title wraps leaving 'results' orphaned; 9-segment strip; stats + 'Open Workshop →'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Orphan word while right half has room; '1 pictures' plural bug."
+    },
+    {
+     "region": [
+      100,
+      340,
+      800,
+      470
+     ],
+     "name": "chips + crumb",
+     "reading": "Platform / Source / Recent; '/projects/'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Consistent family; reads disabled because of contrast."
+    },
+    {
+     "region": [
+      100,
+      480,
+      600,
+      1060
+     ],
+     "name": "project card",
+     "reading": "Thumbnail, title, meta, 'Still' tag.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Pink tag outshouts the title."
+    },
+    {
+     "region": [
+      0,
+      90,
+      120,
+      520
+     ],
+     "name": "icon rail",
+     "reading": "Five outline icons, no active state.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "No 'you are here' marker."
+    },
+    {
+     "region": [
+      600,
+      480,
+      1536,
+      2048
+     ],
+     "name": "right/lower void",
+     "reading": "Empty near-black.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "~61 % of width × 77 % of height unused; no empty-state staging."
+    }
+   ],
+   "sizeNotes": "Tablet: no overflow, but the stage is ~70 % empty and a single fixed-width card sits top-left; grid does not reflow to fill."
+  },
+  {
+   "file": "03-w1440.png",
+   "whole": {
+    "understand": "Projects library (desktop) with labelled sidebar (Generate, Draw, Export, Asset Creator, New Template, Workflows, Blueprints, Files). Eye-trace: white card → pipeline banner → red avatar / glowing New Project. Content column has a solid left edge at x≈240.",
+    "hierarchyScore": 5,
+    "harmonyScore": 6,
+    "spacingScore": 5
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      1440,
+      46
+     ],
+     "name": "top bar",
+     "reading": "Logo left, search centre, red avatar right.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": false,
+     "note": "Whole read said search centre (≈744) matches neither viewport (720) nor content-column centre; the part alone reads as a balanced L/C/R bar — part softer than whole."
+    },
+    {
+     "region": [
+      0,
+      43,
+      232,
+      340
+     ],
+     "name": "sidebar nav",
+     "reading": "Workspace counts + 8 rows; 5 rows have a › chevron, 3 do not, so labels jog in/out (~19 px).",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Ragged label edge breaks the column; rows themselves on an even pitch."
+    },
+    {
+     "region": [
+      228,
+      44,
+      700,
+      90
+     ],
+     "name": "tab row",
+     "reading": "Projects (filled) / All Assets (bare) / Favorites (outlined pill) / + New Project (glow).",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Probe: Projects pill y52–76 (25 px), Favorites y53–74 (22 px), New Project y49→ touches the divider at y84. Heights 25/22/~35 px."
+    },
+    {
+     "region": [
+      228,
+      88,
+      1440,
+      162
+     ],
+     "name": "pipeline banner",
+     "reading": "Icon + title + segments left; stats + 'Open Workshop →' right; empty middle ~460 px.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Title and its CTA separated by the void; eye has to cross the frame."
+    },
+    {
+     "region": [
+      228,
+      155,
+      560,
+      520
+     ],
+     "name": "chips + card",
+     "reading": "Chips, crumb, single project card.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Card meta low contrast on the gradient."
+    },
+    {
+     "region": [
+      560,
+      160,
+      1440,
+      900
+     ],
+     "name": "stage void",
+     "reading": "Empty.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "~75 % of content area empty; no ghost 'New project' card or empty-state cue."
+    }
+   ],
+   "sizeNotes": "Desktop reference size: local rhythm fine, macro staging empty; sibling tabs and sidebar labels are the continuity breaks."
+  },
+  {
+   "file": "04-w2560.png",
+   "whole": {
+    "understand": "Projects library at 2560: identical 1440 layout rendered at 1×; chrome stretches, content does not. Eye-trace: white card → banner left → 'Open Workshop →' ~1,600 px away on the far right.",
+    "hierarchyScore": 4,
+    "harmonyScore": 6,
+    "spacingScore": 4
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      2560,
+      48
+     ],
+     "name": "top bar",
+     "reading": "Logo far left, search centred, avatar far right.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Three islands with no anchor."
+    },
+    {
+     "region": [
+      0,
+      40,
+      240,
+      340
+     ],
+     "name": "sidebar nav",
+     "reading": "Same chevron/no-chevron ragged labels; '1 project' nearly touches the sidebar border.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Same continuity break as 03."
+    },
+    {
+     "region": [
+      230,
+      40,
+      1000,
+      215
+     ],
+     "name": "tabs + banner left",
+     "reading": "Mixed tab styles; banner title + segments; chips; crumb.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Part read 8 segments vs whole 9 — tiny-scale misread, not ruled on."
+    },
+    {
+     "region": [
+      1900,
+      90,
+      2560,
+      160
+     ],
+     "name": "banner right",
+     "reading": "Stats + 'Open Workshop →'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "CTA stranded ~1,600 px from the title it belongs to."
+    },
+    {
+     "region": [
+      230,
+      150,
+      600,
+      520
+     ],
+     "name": "card",
+     "reading": "One ~312 px card.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Card size unchanged from 1440."
+    },
+    {
+     "region": [
+      600,
+      200,
+      2560,
+      1440
+     ],
+     "name": "stage void",
+     "reading": "Empty.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Card uses ~3 % of the content area."
+    }
+   ],
+   "sizeNotes": "Wide: banner should cap width or keep stats/CTA beside the title; grid should add columns / bigger cards; type does not step up."
+  },
+  {
+   "file": "05-w390.png",
+   "whole": {
+    "understand": "Create New Project as a full-screen sheet on phone: header (CR · CREATE, serif title, default name), Identity (name, logline, card preview), Outputs (format chips), sticky footer (0 CHOICES, message, Cancel / Create Project). Eye-trace: title → focus ring on name → Create Project. Good blocking.",
+    "hierarchyScore": 7,
+    "harmonyScore": 6,
+    "spacingScore": 6
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      215
+     ],
+     "name": "modal header",
+     "reading": "Eyebrow, serif title, italic default-name subtitle, close ×.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Clean three-tier stack."
+    },
+    {
+     "region": [
+      20,
+      215,
+      760,
+      745
+     ],
+     "name": "name + logline",
+     "reading": "Focused name input with heavy white double ring; logline textarea; helpers.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Focus ring is the loudest element in the frame and outranks the section heading."
+    },
+    {
+     "region": [
+      20,
+      740,
+      760,
+      945
+     ],
+     "name": "card preview",
+     "reading": "Gradient tile 'Untitled Project 2', caption 'Card preview · frame not set'.",
+     "siblingsConsistent": null,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Right half of the row is empty."
+    },
+    {
+     "region": [
+      20,
+      945,
+      760,
+      1430
+     ],
+     "name": "outputs chips",
+     "reading": "Format PICK ANY, helper, chips 4 / 3 / 1 rows — 'Audio' orphaned and cut by footer.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Ragged 4/3/1 wrap; last chip under the footer."
+    },
+    {
+     "region": [
+      0,
+      1415,
+      780,
+      1688
+     ],
+     "name": "sticky footer",
+     "reading": "0 CHOICES, two-line message with orphan 'project.', equal Cancel / Create Project.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Probe: footer starts y=1426 → 262/1688 px = 15.5 % of viewport; no fade above it, content cut hard."
+    }
+   ],
+   "sizeNotes": "Phone: works as a sheet; costs are the 15.5 % footer, hard cut with no scroll cue, 4/3/1 chip orphan."
+  },
+  {
+   "file": "06-w768.png",
+   "whole": {
+    "understand": "Create New Project modal at tablet: two-column Identity (fields + preview), Outputs (Format, Frame · aspect, Runtime), third section cut by sticky footer. Eye-trace: title → focus ring → Create Project, then the chip grid.",
+    "hierarchyScore": 7,
+    "harmonyScore": 7,
+    "spacingScore": 6
+   },
+   "parts": [
+    {
+     "region": [
+      40,
+      150,
+      1500,
+      395
+     ],
+     "name": "modal header",
+     "reading": "CR · CREATE, title, subtitle, ×.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Fine."
+    },
+    {
+     "region": [
+      80,
+      395,
+      1460,
+      965
+     ],
+     "name": "identity",
+     "reading": "Name (focused), logline, preview right.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Focus ring widens the name field ~3–5 px vs logline; preview bottom aligns with nothing."
+    },
+    {
+     "region": [
+      80,
+      965,
+      1460,
+      1360
+     ],
+     "name": "format chips",
+     "reading": "7 chips + 'Audio' alone on row 2.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Orphan chip."
+    },
+    {
+     "region": [
+      80,
+      1355,
+      1460,
+      1690
+     ],
+     "name": "aspect + runtime",
+     "reading": "6 aspect chips (glyphs), 6 runtime radios.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Three chip rows end at three different right edges (~1338 / 1261 / 1087)."
+    },
+    {
+     "region": [
+      40,
+      1660,
+      1500,
+      1905
+     ],
+     "name": "footer + clipped section",
+     "reading": "Yellow-accent section sliced mid-header by the footer.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Reads as a render glitch, not 'scroll for more'."
+    },
+    {
+     "region": [
+      0,
+      1880,
+      1536,
+      2048
+     ],
+     "name": "below modal",
+     "reading": "Dim scrim ~164 px.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Modal stops short while its content scrolls — height not used."
+    }
+   ],
+   "sizeNotes": "Tablet: modal could take the 164 px below it and stop slicing the third section."
+  },
+  {
+   "file": "07-w1440.png",
+   "whole": {
+    "understand": "Create New Project modal (desktop). Well blocked: focus ring → title → gradient Create Project (Z-path). Weak edges: clipped third section, orphan 'Audio', ragged right of the Outputs card.",
+    "hierarchyScore": 7,
+    "harmonyScore": 7,
+    "spacingScore": 6
+   },
+   "parts": [
+    {
+     "region": [
+      360,
+      10,
+      1090,
+      135
+     ],
+     "name": "modal header",
+     "reading": "CR · CREATE, serif title, italic subtitle, ×.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "'CR' code duplicated with the Identity badge."
+    },
+    {
+     "region": [
+      370,
+      135,
+      1080,
+      420
+     ],
+     "name": "identity",
+     "reading": "Fields left, preview right.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Preview top aligns with input, not label."
+    },
+    {
+     "region": [
+      370,
+      415,
+      1080,
+      620
+     ],
+     "name": "format chips",
+     "reading": "7 + 1 orphan 'Audio'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Same orphan at every width — continuity of a defect."
+    },
+    {
+     "region": [
+      370,
+      610,
+      1080,
+      780
+     ],
+     "name": "aspect + runtime",
+     "reading": "Checkbox vs radio glyphs match PICK ANY / PICK ONE.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Good semantic rhyme; ragged right."
+    },
+    {
+     "region": [
+      355,
+      765,
+      1095,
+      895
+     ],
+     "name": "footer + clipped",
+     "reading": "Gold-badge section sliced by footer; Cancel / Create Project.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "No fade/shadow on footer top edge."
+    }
+   ],
+   "sizeNotes": "Desktop: best-staged surface; fix the footer cut and the orphan chip."
+  },
+  {
+   "file": "08-w2560.png",
+   "whole": {
+    "understand": "Create New Project at 2560: same ~720 px modal, ~860 px tall, centred with ~290 px empty above/below — yet the body scrolls and the third section is still cut.",
+    "hierarchyScore": 7,
+    "harmonyScore": 7,
+    "spacingScore": 5
+   },
+   "parts": [
+    {
+     "region": [
+      910,
+      280,
+      1650,
+      405
+     ],
+     "name": "modal header",
+     "reading": "Same header.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Fine."
+    },
+    {
+     "region": [
+      930,
+      400,
+      1630,
+      695
+     ],
+     "name": "identity",
+     "reading": "Same as 1440.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Preview column ~200 px — cramped while frame is empty."
+    },
+    {
+     "region": [
+      930,
+      690,
+      1630,
+      1055
+     ],
+     "name": "outputs",
+     "reading": "Format 7+1, aspect 6, runtime 6.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Orphan 'Audio' persists although 1,800 px of width are free."
+    },
+    {
+     "region": [
+      910,
+      1035,
+      1650,
+      1160
+     ],
+     "name": "footer",
+     "reading": "Sliced section + footer + buttons.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Hard cut again."
+    },
+    {
+     "region": [
+      0,
+      0,
+      920,
+      620
+     ],
+     "name": "backdrop",
+     "reading": "Dimmed home behind scrim.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Scrim properly recessive."
+    }
+   ],
+   "sizeNotes": "Wide: modal should grow (max-height ≈ 88vh, width ≈ 900–960) so all sections fit and chips stop wrapping."
+  },
+  {
+   "file": "09-w390.png",
+   "whole": {
+    "understand": "Workshop (node pipeline editor) at phone width: explorer takes ~61 % of width, toolbar stacks vertically, canvas is a ~250 px sliver showing a clipped 'STORYBOARD' node. The stage (canvas) is read last.",
+    "hierarchyScore": 3,
+    "harmonyScore": 5,
+    "spacingScore": 2
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      100
+     ],
+     "name": "top bar",
+     "reading": "Logo cut at left ('…s Technic AI'); project title wraps to 2 lines; search / settings / music+share in three styles.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": false,
+     "note": "Probe: logo ink begins at x=0 (y=40) → left-edge clipping confirmed. Whole read this as a 'fixed min-width offset'; part agrees on clipping, adds style mismatch."
+    },
+    {
+     "region": [
+      0,
+      95,
+      485,
+      905
+     ],
+     "name": "explorer tree",
+     "reading": "Local/Cloud, filter, Imports…Prompts, 5 truncated gen_ files.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Filter input text starts at x≈6 — left border off-screen; mixed icon/no-icon rows."
+    },
+    {
+     "region": [
+      475,
+      95,
+      780,
+      710
+     ],
+     "name": "canvas toolbar",
+     "reading": "Add node / Run pipeline / Workflows / undo / zoom / 76% / warning / delete / locate stacked in a ragged 2-col grid.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Toolbar reflowed into a 600 px column — controls lose their grouping."
+    },
+    {
+     "region": [
+      475,
+      700,
+      780,
+      1688
+     ],
+     "name": "canvas",
+     "reading": "Clipped node '…YBOARD', '…ne & Premise', '…te'.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Stage unusable: content cut on the left by the explorer."
+    },
+    {
+     "region": [
+      0,
+      900,
+      485,
+      1688
+     ],
+     "name": "explorer lower",
+     "reading": "Empty except history button '3'.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "~790 px dead in the panel that steals the stage."
+    }
+   ],
+   "sizeNotes": "Phone: needs a canvas-first layout (explorer + inspector as drawers/sheets); currently both edges clipped."
+  },
+  {
+   "file": "10-w768.png",
+   "whole": {
+    "understand": "Workshop at tablet: explorer 518 px, toolbar wraps to 2 rows, floating inspector covers ~61 % of the canvas width; Storyboard group and Film order cut by it. Two cyan CTAs (Run pipeline / Regenerate) compete.",
+    "hierarchyScore": 5,
+    "harmonyScore": 6,
+    "spacingScore": 4
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      1536,
+      250
+     ],
+     "name": "top bar + toolbar",
+     "reading": "Header + toolbar wrapped onto 2 rows; zoom + and − split across rows.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Related controls separated by the wrap."
+    },
+    {
+     "region": [
+      0,
+      95,
+      530,
+      905
+     ],
+     "name": "explorer",
+     "reading": "Tree with counts; filenames truncated; two identical 'gen_detailed-character-portr…'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Truncation makes siblings indistinguishable."
+    },
+    {
+     "region": [
+      515,
+      240,
+      900,
+      1300
+     ],
+     "name": "canvas left",
+     "reading": "Storyboard group + Logline node cut at right edge.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Inspector covers the stage."
+    },
+    {
+     "region": [
+      880,
+      260,
+      1520,
+      1010
+     ],
+     "name": "inspector top",
+     "reading": "Tabs with 'Layers (1)' wrapped to 2 lines; Save shorter than its input; STORY fields.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Tab baseline broken."
+    },
+    {
+     "region": [
+      880,
+      1000,
+      1520,
+      2040
+     ],
+     "name": "inspector bottom",
+     "reading": "Genre/Tone/Format selects, collapsed GENERATION, ~490 px void, Regenerate.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "CTA far from the fields it acts on."
+    },
+    {
+     "region": [
+      515,
+      1780,
+      905,
+      2048
+     ],
+     "name": "film order",
+     "reading": "'Film order · 0 scenes · 0.0s'; empty-state sentence fragmented into columns and cut ('from any r…').",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Delivery strip — the end of the pipeline — is the most broken element."
+    }
+   ],
+   "sizeNotes": "Tablet: inspector should dock and the canvas re-fit, or the inspector become a sheet; film order must not be cut."
+  },
+  {
+   "file": "11-w1440.png",
+   "whole": {
+    "understand": "Workshop (desktop): explorer, canvas with STORYBOARD group (Logline & Premise → Write Script → Shot List), inspector right, film-order dock bottom. Eye-trace: selected white node → Run pipeline ↔ Regenerate ping-pong → orphan floating thumbnail. API-key warning buried in grey.",
+    "hierarchyScore": 6,
+    "harmonyScore": 7,
+    "spacingScore": 5
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      1440,
+      95
+     ],
+     "name": "top bar + toolbar",
+     "reading": "Logo, project picker, search, toolbar; '⚠ no Google API key set' grey at far right.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Blocking warning staged as an afterthought."
+    },
+    {
+     "region": [
+      0,
+      45,
+      265,
+      900
+     ],
+     "name": "explorer",
+     "reading": "Tree + ~300 px void + history '3'.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Truncated names with room to spare."
+    },
+    {
+     "region": [
+      265,
+      375,
+      1125,
+      605
+     ],
+     "name": "storyboard group",
+     "reading": "Three equal node cards; Generate purple, purple, cyan.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Generate colour breaks the family; port labels overlap the preview; connector exits under the inspector."
+    },
+    {
+     "region": [
+      690,
+      92,
+      1010,
+      225
+     ],
+     "name": "floating thumb",
+     "reading": "Grey thumbnail with caption over the image.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Unlabelled duplicate of the node output; steals the second glance."
+    },
+    {
+     "region": [
+      1105,
+      92,
+      1440,
+      900
+     ],
+     "name": "inspector",
+     "reading": "Tabs ('Layers (1)' wraps), STORY form, ~180 px void, Regenerate.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Same tab wrap as 10/12 — consistent defect."
+    },
+    {
+     "region": [
+      255,
+      795,
+      1125,
+      900
+     ],
+     "name": "film order",
+     "reading": "Film order · 0 scenes · 0.0s + hint line.",
+     "siblingsConsistent": null,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Right edge runs under the inspector."
+    }
+   ],
+   "sizeNotes": "Desktop: storyboard and film order run under the inspector; canvas not inset for docked panels."
+  },
+  {
+   "file": "12-w2560.png",
+   "whole": {
+    "understand": "Workshop at 2560: four-node storyboard uses ~9 % of the canvas at 76 % zoom; panels fixed at ~259 / ~310 px; inspector floats while explorer docks; strip and inspector use different insets.",
+    "hierarchyScore": 5,
+    "harmonyScore": 6,
+    "spacingScore": 4
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      2560,
+      95
+     ],
+     "name": "top bar + toolbar",
+     "reading": "Controls packed left, warning far right, empty middle.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Nothing scales with the frame."
+    },
+    {
+     "region": [
+      0,
+      45,
+      265,
+      520
+     ],
+     "name": "explorer",
+     "reading": "Same tree; names truncated.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Panel too narrow for its own content at this size."
+    },
+    {
+     "region": [
+      300,
+      375,
+      1400,
+      610
+     ],
+     "name": "storyboard group",
+     "reading": "Four equal cards; Generate violet ×2, cyan ×2; last node has 3 coloured ports.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Colour code unexplained."
+    },
+    {
+     "region": [
+      2225,
+      92,
+      2560,
+      720
+     ],
+     "name": "inspector",
+     "reading": "Same tabs/wrap/form.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "'Layers (1)' wraps even with 2560 px available."
+    },
+    {
+     "region": [
+      255,
+      1330,
+      2560,
+      1440
+     ],
+     "name": "bottom strip",
+     "reading": "Film order left + Regenerate right (inspector foot) read as one strip at this scale.",
+     "siblingsConsistent": null,
+     "equalSpacing": false,
+     "agreesWithWhole": false,
+     "note": "Part reading merges two different panels into one bar — a sign the strip and inspector foot share no edge/inset system (whole read: strip x=275 vs canvas 261, butts the inspector with no gap)."
+    },
+    {
+     "region": [
+      1300,
+      92,
+      1520,
+      225
+     ],
+     "name": "floating thumb",
+     "reading": "Caption overlaps pillarbox bar.",
+     "siblingsConsistent": null,
+     "equalSpacing": null,
+     "agreesWithWhole": true,
+     "note": "Same orphan thumbnail as 11."
+    }
+   ],
+   "sizeNotes": "Wide: auto-fit canvas to content on load, widen/resizable panels, step type up. (Reconciled: at 2560 the inspector does not overlap nodes — defect is fit-to-content.)"
+  },
+  {
+   "file": "13-w390.png",
+   "whole": {
+    "understand": "Drawing Studio at phone width: header, tool rail, Brush panel, Layers panel — and NO canvas. The stage of a drawing tool is missing; panels run off the right edge.",
+    "hierarchyScore": 2,
+    "harmonyScore": 6,
+    "spacingScore": 3
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      780,
+      170
+     ],
+     "name": "header",
+     "reading": "Pink dot, 'Drawing Studio', disabled undo/redo pill, 'Not saved yet'.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Probe: header ink reaches x=766, frame right edge absent; left frame border at x=20 → asymmetric 20 px vs 0 px margins."
+    },
+    {
+     "region": [
+      15,
+      150,
+      185,
+      1420
+     ],
+     "name": "tool rail",
+     "reading": "Brush (active) … hand, swatch; shortcut letters.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "The bright white strip at x≈164–171 is the collapsed canvas (8 dev px = 4 CSS px), per artist/semiotician probes — I first read it as a divider; whole and part now agree: the stage is gone."
+    },
+    {
+     "region": [
+      165,
+      150,
+      780,
+      880
+     ],
+     "name": "brush panel",
+     "reading": "Tabs, Studio Pen, preview, 5 sliders; StreamLine row cut by panel bottom.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Probe: panel ink touches x=772–779 at y=300 → no right margin; nested scroll."
+    },
+    {
+     "region": [
+      165,
+      860,
+      780,
+      1670
+     ],
+     "name": "layers panel",
+     "reading": "Layer 1 (selected), Paper (outdented), ~170 px void, opacity/blend, Duplicate + Merge down / Delete wrapped.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Delete orphaned on its own row; Paper row misaligned."
+    }
+   ],
+   "sizeNotes": "Phone: needs canvas-first staging (tools as bottom bar, Brush/Layers as sheets) and zero horizontal overflow."
+  },
+  {
+   "file": "14-w768.png",
+   "whole": {
+    "understand": "Drawing Studio at tablet: rail, canvas viewport (~46 % width) with the landscape page at 19 % zoom, Brush + Layers panels. Eye-trace: white page → pink 'Add to results' → active tool → sliders.",
+    "hierarchyScore": 6,
+    "harmonyScore": 7,
+    "spacingScore": 5
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      25,
+      1536,
+      145
+     ],
+     "name": "header",
+     "reading": "Title, doc name truncated 'Dev dra…', undo/redo, status, EN/FR, Add to results, ×.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Name truncated while the middle of the bar is empty."
+    },
+    {
+     "region": [
+      20,
+      145,
+      895,
+      2025
+     ],
+     "name": "rail + canvas",
+     "reading": "Even tool column; page small in a tall viewport (~65 % pasteboard).",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Stage exists but the actor is tiny."
+    },
+    {
+     "region": [
+      885,
+      145,
+      1515,
+      1045
+     ],
+     "name": "brush panel",
+     "reading": "Tabs, preview, sliders, TIP (6), DYNAMICS (5) on the bottom edge; scrollbar.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Brush panel clipped while Layers below is half empty."
+    },
+    {
+     "region": [
+      885,
+      1035,
+      1515,
+      2030
+     ],
+     "name": "layers panel",
+     "reading": "Layer rows misaligned, ~365 px void, footer buttons wrap (Delete alone).",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Fixed 50/50 split instead of content-sized."
+    },
+    {
+     "region": [
+      400,
+      1870,
+      895,
+      2015
+     ],
+     "name": "zoom bar",
+     "reading": "− 19 % + and two near-identical bracket icons.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "'19 %' with a space vs '100%' in sliders."
+    }
+   ],
+   "sizeNotes": "Tablet: rebalance Brush/Layers split to content; fit page to width."
+  },
+  {
+   "file": "15-w1440.png",
+   "whole": {
+    "understand": "Drawing Studio (desktop): three-column tools | canvas | inspector, white artboard fills the viewport (57 %). Eye-trace: artboard → Add to results → pink sliders → selected layer. Solid staging.",
+    "hierarchyScore": 7,
+    "harmonyScore": 7,
+    "spacingScore": 6
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      1440,
+      82
+     ],
+     "name": "header",
+     "reading": "Title + doc meta left, status/lang/CTA/× right.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Right cluster cramped, middle empty."
+    },
+    {
+     "region": [
+      0,
+      70,
+      95,
+      900
+     ],
+     "name": "tool rail",
+     "reading": "Grouped tools, ~46 px pitch, swatch; empty below.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Good family."
+    },
+    {
+     "region": [
+      78,
+      70,
+      1062,
+      900
+     ],
+     "name": "canvas",
+     "reading": "Centred 1600×1000 page, zoom pill bottom-right.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "White viewport outline competes with page edge (whole + part agree)."
+    },
+    {
+     "region": [
+      1050,
+      70,
+      1440,
+      470
+     ],
+     "name": "brush panel",
+     "reading": "Tabs, preview, 5 sliders; '▸ TIP (6)' sits on the bottom border.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Clipped section heading, no scroll cue."
+    },
+    {
+     "region": [
+      1050,
+      455,
+      1440,
+      900
+     ],
+     "name": "layers panel",
+     "reading": "Layer 1 / Paper, void, opacity, blend, Duplicate / Merge down / Delete (left-aligned, ~35 px short of edge).",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Paper row indented differently from Layer 1."
+    }
+   ],
+   "sizeNotes": "Desktop: the studio's best size; remaining defects are panel split and layer-row alignment."
+  },
+  {
+   "file": "16-w2560.png",
+   "whole": {
+    "understand": "Drawing Studio at 2560: canvas uses ~81 % width / ~93 % height, page auto-fits at 127 %; panel ~360 px fixed; Brush shows all 6 sections; Layers has ~440 px void.",
+    "hierarchyScore": 6,
+    "harmonyScore": 7,
+    "spacingScore": 6
+   },
+   "parts": [
+    {
+     "region": [
+      0,
+      0,
+      2560,
+      92
+     ],
+     "name": "header",
+     "reading": "Title far left, controls far right, ~1,700 px empty.",
+     "siblingsConsistent": true,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Undo/redo far from tools."
+    },
+    {
+     "region": [
+      0,
+      70,
+      100,
+      1430
+     ],
+     "name": "tool rail",
+     "reading": "Grouped tools; lower ~55 % empty.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Fine."
+    },
+    {
+     "region": [
+      1800,
+      1290,
+      2200,
+      1430
+     ],
+     "name": "zoom pill / artboard",
+     "reading": "Zoom pill over the artboard's bottom-right corner.",
+     "siblingsConsistent": false,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Probe at x=2050: artboard white to y=1364… pill from y≈1368; artboard bottom y≈1385 (x=1900) → ~18 px of page covered."
+    },
+    {
+     "region": [
+      2165,
+      70,
+      2560,
+      725
+     ],
+     "name": "brush panel",
+     "reading": "Tabs, preview, sliders, TIP/DYNAMICS/JITTER/TAPER/SMOOTHING/GRAIN.",
+     "siblingsConsistent": true,
+     "equalSpacing": true,
+     "agreesWithWhole": true,
+     "note": "Cleanest panel in the set."
+    },
+    {
+     "region": [
+      2165,
+      705,
+      2560,
+      1430
+     ],
+     "name": "layers panel",
+     "reading": "Two rows, ~440 px void, footer.",
+     "siblingsConsistent": false,
+     "equalSpacing": false,
+     "agreesWithWhole": true,
+     "note": "Same Paper misalignment as 14/15 — consistent defect across sizes."
+    }
+   ],
+   "sizeNotes": "Wide: canvas scales well; chrome/type do not step up; zoom pill must not cover the page."
+  }
+ ],
+ "consensus": [
+  {
+   "file": "01-w390.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.0, 2.5, 1.5), artist (2, 2, 1), semiotician (3, 4, 3); max gap 0.5/1.5. All three: desktop shell squeezed, not reflowed; horizontal scrollbar; white thumbnail leads. Artist harsher (2/2/1 of 5); I and semiotician mid-low."
+  },
+  {
+   "file": "02-w768.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.5, 3.0, 2.5), artist (3, 3, 3), semiotician (4, 4, 3); max gap 0.5/1.5. All: holds at tablet; banner title orphan; ~65–70 % void; tabs mixed. Scores within 1 point (normalised)."
+  },
+  {
+   "file": "03-w1440.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.5, 3.0, 2.5), artist (3, 3, 3), semiotician (3, 4, 3); max gap 0.5/1.0. All: inverted hierarchy (white thumbnail/banner outrank tabs and CTA), x=240 axis clean (semiotician measured 20/20 margins). I contest nothing; my search-centre note is a part/whole disagreement only."
+  },
+  {
+   "file": "04-w2560.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.0, 3.0, 2.0), artist (2, 3, 2), semiotician (3, 4, 3); max gap 0.0/1.0. All: identical 1440 layout at 1×, banner stretched ~2300 px, >80 % void. Agree."
+  },
+  {
+   "file": "05-w390.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": false
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.5, 3.0, 3.0), artist (4, 4, 3), semiotician (4, 5, 4); max gap 1.0/2.0. All: clear sheet, sticky footer cuts 'Audio'. Artist adds three left edges (32/54/24 dev px) — I endorse as a continuity break I did not measure. Disagree with semiotician on harmony (mine 3/5, theirs 5/5): the double white focus ring, duplicated 'CR' code and 15.5 % footer read to me as continuity noise."
+  },
+  {
+   "file": "06-w768.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.5, 3.5, 3.0), artist (4, 4, 3), semiotician (4, 5, 4); max gap 0.5/1.5. All: disciplined, Audio orphan, third section sliced under footer. Agree."
+  },
+  {
+   "file": "07-w1440.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.5, 3.5, 3.0), artist (4, 4, 4), semiotician (4, 5, 4); max gap 1.0/1.5. All: best-composed surface of the set; footer cut. Semiotician measured modal centred to 0.5 px — confirms my staging read."
+  },
+  {
+   "file": "08-w2560.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.5, 3.5, 2.5), artist (3, 4, 3), semiotician (4, 5, 4); max gap 0.5/1.5. All: same 720×860 box as 1440, still clipped, scrim 72 % of width. Agree."
+  },
+  {
+   "file": "09-w390.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (1.5, 2.5, 1.0), artist (1, 2, 1), semiotician (1, 3, 2); max gap 0.5/1.0. All: worst SHOP frame; explorer ~60 % width, logo clipped at x=0 (my probe and artist's agree), canvas sliver. Agree."
+  },
+  {
+   "file": "10-w768.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.5, 3.0, 2.0), artist (2, 3, 2), semiotician (2, 3, 3); max gap 0.5/1.0. All: inspector covers ~60 % of canvas incl. film-order dock; toolbar wraps; Layers tab wraps. Agree."
+  },
+  {
+   "file": "11-w1440.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.0, 3.5, 2.5), artist (3, 3, 3), semiotician (3, 3, 4); max gap 0.5/1.5. Agree with artist on two identical teal CTAs splitting the eye; agree with semiotician that storyboard runs under the inspector. Semiotician spacing 4/5 vs mine 2.5/5 — I weigh the clipped delivery strip harder."
+  },
+  {
+   "file": "12-w2560.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": false
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (2.5, 3.0, 2.0), artist (3, 3, 3), semiotician (3, 3, 4); max gap 1.0/2.0. Agree: graph ~9 % of canvas at 76 %, Layers tab wraps. CORRECTION from semiotician accepted: at 2560 the inspector no longer covers nodes — the defect here is fit-to-content, not overlap. Disagree with semiotician on spacing (mine 2/5, theirs 4/5): a 9 % graph in a 2560 canvas plus a 700 px inspector void is a pacing failure, even if gutters are tidy."
+  },
+  {
+   "file": "13-w390.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (1.0, 3.0, 1.5), artist (1, 3, 2), semiotician (1, 4, 3); max gap 0.5/1.5. All: blocker — canvas collapsed. Artist+semiotician probe: canvas is the 8 dev px white strip x=164–171; I had read it as a loud divider bar — I adopt their reading (same pixels, better interpretation). Right margin 0 vs left 20 dev px agreed by probe."
+  },
+  {
+   "file": "14-w768.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.0, 3.5, 2.5), artist (3, 4, 3), semiotician (3, 4, 3); max gap 0.5/0.5. All: page small at 19 % in a tall well; Delete wraps; Paper misaligned. Agree."
+  },
+  {
+   "file": "15-w1440.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.5, 3.5, 3.0), artist (4, 4, 4), semiotician (4, 4, 4); max gap 1.0/1.0. All: best Studio frame, canvas-first; residual layer-row misalignment and clipped TIP. Agree."
+  },
+  {
+   "file": "16-w2560.png",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Scores (H/Ha/Sp, director /10 halved → /5): director (3.0, 3.5, 3.0), artist (4, 4, 3), semiotician (4, 4, 4); max gap 1.0/1.0. All three probes agree: zoom pill y≈1368 overlaps paper bottom y≈1385–1386 by ~18 px. Agree."
+  }
+ ]
+}
