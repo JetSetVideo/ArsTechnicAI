@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // A second dev server (agents on :3010) must not share `.next` with the user's
+  // server on :3002 — two `next dev` processes writing one dist dir corrupt each other.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   typescript: {
     // Type-checking is done separately; skip it during production build
     // to avoid chalk/Deno incompatibility crash in the linting phase.

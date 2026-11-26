@@ -36,6 +36,10 @@ export interface DashboardProject {
   characters?: string;
   type?: string;
   aspectRatio?: string;
+  /** Every output format the project targets (multi-select). `type` stays the first one for older readers. */
+  formats?: string[];
+  /** Every frame the project targets (multi-select). `aspectRatio` stays the first one for older readers. */
+  aspectRatios?: string[];
   /** Places this project is set in. */
   locations?: string[];
   /** Social platforms the cut is aimed at. */
