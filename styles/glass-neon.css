@@ -1,0 +1,84 @@
+/*
+ * Glass · Neon design tokens (swarm D1 foundation).
+ * NAMES are frozen (components consume them); VALUES belong to the `designer` lane.
+ * Accessibility floors (docs/swarm/boards/accessibilist.md "Rules for glass/neon"):
+ *  - text ≥ 4.5:1 against the worst backdrop; glass fill opacity ≥ 0.80 with ≥ 16px blur
+ *  - secondary text no darker than #c4c4cc on glass; violet text ≥ #a78bfa
+ *  - "on" state = non-colour mark + ≥ 3:1 against "off"; focus ring 2px solid, 2px offset, distinct from "on"
+ * Category design codes: docs/swarm/DESIGN_CODES.md.
+ */
+:root {
+  /* Surfaces — L0 page, L1 panel, L2 card/section, L3 control, L4 popover */
+  --gn-bg: #07070c;
+  --gn-glass-1: rgba(18, 18, 28, 0.86);
+  --gn-glass-2: rgba(26, 26, 40, 0.88);
+  --gn-glass-3: rgba(36, 36, 54, 0.92);
+  --gn-glass-4: rgba(44, 44, 66, 0.96);
+  --gn-blur: 18px;
+  --gn-saturate: 1.4;
+
+  /* Edges and depth: outer shadow lifts, inner shadow carves */
+  --gn-edge: rgba(255, 255, 255, 0.10);
+  --gn-edge-strong: rgba(255, 255, 255, 0.22);
+  --gn-shadow-out-1: 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --gn-shadow-out-2: 0 2px 0 rgba(255, 255, 255, 0.05), 0 18px 48px rgba(0, 0, 0, 0.55);
+  --gn-shadow-in: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  --gn-shadow-in-deep: inset 0 2px 8px rgba(0, 0, 0, 0.55);
+
+  /* Text hierarchy — size / weight / colour / opacity */
+  --gn-text-1: #f7f7fb;          /* titles, values */
+  --gn-text-2: #d4d4de;          /* labels */
+  --gn-text-3: #c4c4cc;          /* helper (floor on glass) */
+  --gn-text-disabled: #8b8b99;
+  --gn-font-display: 'Instrument Serif', Georgia, serif;
+  --gn-font-ui: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --gn-font-mono: 'Geist Mono', 'SF Mono', Menlo, monospace;
+  --gn-size-xl: 22px;   /* L0 title */
+  --gn-size-lg: 16px;   /* L1 section */
+  --gn-size-md: 13px;   /* L2 label */
+  --gn-size-sm: 12px;   /* L3 control */
+  --gn-size-xs: 11px;   /* L4 meta (uppercase, tracked) */
+  --gn-track-caps: 0.08em;
+
+  /* Bends (radius) — bigger container, bigger bend */
+  --gn-bend-1: 20px;
+  --gn-bend-2: 14px;
+  --gn-bend-3: 10px;
+  --gn-bend-pill: 999px;
+
+  /* Neon accents */
+  --gn-neon-cyan: #22e6d0;
+  --gn-neon-violet: #a78bfa;
+  --gn-neon-magenta: #ff5fc8;
+  --gn-neon-amber: #ffc24d;
+  --gn-neon-lime: #a3f75c;
+  --gn-neon-blue: #6ab8ff;
+  --gn-neon-red: #ff5a6e;
+  --gn-glow-sm: 0 0 0 1px currentColor, 0 0 10px -2px currentColor;
+  --gn-glow-md: 0 0 0 1px currentColor, 0 0 18px -4px currentColor, 0 0 36px -12px currentColor;
+
+  /* States */
+  --gn-on-fill: rgba(255, 255, 255, 0.14);
+  --gn-on-text: #ffffff;
+  --gn-focus: #ffe066;          /* distinct from every category hue */
+  --gn-focus-ring: 0 0 0 2px var(--gn-bg), 0 0 0 4px var(--gn-focus);
+
+  /* Category design codes (DESIGN_CODES.md): CR SR WR GN ED SQ SD PB LB SY */
+  --gn-cat-create: var(--gn-neon-cyan);
+  --gn-cat-sources: var(--gn-neon-amber);
+  --gn-cat-write: var(--gn-neon-blue);
+  --gn-cat-generate: var(--gn-neon-violet);
+  --gn-cat-edit: var(--gn-neon-magenta);
+  --gn-cat-sequence: #ff9f5a;
+  --gn-cat-sound: var(--gn-neon-lime);
+  --gn-cat-publish: #5affa0;
+  --gn-cat-library: #b8c4d6;
+  --gn-cat-system: #9aa0b4;
+
+  --gn-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --gn-dur: 160ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --gn-dur: 0ms; }
+}

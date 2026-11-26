@@ -1,0 +1,488 @@
+{
+ "lane": "accessibilist",
+ "steps": [
+  {
+   "id": "S01",
+   "understand": "Projects dashboard (/home): left quick-action rail (Generate, Draw, Export, Asset Creator, New Template, Workflows, Blueprints, Files), tabs Projects/All Assets, filter chips, primary New Project, one auto-created 'Untitled Project' card. A11y: 23 visible controls, 8 under 24 px in one dimension, 3 unnamed (search input, two 28x28 card icon buttons), muted-token text fails.",
+   "placeInProcess": "Entry / development: the hub before any project exists; next = New Project (S02) or open a card.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Filter chips Favorites/Platform/Source/Recent text #52525b on #1a1a1f = 2.24:1 (1.4.3) and 22 px high (2.5.8 borderline)",
+    "Collapse and All Assets #52525b on #0a0a0b = 2.56:1",
+    "Card icon buttons ProjectsGrid_toolbarBtn 28x28 have no accessible name (4.1.2) — Tab stops 5-6 silent",
+    "Search input unlabelled (placeholder only)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S01-home.json controls: Favorites color rgb(82,82,91) bg rgb(26,26,31) rect 81x22",
+    "tech/S01 unnamed: input.DashboardLayout_searchInput 316x15, button.ProjectsGrid_toolbarBtn 28x28 x2",
+    "live Tab order: New Project is stop 16 from page start (artifacts/swarm-w1/accessibilist)"
+   ]
+  },
+  {
+   "id": "S02",
+   "understand": "Create New Project modal, top of body: name field, Format (8 chips) and Frame (5 chips) groups, Platforms. Visually a dialog; programmatically a div with an h3 — no role=dialog/aria-modal/aria-labelledby; chips expose no pressed state.",
+   "placeInProcess": "Development: defining the project's identity (name, format, frame, distribution) before the workshop opens; next = filling choices (S05) then Create (S07).",
+   "confidence": 5,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "No dialog semantics (4.1.2); keyboard open leaves focus on New Project, dialog reached after 7 background Tab stops (2.4.3)",
+    "No focus trap: 14 page stops reachable after Create Project",
+    "Escape does not close (2.1.1 expected dialog behaviour)",
+    "Close x is 13x24 px (2.5.8) with glyph 2.42:1 (1.4.11)",
+    "Chip groups labelled by span, no fieldset/legend or role=group (1.3.1)",
+    "Chips lack aria-pressed (4.1.2)",
+    "video-tone chip text #8b5cf6 4.42:1 (1.4.3)"
+   ],
+   "questionsForDesigner": [
+    "Q-accessibilist-1",
+    "Q-accessibilist-3",
+    "Q-accessibilist-4"
+   ],
+   "evidence": [
+    "artifacts/swarm-w1/accessibilist/audit-off.json dialog.role=null ariaModal=null labelledby=null",
+    "tab-order-modal.json: stops 1-7 OUT, 8 Close (D), 56 Create, 57 body",
+    "tech/S02-create-open.json control '×' rect [930,107,13,24]"
+   ]
+  },
+  {
+   "id": "S03",
+   "understand": "Same modal scrolled to the middle: Locations, Style, Genre, Length chip groups. Same chip markup for multi-select groups (Locations/Style/Genre) and the single-select Length — nothing visible or programmatic says which is which.",
+   "placeInProcess": "Development: describing the work (where, look, genre, duration); continues S02, leads to S04 bottom and Create.",
+   "confidence": 4,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Mixed single/multi behaviour with identical markup and look (3.3.2, 1.3.1)",
+    "Group names not programmatically associated",
+    "On-state fill vs off 1.18-1.29:1 (1.4.11, 1.4.1)"
+   ],
+   "questionsForDesigner": [
+    "Q-accessibilist-2"
+   ],
+   "evidence": [
+    "keyboard-chips.json fills: text:on bg rgb(30,42,58) fillVsModal 1.29",
+    "ProjectsGrid.tsx:1210-1222 Length setNewProjectLength single value"
+   ]
+  },
+  {
+   "id": "S04",
+   "understand": "Modal bottom: Characters input, Other details tag input with removable tag chips, helper text, primary Create Project (gradient button).",
+   "placeInProcess": "Development → hand-off: last details then commit; Create leads to the workshop (S07).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Helper text #52525b on #121215 = 2.42:1",
+    "Create Project dark text on teal→violet gradient: pixel glyph-core ratio drops to 4.02:1 at violet end (1.4.3)",
+    "Other details input named only by placeholder (3.3.2)",
+    "Text inputs: focus cue is 1 px border colour change only (outline:none in globals.css:278)"
+   ],
+   "questionsForDesigner": [
+    "Q-accessibilist-5",
+    "Q-accessibilist-7",
+    "Q-accessibilist-8"
+   ],
+   "evidence": [
+    "audit-off.json helper c.ratio 2.42",
+    "pxc.py on A03-modal-reopened.png: quarters 7.31/5.81/4.88/4.02",
+    "keyboard-chips.json inputFocus outline none, border rgb(39,39,42)->rgb(0,212,170)"
+   ]
+  },
+  {
+   "id": "S05",
+   "understand": "Modal after the parent typed a name and clicked 11 chips: Format/Frame kept only the last pick (Storyboard, 1:1) — Comic and 4:3 were dropped; I reproduced with keyboard: Enter on Comic → [Comic,4:3]; Space on Storyboard → [Storyboard,16:9]. The only indication of on is a 16 % tint.",
+   "placeInProcess": "Development: making choices — the step U4 targets (multi-select). Next: Create Project.",
+   "confidence": 5,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Format and Frame are single-select and Format overwrites Frame (frontend-2); no announcement of the drop",
+    "On state not exposed (no aria-pressed); visual on cue 1.18-1.29:1",
+    "Selecting lowers text contrast: image 5.30→4.45, video 4.42→3.75 (1.4.3)",
+    "YouTube on-state 4.05 in tech blend / 3.74 pixel"
+   ],
+   "questionsForDesigner": [
+    "Q-accessibilist-1",
+    "Q-accessibilist-6"
+   ],
+   "evidence": [
+    "keyboard-chips.json afterEnterComic=[Comic,4:3], afterSpaceStoryboard=[Storyboard,16:9]",
+    "tech/S05-create-choices-top.json YouTube color rgb(139,92,246)",
+    "pixel: YouTube ON glyph-core max 3.74"
+   ]
+  },
+  {
+   "id": "S06",
+   "understand": "Same filled modal scrolled to middle: chosen Exterior/Documentary/Painterly/Drama/60s tinted.",
+   "placeInProcess": "Development: reviewing choices before commit.",
+   "confidence": 4,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Same as S05: state by tint only, no aria-pressed, no group legend"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S06-create-choices-mid.json aria-pressed count 0 across 72 controls"
+   ]
+  },
+  {
+   "id": "S07",
+   "understand": "Empty workshop of the new project: top bar, Explorer tree (with 5 foreign gen_*.png under Generated), canvas with 'Choose a starting workflow' prompt, Run pipeline. 47 controls, 24 smaller than 24 px (tree 16x16 expand/actions icons), ~20 icon buttons in #52525b (2.56:1).",
+   "placeInProcess": "Pre-production: the project's working space right after creation; next = pick a workflow (S08).",
+   "confidence": 4,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Explorer Expand folder / Actions for … 16x16 targets (2.5.8)",
+    "Icon buttons #52525b on #0a0a0b 2.56:1 < 3:1 (1.4.11)",
+    "Unlabelled SearchBar_input and Input_input (207x26)",
+    "Run pipeline gradient button needs pixel contrast check (DOM blend unresolvable) — UNCONFIRMED",
+    "After Create, focus lands where? not measured — modal was mouse-driven in capture"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S07-workshop-new.json small<24: 24, unnamed: 2",
+    "aria-pressed present on 'Files search on' and 'Show web images' toggles — the pattern the chips should copy"
+   ]
+  },
+  {
+   "id": "S08",
+   "understand": "Workflow picker overlay (22 library graphs, tabs All/Library/This project/Saved). Live: role=dialog aria-modal=true aria-labelledby → 'Workflows', initial focus in search ✓; but Escape does not close, 12 of 40 Tab presses leave the dialog, Close returns focus to body.",
+   "placeInProcess": "Pre-production: choosing a pipeline template; next = a card is chosen (S09).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Escape not handled (keydown Escape received, dialog stays)",
+    "No focus trap: 12/40 Tab stops outside",
+    "Focus not returned to the 'Choose a starting workflow' opener",
+    "WorkflowPicker_search unlabelled except placeholder"
+   ],
+   "questionsForDesigner": [
+    "Q-accessibilist-3"
+   ],
+   "evidence": [
+    "live ars-a11y: picker semantics {modal:'true', title:'Workflows'}; keys seen ['Escape'] picker still open True; tab stops outside 12/40; closed via Close → focus body",
+    "tech/S08-workflow-picker.json unnamed includes WorkflowPicker_search 1042x35"
+   ]
+  },
+  {
+   "id": "S09",
+   "understand": "Storyboard graph loaded on canvas, a node selected, right inspector open (Layers/Retouch/Info tabs). 82 controls, 50 under 24 px; indigo #6366f1 labels ('STORY 6', '+', 'Params') 4.43-4.46:1; inspector inputs unnamed.",
+   "placeInProcess": "Pre-production → production: the pipeline is laid out; next = inspect/edit node (S10-S12).",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Indigo #6366f1 text 4.43-4.46:1 just under 4.5 (1.4.3)",
+    "50 sub-24 px targets",
+    "Inspector title/input/textarea unnamed (WorkshopFlow_inspectorTitle, WorkshopFlow_input, WorkshopFlow_textarea)",
+    "Generate/Run pipeline gradient buttons: pixel check needed — UNCONFIRMED"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S09-workflow-storyboard-chosen.json small 50, unnamed 7, low-contrast rgb(99,102,241) 4.43/4.46"
+   ]
+  },
+  {
+   "id": "S10",
+   "understand": "Inspector Layers tab active. Tabs are buttons without role=tab/aria-selected (no [role=tab] on the page in my live run), so the active tab is visual only.",
+   "placeInProcess": "Production: per-node layer editing (drawing changes).",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Inspector tabs lack tablist/tab/aria-selected (4.1.2) — live: tablists 0, tabs 0",
+    "Same small-target and muted-icon issues"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "live ars-a11y workshop SEM: tablists 0, tabs 0",
+    "tech/S10-inspector-layers.json small 49"
+   ]
+  },
+  {
+   "id": "S11",
+   "understand": "Inspector Retouch tab active; same chrome.",
+   "placeInProcess": "Production: retouching a frame.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Tab state not exposed (as S10)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S11-inspector-retouch.json controls 72, aria-pressed 2 (Explorer toggles only)"
+   ]
+  },
+  {
+   "id": "S12",
+   "understand": "Inspector Info tab active; node metadata.",
+   "placeInProcess": "Production: checking node info.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Tab state not exposed (as S10)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S12-inspector-info.json"
+   ]
+  },
+  {
+   "id": "S13",
+   "understand": "'+ Add scene' clicked in the Film order strip; nothing happened. frontend (live elementFromPoint) shows the button (1321,814,94x25) is covered by WorkshopFlow_inspectorBody — the pointer hits the inspector. Keyboard focus can still reach the button underneath, so it is also a 2.4.11 Focus Not Obscured case: the focused control would be fully hidden.",
+   "placeInProcess": "Production → post: assembling scenes in order.",
+   "confidence": 2,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "+ Add scene occluded by the right inspector: focus on it is fully obscured (2.4.11) and the pointer target is not hit (frontend live elementFromPoint)",
+    "No status message after the action (4.1.3)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "diff tech/S12 vs tech/S13 controls: added [] removed []",
+    "jury/frontend.json S13: elementFromPoint at centre = WorkshopFlow_inspectorBody (frontend live probe; not re-run by me)"
+   ]
+  },
+  {
+   "id": "S14",
+   "understand": "Add node menu: grouped node catalogue (MOODBOARD, SCRIPT, WORLD, STORYBOARD, VISUALS, MOTION) with search. Live: menu container has no role (not menu/listbox/dialog); focus moves into 'Find a group or a node' ✓; Escape moves focus to body (menu visibility after Esc UNCONFIRMED).",
+   "placeInProcess": "Production: extending the graph with a new step.",
+   "confidence": 3,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Menu container has no role/name (4.1.2)",
+    "addMenuSearch input unlabelled",
+    "Escape drops focus to body instead of returning to 'Add node' (2.4.3)",
+    "SCRIPT group label #6366f1 4.47:1"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "live: addmenu role None label None focusIn True; after Esc focus body",
+    "tech/S14-add-node-menu.json unnamed includes WorkshopFlow_addMenuSearch 534x33"
+   ]
+  },
+  {
+   "id": "S15",
+   "understand": "Escape + Publish. Publish (AppShell.tsx:195, icon button named only by title) opens SettingsModal on its 'publishing' tab; the baseline capture missed it (timing) — frontend re-tested live: SettingsModal opens with [role=dialog]=0. My own live re-test was not executed (test project redirected to /home).",
+   "placeInProcess": "Delivery: publish/export intent; expected next = a publishing panel.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 2,
+   "defects": [
+    "SettingsModal has no role=dialog/aria-modal (frontend live count 0) — same dialog defects as the Create modal",
+    "Publish named only by title attribute; label 'Publish' leads to Settings (3.2.4 consistent identification / information scent)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "diff tech/S14→S15: added [] removed = menu items",
+    "components/layout/AppShell.tsx:195 <button title=\"Publish\" onClick=setSettingsInitialTab('publishing')>"
+   ]
+  },
+  {
+   "id": "S16",
+   "understand": "Back on /home with two cards: the WW2 project ('5 assets', polluted count — frontend-1) and Untitled. Same home a11y issues as S01; now 4 unnamed card icon buttons.",
+   "placeInProcess": "Development hub, revisited: choosing which project to extend.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "4 unnamed ProjectsGrid_toolbarBtn 28x28 (4.1.2)",
+    "Filter chips 2.24:1"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S16-home-two-projects.json unnamed 5"
+   ]
+  },
+  {
+   "id": "S17",
+   "understand": "Capture labelled 'single click on card' is already the workshop (/project/…): a single click opens the project (ProjectsGrid.tsx:856 onClick → onOpenProject). There is no select-without-open state for keyboard or pointer.",
+   "placeInProcess": "Re-entry to production of an existing project.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Card is a focusable div with name 'Open project: …' — role not button/link (verify) and selection vs open are conflated",
+    "Workshop small-target issues persist (42 < 24 px)"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S17-card-selected.json url /project/proj-d0294f47…",
+    "ProjectsGrid.tsx:856 onClick={() => onOpenProject(project.id)}",
+    "live Tab stop 4: div 'Open project: Untitled'"
+   ]
+  },
+  {
+   "id": "S18",
+   "understand": "Reopened workshop after double-click: same as S17.",
+   "placeInProcess": "Production, resumed (extend an existing project).",
+   "confidence": 4,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Same as S17"
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S18-reopened-workshop.json identical control count to S17 (64)"
+   ]
+  }
+ ],
+ "consensus": [
+  {
+   "id": "S01",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S02",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S03",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree; frontend adds the scroll overflow is only 61 px at 1440x900 — consistent with my 49/49 dialog focus stops being in view; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S04",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S05",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S06",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S07",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S08",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S09",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S10",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S11",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S12",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S13",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree after adopting frontend's occlusion finding (inspector covers + Add scene); optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S14",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S15",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree after adopting frontend's live re-test (Publish opens SettingsModal without role=dialog); optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S16",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S17",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: single click opens the project (ProjectsGrid.tsx:856), no selection state; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  },
+  {
+   "id": "S18",
+   "agreeWith": {
+    "frontend": true,
+    "optimiser": null
+   },
+   "why": "agree: frontend's reading of the same tech dump and code matches mine; our defects are complementary (state/structure vs a11y measurements), no contradiction found; optimiser: jury/optimiser.json did not exist after 5 rechecks at 120 s intervals — no basis to agree or disagree (null)"
+  }
+ ]
+}

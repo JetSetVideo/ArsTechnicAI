@@ -1,0 +1,477 @@
+{
+ "lane": "frontend",
+ "steps": [
+  {
+   "id": "S01",
+   "understand": "Home dashboard (/home, DashboardLayout + ProjectsGrid): left action panel (Generate/Draw/Export/Asset Creator/New Template/Workflows/Blueprints/Files), Projects|All Assets tabs, Favorites/Platform/Source/Recent filter chips, New Project, one auto-created \"Untitled Project\" card (0 assets). Degraded-mode badge top-right (no DATABASE_URL).",
+   "placeInProcess": "Development entry point: the lobby before any project exists; next action is New Project (S02) or opening the card.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Auto-created \"Untitled Project\" appears without user action (store seeds it on first load) — the user never asked for it.",
+    "Filter chips and Collapse use rgb(82,82,91) on rgb(26,26,31) — low contrast (accessibilist-8).",
+    "Cold load: FCP 2064 ms, LCP 2336 ms, 3 long tasks (86/145/136 ms), 6.4 MB transferred for a one-card page."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S01.json perf.paints.first-contentful-paint=2064, lcp=2336, longtasks dur=[86,145,136], transferKB=6445, heapMB=120",
+    "tech/S01.json controls \"Favorites\" color rgb(82,82,91) bg rgb(26,26,31)",
+    "tech/S01.json headings=[\"Untitled Project\"]"
+   ]
+  },
+  {
+   "id": "S02",
+   "understand": "\"Create New Project\" modal (ProjectsGrid.tsx:1059-1280) opened via top-bar New Project → triggerNewProject → ProjectsGrid.tsx:276-278. Groups: name, Format(8), Frame(5), Platforms(6), Locations(7), Style(6), Genre(6), Length(6), Characters, Other details. Defaults on: Still + 16:9.",
+   "placeInProcess": "Pre-production brief: define the deliverable (format, frame, platform, tone, length) before the workshop. Next: choose, then Create Project → workshop (S07).",
+   "confidence": 5,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Format/Frame/Length are single-select while Platforms/Locations/Style/Genre are multi-select, with identical chip styling (no signifier of the difference).",
+    "No role=\"dialog\"/aria-modal; chips have no aria-pressed (live probe: 0 [aria-pressed], 0 [role=dialog]).",
+    "Close × is 13×24 px.",
+    "Opening via top bar does not call resetDraft(): previous draft and editingProject leak into the next open (ProjectsGrid.tsx:277 vs 534-538)."
+   ],
+   "questionsForDesigner": [
+    "Q-frontend-1",
+    "Q-frontend-4"
+   ],
+   "evidence": [
+    "tech/S02.json controls \"×\" rect=[930,107,13,24]",
+    "tech/S02.json controls Still/16:9 bg rgba(236,72,153,0.16) = on; others rgba(0,0,0,0)",
+    "tech/S02.json dialog.cls=ProjectsGrid_modalActions (probe hit the action bar, not modalBody)",
+    "live :3010 ars-frontend: [aria-pressed]=0, [role=dialog]=0"
+   ]
+  },
+  {
+   "id": "S03",
+   "understand": "Same modal scrolled: every control moved up exactly 61 px (name input y 168→107). The body has only 61 px of overflow at 1440×900 (live modalBody scrollHeight 676 / clientHeight 615).",
+   "placeInProcess": "Same brief step; checks that the lower groups are reachable.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Scroll container is tiny (61 px) so the \"scroll\" barely changes the view; the tech dialog metric (62/62) measured the footer, not the body — capture-helper defect."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S03.json controls input rect y=107 vs S02 y=168",
+    "live modalBody scrollHeight=676 clientHeight=615",
+    "tech/S03.json dialog.scrollHeight=62 clientHeight=62"
+   ]
+  },
+  {
+   "id": "S04",
+   "understand": "Modal at bottom of its scroll: Length row, Characters, Other details input, helper text, Create Project action bar (rect 481,746,478,63).",
+   "placeInProcess": "End of the brief form; the commit action Create Project is the gate into production.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Identical rects to S03 — at 61 px overflow, \"middle\" and \"bottom\" are the same scroll position.",
+    "Helper text claims \"These choices show on the card\" but Frame/Format chips are re-derived lossy on the card (formatChips vs formatIdOf disagree)."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S04.json controls identical to S03 (input y=107, Length row y=542)",
+    "tech/S04.json dialog.rect=[481,746,478,63]"
+   ]
+  },
+  {
+   "id": "S05",
+   "understand": "Name typed and 11 chips clicked; read-back on: Storyboard, 1:1, Instagram, YouTube, Exterior, Documentary, Painterly, Drama, 60s. Comic and 4:3 lost: Format onClick writes type AND aspect (L1122); Format on-state is derived from type+aspect (formatIdOf L149-158, L1120).",
+   "placeInProcess": "Core of U4: the user states a multi-format brief (WW2 comic + storyboard) and the form cannot hold it. Next: Create.",
+   "confidence": 5,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Single-select Format/Frame drop choices silently (Comic, 4:3).",
+    "Format↔Frame coupling: Frame 9:16 flips Format highlight to Reel; Format click overwrites Frame (live: Still→9:16 ⇒ on=[Reel,9:16]; Comic ⇒ [Comic,4:3]; Storyboard ⇒ [Storyboard,16:9]).",
+    "On state = fill only (rgba(...,0.16)) — no non-colour mark."
+   ],
+   "questionsForDesigner": [
+    "Q-frontend-1",
+    "Q-frontend-2",
+    "Q-frontend-3"
+   ],
+   "evidence": [
+    "tech/S05.json on-state chips (bg 0.16 alpha) = Storyboard,1:1,Instagram,YouTube,Exterior,Documentary,Painterly,Drama,60s",
+    "STEPS.md S05 action list (Comic, 4:3 clicked)",
+    "ProjectsGrid.tsx:1120-1122, 149-158",
+    "live ars-frontend: after 9:16 on=[Reel,9:16]"
+   ]
+  },
+  {
+   "id": "S06",
+   "understand": "Same chosen state scrolled; confirms Style/Genre/Length selections.",
+   "placeInProcess": "Same brief step (review before commit).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Same as S05; Length single-select (60s) with toggle-off, unlike Platforms."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S06.json identical on-set to S05; heapMB=103"
+   ]
+  },
+  {
+   "id": "S07",
+   "understand": "Create Project → addProject (projectsStore.ts:77) → onOpenProject → /project/proj-d0294f47…: empty Workshop (WorkshopFlow) with \"Choose a starting workflow\" CTA, Film order strip (0 scenes, + Add scene), Explorer listing Projects/Le Dernier Convoi/Generated with 5 old gen_*.png. Root cause: hooks/useDiskReconciliation.ts:171-220 adopts every public/generated image into the current project on each AppShell mount (AppShell.tsx:76).",
+   "placeInProcess": "Transition from brief to production (empty workbench). The 5 foreign files corrupt the project's asset inventory from minute one; next step is picking a workflow (S08).",
+   "confidence": 5,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "5 foreign gen_*.png adopted into a brand-new project (cross-project leak, persisted to ars-technicai-file-states:<id>, card later reads \"5 assets\").",
+    "None of the brief (formats, frame, platforms) is used to pre-select a workflow; the brief is decorative.",
+    "CLS 0.0559; new long task 79 ms on route change."
+   ],
+   "questionsForDesigner": [
+    "Q-frontend-5"
+   ],
+   "evidence": [
+    "tech/S07.json url=/project/proj-d0294f47-540a-4d14-a211-ee8975ef0ab8",
+    "tech/S15.json controls \"Actions for gen_a-comp…, gen_detail…×2, gen_test-f…, gen_une-jo…\"",
+    "ls public/generated = 5 png + generations.json; generations.json projectId occurrences=0",
+    "hooks/useDiskReconciliation.ts:175,194,207; pages/api/workspace/scan.ts:63-83",
+    "live ars-frontend fresh profile: 5 [aria-label^=\"Actions for gen_\"] in a new project"
+   ]
+  },
+  {
+   "id": "S08",
+   "understand": "WorkflowPicker modal: Library 22 / This project / Saved graphs 0, category filter (All 22, Change a picture, Change the look, Make a picture, Tell the scene), cards with \"NEEDS YOUR PICTURE\" prerequisites, FULL STARTUP PIPELINE hero.",
+   "placeInProcess": "Pre-production template choice (coverage plan). Next: pick Storyboard (S09).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Storyboard card sits below the fold (live y≈1916 before scroll) — the format chosen in the brief (Storyboard) is not surfaced first.",
+    "DOM jumps 421→826 nodes for the picker."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S08.json headings include \"Workflows\",\"CHANGE A PICTURE\"; domNodes=826",
+    "tech/S08.json controls \"Library 22\",\"Saved graphs 0\"",
+    "live: Storyboard card centre y=1916.7 before scrollIntoView"
+   ]
+  },
+  {
+   "id": "S09",
+   "understand": "Storyboard graph loaded into a STORYBOARD plate: Logline & Premise → Write Script → Shot List → Storyboard Frames, first node selected, right Inspector open on Params (STORY 6 fields, genre/mood/format chip rows, GENERATION 1).",
+   "placeInProcess": "Pre-production graph instantiated; next is tuning params and Generate (blocked: no Google API key).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Inspector Params repeat genre/format choices already given in the brief but do not inherit them (second source of truth).",
+    "\"⚠ no Google API key set\" — every Generate is a dead end in this environment."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S09.json headings STORYBOARD, Logline & Premise, Write Script, Shot List; controls Params/Retouch/Layers/Info, \"Drama Comedy Thriller Horror\", \"Short film Feature Ad spot M…\"",
+    "tech/S09.json domNodes=751 controls=82"
+   ]
+  },
+  {
+   "id": "S10",
+   "understand": "Inspector Layers tab for a node with no versions — empty state.",
+   "placeInProcess": "Post-production-ish (layer editing) reached before anything exists to edit.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "DOM/controls identical to S12/S13 (677 nodes, 72 controls) — the tab body offers no control when the node is empty; tab switch only changes text."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S10.json domNodes=677 controlsVisible=72 (same as S11-S13)"
+   ]
+  },
+  {
+   "id": "S11",
+   "understand": "Inspector Retouch tab — empty (no image to retouch).",
+   "placeInProcess": "Retouch belongs after Generate; reachable before it.",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Same empty body; Retouch/Layers should be disabled or explain prerequisites."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S11.json domNodes=677 controlsVisible=72"
+   ]
+  },
+  {
+   "id": "S12",
+   "understand": "Inspector Info tab: \"No versions yet — run Generate.\" + Generate button.",
+   "placeInProcess": "Version history / provenance for the node; \"Add to film\" lives here once a version exists.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Info tab active state (rgb(99,102,241) on 0.14 indigo) is the only highlighted tab; tabs lack role=tab/aria-selected (to confirm with accessibilist)."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S15.json controls \"Info\" color rgb(99,102,241) bg 0.14 alpha; others rgb(138,138,162) transparent"
+   ]
+  },
+  {
+   "id": "S13",
+   "understand": "Clicked \"+ Add scene\" in Film order — nothing happened: with the inspector open, the button (1321,814,94×25) is under WorkshopFlow_inspector (live elementFromPoint at its centre = WorkshopFlow_inspectorBody). Film order still 0 scenes.",
+   "placeInProcess": "Edit/montage stage (cut order) — blocked by overlay z-order; also no pictured node exists yet so the picker would be empty.",
+   "confidence": 5,
+   "clarity": 2,
+   "beauty": 2,
+   "defects": [
+    "+ Add scene occluded by the right inspector (z-order/hit-test defect).",
+    "Capture helper reports it \"visible\" because it tests rects, not elementFromPoint."
+   ],
+   "questionsForDesigner": [
+    "Q-frontend-9"
+   ],
+   "evidence": [
+    "tech/S13.json controls \"Add scene\" rect=[1321,814,94,25], \"Film order 0 scenes · 0.0s\" (unchanged vs S12)",
+    "live ars-frontend: elementFromPoint(centre of Add scene) chain=[WorkshopFlow_inspectorBody, WorkshopFlow_inspector, WorkshopFlow_canvas]; without inspector topIsBtn=true",
+    "S13.json domNodes=677 = S12"
+   ]
+  },
+  {
+   "id": "S14",
+   "understand": "Add node menu: categorised node catalogue MOODBOARD / SCRIPT / WORLD / STORYBOARD / VISUALS / MOTION with descriptions (banana2 = Nano Banana model).",
+   "placeInProcess": "Graph extension during pre-production/production; the stage taxonomy mirrors the film pipeline.",
+   "confidence": 4,
+   "clarity": 4,
+   "beauty": 4,
+   "defects": [
+    "Menu runs off the bottom of the viewport (Import Image at y=854, Rough Sketch y=896 of 900) — no scroll affordance visible.",
+    "Menu items are buttons without menuitem role."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S14.json controls \"Rough Sketch\" rect y=896 h=40 (viewport h=900); domNodes=874 controls=101"
+   ]
+  },
+  {
+   "id": "S15",
+   "understand": "Escape, then Publish (AppShell.tsx:195 → SettingsModal publishing tab). The capture shows NO modal; live re-test on :3010 shows Publish DOES open SettingsModal (\"Settings\", \"SOCIAL ACCOUNTS\"). The baseline shot is a capture-timing/sequence artefact, not an app no-op.",
+   "placeInProcess": "Delivery stage: publish routes to account settings, not to an export/publish flow for the film — nothing to publish yet (0 scenes).",
+   "confidence": 3,
+   "clarity": 2,
+   "beauty": 3,
+   "defects": [
+    "Publish = settings shortcut, not a delivery flow (information-scent mismatch).",
+    "SettingsModal has no role=\"dialog\" (live [role=dialog]=0 while open).",
+    "Capture S15 missed the modal — re-capture needed."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S15.json controls contain no SettingsModal nodes; transferKB=20796 heap=129",
+    "AppShell.tsx:195,229",
+    "live ars-frontend after Publish: SettingsModal_overlay present, headings \"Settings\",\"SOCIAL ACCOUNTS\", [role=dialog]=0"
+   ]
+  },
+  {
+   "id": "S16",
+   "understand": "Back on /home: two cards; the new WW2 project card shows \"5 assets\" (the adopted orphans) and its chips; the Untitled card 0 assets. Warm load FCP 496 / LCP 1220.",
+   "placeInProcess": "Library/return-to-lobby; confirms the project persisted. Next: reopen to extend (S17/S18).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "\"5 assets\" count is polluted by S07 leak.",
+    "Card format chip is re-derived (formatChips L176-198) and can disagree with the modal (e.g. video+16:9 → Movie on card, Video in modal)."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S16.json controls \"5 assets\" rect=[318,403,85,21]; \"Le Dernier Convoi — WW…\" card",
+    "S16.json perf FCP=496 LCP=1220 longtasks=[]"
+   ]
+  },
+  {
+   "id": "S17",
+   "understand": "\"Single click selects the card\" — actually single click OPENS the project: card onClick={() => onOpenProject(project.id)} (ProjectsGrid.tsx:856). tech/S17 url is already /project/proj-d0294f47…; no selected state exists on cards.",
+   "placeInProcess": "Re-entry to production (extend an existing project) — reached one step earlier than the journey expected.",
+   "confidence": 5,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "No select-vs-open distinction: single click navigates (no preview/selection, no Fitts-safe target for the corner buttons).",
+    "Workshop restored the Storyboard graph but Film order still 0 scenes, Undo disabled (history not persisted)."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S17.json url=/project/proj-d0294f47-540a-4d14-a211-ee8975ef0ab8, domNodes=622",
+    "ProjectsGrid.tsx:856-857",
+    "tech/S17.json controls Undo disabled=true"
+   ]
+  },
+  {
+   "id": "S18",
+   "understand": "Double-click landed on the already-open workshop canvas; state identical to S17 (622 nodes, 64 controls, heap 140→141 MB). Extending works: graph, plate and Explorer restored from localStorage keys ars:pipeline-workshop:<id> + canvas/file-states.",
+   "placeInProcess": "Production resumed; next would be Generate / Add to film / Publish.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "S18 is a duplicate of S17 (no-op double-click) — the journey has no evidence for the double-click path.",
+    "Heap grew 120→141 MB over the journey with no user content (watch for retention, @optimiser)."
+   ],
+   "questionsForDesigner": [],
+   "evidence": [
+    "tech/S18.json domNodes=622 controlsVisible=64 heapMB=141 vs S17 heapMB=140",
+    "tech/S18.json localStorageKeys includes ars:pipeline-workshop:proj-d0294f47…, ars-technicai-file-states:proj-d0294f47…"
+   ]
+  }
+ ],
+ "consensus": [
+  {
+   "id": "S01",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "accessibilist reads the same home + auto-created Untitled card; adds contrast 2.24:1 and unnamed card icon buttons — compatible with my reading. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S02",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same: modal is a div, no role=dialog, no aria-pressed, × 13x24 — matches my live probe ([role=dialog]=0, [aria-pressed]=0). optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S03",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "They describe the mid groups and mixed single/multi markup; I add the 61 px overflow — same step understanding. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S04",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same bottom-of-form reading (Characters, Other details, Create Project). optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S05",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same root cause: Format single-select and overwrites Frame (they cite frontend-2 and reproduced by keyboard). optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S06",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same filled-state reading. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S07",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same: empty workshop with 5 foreign gen_*.png; they defer cause to frontend-1. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S08",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same workflow-picker reading; they add Escape/focus-trap defects. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S09",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same: Storyboard graph + inspector open. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S10",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same tab reading; they add missing tablist semantics. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S11",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S12",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S13",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Agree it is a no-op in the capture; they left the cause open (off-screen or no-op) — my live hit-test resolves it: the Inspector occludes + Add scene (frontend-7). optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S14",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same Add node catalogue reading; they add menu role/focus defects. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S15",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Agree Publish→Settings(publishing) per AppShell.tsx:195; they marked \"opened?\" UNCONFIRMED — my live run confirms it opens (frontend-10), so the capture missed it. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S16",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same, including the polluted \"5 assets\" count. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S17",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same independent finding: single click opens (ProjectsGrid.tsx:856), no selected state. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  },
+  {
+   "id": "S18",
+   "agreeWith": {
+    "optimiser": null,
+    "accessibilist": true
+   },
+   "why": "Same: S18 duplicates S17. optimiser: jury/optimiser.json absent after 5 checks (~14 min) — not reconciled."
+  }
+ ]
+}

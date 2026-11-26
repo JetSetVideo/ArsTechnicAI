@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 import { SessionProvider } from "next-auth/react";
 import { useEffect } from "react";
 import "../styles/globals.css";
+import "../styles/glass-neon.css";
 import { ToastContainer } from "@/components/ui";
 import { useSyncOnReconnect } from "@/hooks/useSyncOnReconnect";
 import { useDeviceSync } from "@/hooks/useDeviceSync";

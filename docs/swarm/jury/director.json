@@ -1,0 +1,446 @@
+{
+ "lane": "director",
+ "steps": [
+  {
+   "id": "01",
+   "understand": "Studio home / slate of projects. Dark UI, wordmark 'ArsTechnic AI', search 'Search projects, assets, tags...', left nav (Generate, Draw, Export, Asset Creator, New Template, Workflows, Blueprints, Files), tabs Projects (active, green) / All Assets / Favorites, primary '+ New Project' (green glow), filter pills Platform/Source/Recent, path '/projects/', one card 'Untitled Project · 0 B · 0 assets'. Workspace counter appears to read '0 assets / 1 project', wrapped on two lines.",
+   "placeInProcess": "Before development: the production office's slate. Nothing precedes it except launching the app. Next: open New Project (greenlight a new production) or open the existing one.",
+   "confidence": 5,
+   "clarity": 4,
+   "beauty": 3,
+   "defects": [
+    "Workspace counter wraps '0 / assets' and '1 / project' onto broken lines; it reads like a typo, not a stat.",
+    "The project card shows no logline, format, frame or status (development/production/delivered). A showrunner cannot tell productions apart from the slate.",
+    "Left nav mixes verbs (Generate, Draw, Export) with nouns (Blueprints, Files) and is not ordered by production stage.",
+    "The avatar is outlined in red with no label; red reads as an error or not-signed-in state."
+   ],
+   "questionsForDesigner": [
+    "Q-director-1",
+    "Q-director-2"
+   ]
+  },
+  {
+   "id": "02",
+   "understand": "'Create New Project' modal over the dimmed slate. Name prefilled 'Untitled Project 2' (grey). Chip groups: Format (Still on, filled pink; Reel, Movie, Video, Script, Comic, Storyboard, Audio), Frame (16:9 on; 9:16, 1:1, 2.35:1, 4:3), Platforms, Locations (amber), Style, Genre, Length (15s…90 min), Characters input 'Hero, villain, narrator', Other details (cut off). Gradient 'Create Project' bottom right.",
+   "placeInProcess": "Development: this is the project bible / one-sheet at greenlight. Before it: the slate (01). After it: the workshop (pre-production).",
+   "confidence": 5,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Format and Frame present one default each (Still, 16:9) with no sign they can be combined. A comic plus a vertical reel teaser plus a 16:9 animatic is the normal deliverables mix, and the UI does not tell me I can declare it.",
+    "Chip hue encodes nothing I can decode: Format mixes pink, purple, blue and green, and Audio alone is green. Colour is spent on decoration, not on meaning or state.",
+    "ON vs OFF differs only by a dark tint (semiotician measured fill (53,27,43) vs (18,18,21), ≈1.19:1, label colour identical). Selection is colour-only and barely visible. [Corrected after reconciliation: I first read ON text as paler.]",
+    "There is no logline/premise field, which is the first thing a director declares; it is buried under 'Other details'.",
+    "Nothing at creation asks for sources (script, references, imports), models per medium, language/subtitles, or deliverables."
+   ],
+   "questionsForDesigner": [
+    "Q-director-3",
+    "Q-director-4",
+    "Q-director-5",
+    "Q-director-6"
+   ]
+  },
+  {
+   "id": "03",
+   "understand": "Same modal scrolled: the name field is clipped under the title. Characters 'Hero, villain, narrator'; Other details 'Add a word, then Enter' (a tag field); helper text appears to read 'These choices show on the card. An empty name becomes Untitled Project 2.' Still and 16:9 still on.",
+   "placeInProcess": "Development, same form further down. Next: Create Project leads to the workshop.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "The scroll clips the name field under a fixed header with no fade or shadow; the title of the production scrolls out of sight while I'm defining it.",
+    "'Other details' is a one-word tag field. A treatment or synopsis needs prose.",
+    "Characters is a single comma line: there is no cast list with role, look and voice. That is a continuity risk later.",
+    "The helper text is the only explanation of what the form does, and it sits at the bottom in small grey."
+   ],
+   "questionsForDesigner": [
+    "Q-director-7"
+   ]
+  },
+  {
+   "id": "04",
+   "understand": "Visually the same as 03: modal scrolled down, Still and 16:9 on, nothing else selected. It looks like a dailies take of the same setup, with no visible change from 03 (perhaps hover/focus, or a click that did not register). Pixel diff 03→04: only 3316 pixels differ, all within x 952–958 (the modal scrollbar track, fill (39,39,42)→(18,18,21)). The content is identical.",
+   "placeInProcess": "Development, form still being filled. Precedes the choice of format.",
+   "confidence": 2,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "No visible feedback distinguishes this from 03. If an action happened here (hover, click on Comic or another chip), it left no trace, so there is no hover or pressed affordance."
+   ],
+   "questionsForDesigner": [
+    "Q-director-8"
+   ]
+  },
+  {
+   "id": "05",
+   "understand": "Form filled for my WW2 project: name 'Le Dernier Convoi — WW2 comic'. On: Format = Storyboard only (Comic is OFF), Frame = 1:1, Platforms = Instagram + YouTube, Locations = Exterior, Style = Documentary + Painterly, Genre = Drama, Length = 60s. Characters empty. Scrolled to top.",
+   "placeInProcess": "Development: the bible is filled in, just before greenlight (Create Project). Next: the workshop.",
+   "confidence": 5,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "Continuity break: the title says 'comic' but Format shows only Storyboard. It looks as if picking Storyboard dropped Comic, so Format is single-select while Platforms and Style accept two. That inconsistency is invisible until the end.",
+    "Platforms and Style are multi but Format and Frame are single. Instagram (1:1/4:5/9:16) plus YouTube (16:9) cannot be served by one Frame, so the form lets me declare a deliverables conflict without warning.",
+    "There is no summary strip of 'what I declared' near the Create button; I must scroll back to audit my choices."
+   ],
+   "questionsForDesigner": [
+    "Q-director-3",
+    "Q-director-9"
+   ]
+  },
+  {
+   "id": "06",
+   "understand": "Same filled form scrolled down to show Characters (empty), Other details (empty) and the helper text. Same selections as 05.",
+   "placeInProcess": "Development, final check before Create Project.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "The selections above scroll away, so there is no final review / 'coverage check' of the declaration before commit.",
+    "'An empty name becomes Untitled Project 2' is shown even though the name is filled; the helper is static, not contextual."
+   ],
+   "questionsForDesigner": [
+    "Q-director-9"
+   ]
+  },
+  {
+   "id": "07",
+   "understand": "Workshop for 'Le Dernier Convoi — WW2 comic'. Left EXPLORER (Local/Cloud): Imports 0, Library 0, Projects 1 > project 2 > Exports 0, Generated 5 (gen_a-computer-with-its-bra…, gen_detailed-character-portr… ×2, gen_test-for-robot-blue-cine…, gen_une-jolie-femme-avec-u…), Prompts 0. Toolbar: + Add node, Run pipeline, Workflows, 85%, '⚠ no Google API key set'. Empty canvas: 'Workshop — Creation Pipeline … moodboard → script → world → storyboard → visuals → motion → audio → montage → delivery', button 'Choose a starting workflow'. Bottom 'Film order 0 scenes · 0.0s', '+ Add scene'.",
+   "placeInProcess": "Start of pre-production: the empty stage after greenlight. Before: the form (05/06). Next: choose a workflow (08), then build nodes.",
+   "confidence": 5,
+   "clarity": 4,
+   "beauty": 3,
+   "defects": [
+    "Continuity break: a brand-new project already holds 5 generated pictures (robot, computer, portrait, 'une jolie femme') that have nothing to do with WW2. These are someone else's dailies in my bin.",
+    "None of what I declared at creation (Storyboard, 1:1, Instagram/YouTube, Documentary/Painterly, Drama, 60s) is visible here. The bible does not travel into pre-production.",
+    "The pipeline sentence is the best map of the process in the app, but it is a grey paragraph rather than a stage rail I can navigate.",
+    "'Film order' is the timeline, yet it calls a comic project a film and its unit 'scenes · seconds'. There is no page/panel unit for a comic.",
+    "The key warning is a small top-right label; for a director it is a blocker (nothing can be generated) and it deserves a slate-level banner with a fix path."
+   ],
+   "questionsForDesigner": [
+    "Q-director-10",
+    "Q-director-11",
+    "Q-director-12"
+   ]
+  },
+  {
+   "id": "08",
+   "understand": "'Workflows' modal: subtitle about starting graphs and saved copies in the project; tabs Library 22 (on), This project, Saved graphs 0; featured card 'FULL STARTUP PIPELINE — Moodboard through delivery' (MIXED badge) listing moodboard, style, logline, script, prompt lab, sketch, breakdown, character sheet, location, shot list, storyboard, key visual, edit, animate, dialogue, music, mix, sequence, subtitles, format profile; search 'Search — background, weather, board, cover...'; filter chips All 22, Change a picture, Change the look, Make a picture, Tell the scene; cards Remove background, New setting, Remove an object, Extend the frame, Upscale, Repair portrait, Change the weather, Add an element (with 'NEEDS YOUR PICTURE' badges).",
+   "placeInProcess": "Pre-production: choosing the production pipeline (the 'how we shoot it' plan). Before: empty workshop (07). After: a graph appears on the canvas (09).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "The library does not filter by the format I declared: a Storyboard/comic project is shown 'Change the weather' and 'Upscale' first, not a comic page pipeline.",
+    "There is no 'Comic / graphic novel' starter (pages, panels, lettering, balloons); the full pipeline ends in film terms (sequence, mix).",
+    "22 cards and 4 filter chips create a Hick's-law wall; the featured card is the right default but it is not obviously the recommendation for MY project."
+   ],
+   "questionsForDesigner": [
+    "Q-director-13"
+   ]
+  },
+  {
+   "id": "09",
+   "understand": "Canvas now holds a 'STORYBOARD' group of three nodes, each 'Not generated yet' with a Generate button: Logline & Premise ('One-sentence core', selected, purple glow) → Write Script ('Full screenplay generation') → Shot List ('Scenes → numbered shots'). The right inspector for Logline & Premise has tabs Params (on), Retouch, Layers, Info; text appears to read 'Script · One-sentence core · powered by your Google banana2 key'; 'Save params as template…'; STORY section with Premise (empty), Protagonist, Stakes, Genre 'Drama', Tone 'Epic', Format 'Short film'; a GENERATION section; Generate button. The zoom shows 76%; the history icon has a '1' badge.",
+   "placeInProcess": "Development→pre-production inside the workshop: logline → script → shot list is the classic writing-room-to-coverage chain. Next: fill the premise, generate, then storyboard frames.",
+   "confidence": 4,
+   "clarity": 4,
+   "beauty": 4,
+   "defects": [
+    "Partial carry-over: Genre 'Drama' came from the bible, but Format reads 'Short film' (I declared Storyboard and meant comic) and Tone 'Epic' was never declared. That is a continuity error between development and pre-production.",
+    "The Premise is empty although the project title carries the logline seed; the form did not collect a logline to pass down.",
+    "'powered by your Google … key' while the toolbar says no key is set: the inspector promises a generation that cannot happen.",
+    "'Retouch' and 'Layers' tabs on a text node (logline) are irrelevant tabs, which is noise."
+   ],
+   "questionsForDesigner": [
+    "Q-director-14"
+   ]
+  },
+  {
+   "id": "10",
+   "understand": "Same workshop and STORYBOARD group (Logline & Premise selected). Inspector tab 'Layers' is on and reads 'Generate or import first — layers attach to a result.' The Generate button stays at the bottom. The Shot List output wire runs off-screen behind the inspector.",
+   "placeInProcess": "Pre-production: exploring the node's tools before any take exists. Layers is a post (compositing) tool reached too early.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "Layers is an empty state on a text node. The tab should be absent or disabled until a picture exists, not a dead end.",
+    "The inspector covers the right end of the chain (wire runs off-screen), so I lose sight of where the sequence goes. That is blocking against my own coverage."
+   ],
+   "questionsForDesigner": [
+    "Q-director-14"
+   ]
+  },
+  {
+   "id": "11",
+   "understand": "Same canvas. Inspector tab 'Retouch' is on: 'Retouch works on a generated or imported picture. Run Generate (or import) first, then swap characters, relight, change time of day, move the camera, add or remove objects — each edit stacks as a new version.'",
+   "placeInProcess": "Describes post-production picture work (relight, camera move, versions = takes). It is reached from a development node (logline) that will never have a picture.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "Retouch on a logline node is a category error: text nodes get picture tools. The tab set does not adapt to the medium of the node.",
+    "'each edit stacks as a new version' is good versioning language, but nowhere shows a version/take counter I could compare like dailies."
+   ],
+   "questionsForDesigner": [
+    "Q-director-14",
+    "Q-director-15"
+   ]
+  },
+  {
+   "id": "12",
+   "understand": "Same canvas. Inspector tab 'Info' is on: 'No versions yet — run Generate.' Film order still '0 scenes · 0.0s'.",
+   "placeInProcess": "Pre-production: the node's slate/metadata view. Next would be Generate (production) then 'Add to film' from Info (assembly).",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "Info is where 'Add to film' lives according to the bottom hint, but when empty it does not show the button greyed out with its condition, so the route to the cut is invisible."
+   ],
+   "questionsForDesigner": [
+    "Q-director-16"
+   ]
+  },
+  {
+   "id": "13",
+   "understand": "Visually identical to 12. Pixel diff 12→13: 185 pixels, all in the top bar/toolbar band (y 16–169), which looks like a hover. No new content.",
+   "placeInProcess": "Pre-production, idle. A step whose action left no visible result.",
+   "confidence": 2,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "An action happened (or was attempted) here and the frame shows nothing changed: no feedback."
+   ],
+   "questionsForDesigner": [
+    "Q-director-8"
+   ]
+  },
+  {
+   "id": "14",
+   "understand": "'+ Add node' menu open: search 'Find a group or a node'; colour-coded groups with ADD GROUP links. MOODBOARD (amber): Import References, Generate Moodboard ('banana2 concept frames'), Palette, Style DNA. SCRIPT (indigo): Import Script, Logline & Premise, Write Script, Polish Dialogue, Prompt Lab, Scene Breakdown. WORLD (green): Character … (cut off). STORYBOARD (blue): Shot List … (cut off).",
+   "placeInProcess": "Pre-production toolbox: the departments (art, writing, world/casting, boards). It is the clearest map of production stages so far.",
+   "confidence": 4,
+   "clarity": 4,
+   "beauty": 4,
+   "defects": [
+    "The menu is clipped at the bottom; WORLD and STORYBOARD are cut. Later stages (motion, audio, montage, delivery) are not reachable without scrolling, so the back half of production is out of sight.",
+    "Model names ('banana2') leak into node captions. A director wants 'concept frames (image model: X, changeable)', with the model as a swappable slot, not a brand baked into the caption.",
+    "There is no Comic group (page layout, panels, lettering/balloons)."
+   ],
+   "questionsForDesigner": [
+    "Q-director-13",
+    "Q-director-17"
+   ]
+  },
+  {
+   "id": "15",
+   "understand": "Menu closed. The canvas looks the same as 12/13 (3 visible nodes, Info tab). Pixel diff 13→15: 568 pixels, only inside the '+ Add node' button (x 281–385, y 54–84); its label appears brighter. Nothing new is visible on the canvas.",
+   "placeInProcess": "Pre-production. Either nothing was added, or a node was added off-screen: 16 reports '4 nodes' and 17 shows a 4th node 'Storyboard Frames' to the right. Pixels alone cannot tell whether that node existed behind the inspector before.",
+   "confidence": 2,
+   "clarity": 2,
+   "beauty": 4,
+   "defects": [
+    "If a node was added here, it landed outside the viewport with no scroll-to, flash or toast. Adding a shot I cannot see is a continuity hazard (INFERRED, needs the tech data)."
+   ],
+   "questionsForDesigner": [
+    "Q-director-18"
+   ]
+  },
+  {
+   "id": "16",
+   "understand": "Back on the slate. The workspace counter appears to read '5 assets 2 projects'. A new teal banner reads 'Creation pipeline — 4 nodes · 0 with results', with a 9-segment bar (2 segments lit, unlabeled), '0 scenes · 0.0s', '0 pictures', '0 B', 'Open Workshop →'. Card 'Le Dernier Convoi — WW2 comic' has a cover photo of a modern woman with a smartphone on a wet Paris street, '3.8 MB', '5 assets', and tags Storyboard, a glyph appearing to read '[ ]' (probably the 1:1 frame), Instagram, YouTube, Exterior, Documentary, Painterly, Drama, 60s. 'Untitled Project' is unchanged.",
+   "placeInProcess": "Producer's overview between sessions: the project now shows its declared bible as tags and a pipeline progress strip. Next: Open Workshop.",
+   "confidence": 4,
+   "clarity": 3,
+   "beauty": 3,
+   "defects": [
+    "The poster frame / key art of a WW2 comic is a contemporary photo from the foreign generated files (see 07). The project card misrepresents the production.",
+    "The card says 3.8 MB / 5 assets while the banner says 0 pictures / 0 B for the same project. Two counters contradict each other.",
+    "The tag '60s' (meaning 60 seconds) reads as 'the sixties' on a WW2 card. The unit must be explicit (0:60, 1 min).",
+    "The 9-segment bar has no stage labels; 2 lit segments while '0 with results' means progress is unreadable. It should be labeled with the 9 stages from 07 (moodboard … delivery).",
+    "Tags are an undifferentiated row of 9; format/frame (deliverable) are not separated from mood tags (style/genre)."
+   ],
+   "questionsForDesigner": [
+    "Q-director-2",
+    "Q-director-19"
+   ]
+  },
+  {
+   "id": "17",
+   "understand": "Workshop again, inspector closed. The STORYBOARD group now visibly holds 4 nodes: Logline & Premise → Write Script → Shot List → Storyboard Frames ('banana2 draws each shot', extra input ports in green, green and yellow). Minimap: '4 nodes · 3 links'. Undo appears greyed. Film order is '0 scenes · 0.0s'.",
+   "placeInProcess": "Pre-production pipeline is laid out from writing to boards. Next: generate (production), then send frames to Film order (assembly).",
+   "confidence": 4,
+   "clarity": 4,
+   "beauty": 4,
+   "defects": [
+    "Storyboard Frames' extra input ports (green, green, yellow) are unlabeled at this zoom. I cannot tell which takes character refs, location refs or style.",
+    "None of the bible (1:1, Painterly, Documentary, Exterior) is visible on the Storyboard Frames node; the frame aspect ratio of the boards is not shown.",
+    "'Film order' still treats the output as film; for a comic, the target is pages/panels."
+   ],
+   "questionsForDesigner": [
+    "Q-director-11",
+    "Q-director-17"
+   ]
+  },
+  {
+   "id": "18",
+   "understand": "Same as 17, except the word 'Run' in the canvas hint 'Run a node to place its picture in a viewer.' is highlighted in teal. Pixel diff 17→18: 320 pixels, only at x 280–300, y 107–123. It looks like a text selection made by a click/drag on the canvas.",
+   "placeInProcess": "Pre-production, idle. The action (click/drag on the canvas) selected hint text instead of doing anything production-related.",
+   "confidence": 3,
+   "clarity": 3,
+   "beauty": 4,
+   "defects": [
+    "Canvas hint text is selectable. A double-click or drag on the stage selects words, which is a blocking glitch on a drag surface (INFERRED: selection vs search highlight)."
+   ],
+   "questionsForDesigner": [
+    "Q-director-8"
+   ]
+  }
+ ],
+ "consensus": [
+  {
+   "id": "01",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three read an empty project slate: the workspace counts wrap, the avatar's red ring reads as an alert, and no nav item is active. The artist adds that there is no focal point and the semiotician adds that the empty state is mute. Both are compatible with mine."
+  },
+  {
+   "id": "02",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "Same three core defects in all three readings: no single/multi signifier on the chips, hue carries no decodable meaning, and the ON state is weak. The semiotician measured ON fill (53,27,43) vs OFF (18,18,21) with identical label colour, which corrects my 'ON text is paler' to 'ON barely differs'. I updated this on my board."
+  },
+  {
+   "id": "03",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: the name field is clipped under the sticky header, the helper sentence is buried at the bottom, and Characters is too thin a field."
+  },
+  {
+   "id": "04",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three found no content change (artist and semiotician: 0 px; me: 3316 px confined to the scrollbar track at threshold 20). The action left no visible feedback."
+  },
+  {
+   "id": "05",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three see Comic OFF while the title says 'comic', with Format/Frame holding one chip while Platforms/Style hold two. This is the core W2 defect."
+  },
+  {
+   "id": "06",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: there is no recap of the choices at the commit point when the modal is scrolled down."
+  },
+  {
+   "id": "07",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three flag the 5 unrelated gen_* files in a brand-new project. The artist and I also flag the film-only vocabulary; the semiotician and I flag the weak key warning and the dead primary (Run pipeline)."
+  },
+  {
+   "id": "08",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: a rich library, but it is not filtered by the declared format and has no comic recipe."
+  },
+  {
+   "id": "09",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: the brief is not carried forward (Format 'Short film' vs the declared Storyboard), the key status contradicts itself, and the inspector hides the rest of the chain."
+  },
+  {
+   "id": "10",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: Layers is a dead tab on a text node."
+  },
+  {
+   "id": "11",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: Retouch is a picture tool offered on a text node. The artist adds that its verbs are cinematographic, not colourist."
+  },
+  {
+   "id": "12",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: Info is an empty state, and 'Add to film' is not shown even as disabled."
+  },
+  {
+   "id": "13",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: there is no visible change from 12 (168–185 px in the top band). The artist alone reads the 'AI' wordmark accent as cycling colour; I did not observe that and leave it to the tech lanes."
+  },
+  {
+   "id": "14",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: the menu is clipped, there is no comic group, and 'banana2' leaks into the captions. The artist and semiotician add that this is the only place where hue = phase is explained, which conflicts with the modal's hues. I agree."
+  },
+  {
+   "id": "15",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: nothing visible was added. A 4th node probably sits under the inspector or off-screen (it appears in 16/17), and there is no auto-pan or toast."
+  },
+  {
+   "id": "16",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: a foreign modern photo as the WW2 cover, two contradicting counters (3.8 MB/5 assets vs 0 pictures/0 B), and an unlabeled progress bar. My extra point is '60s' read as a decade; the semiotician's is that read-only tags borrow the chip affordance."
+  },
+  {
+   "id": "17",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": true
+   },
+   "why": "All three: the 4-node chain is visible and ports are unlabeled. The chain stops at model-drawn frames, with no comic page or hand-drawing step."
+  },
+  {
+   "id": "18",
+   "agreeWith": {
+    "artist": true,
+    "semiotician": false
+   },
+   "why": "The artist and I both locate the only change (320 px, x280–300 y107–123) on the word 'Run' of the canvas hint, read as a text selection. The semiotician places it in the sidebar and reads it as a hover/scope toggle. The divider sits at x≈263 in my crop, so the box is on the canvas side. We agree the feedback is below perception, but not on what changed."
+  }
+ ]
+}
