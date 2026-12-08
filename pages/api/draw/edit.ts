@@ -16,6 +16,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { authenticate } from '@/lib/auth/requestAuth';
 import { scrubSecret } from '@/lib/draw/ai/errors';
 import { isImageDataUrl, isPngDataUrl, joinEndpoint } from '@/lib/draw/ai/math';
+import { recordUsage } from '@/lib/usage/ledger';
+import { ZERO_TOKENS, tokensFromOpenAIImages } from '@/lib/usage/pricing';
 
 export const config = { api: { bodyParser: false } };
 
@@ -186,6 +188,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
   try {
     const dataUrl = await extractImage(json, key);
+    const { tokens, inputImageTokens } = tokensFromOpenAIImages(json?.usage);
+    const reported = tokens.input + tokens.outputImage > 0;
+    await recordUsage({
+      model: v.body.model, provider: v.body.provider === 'openai' ? 'openai' : 'openai-compatible', feature: 'draw-edit',
+      tokens: reported ? tokens : { ...ZERO_TOKENS }, inputImageTokens, images: dataUrl ? 1 : 0, estimated: !reported,
+    });
     if (!dataUrl) return res.status(502).json({ error: 'Provider returned no image' });
     return res.status(200).json({ dataUrl, model: v.body.model });
   } catch (e) {

@@ -1,0 +1,36 @@
+.panel {
+  margin: 0 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgb(24, 24, 30);
+  color: #e6e6f0;
+  font-size: 0.78rem;
+}
+.header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; }
+.toggle { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.toggle:hover { background: rgba(255, 255, 255, 0.05); }
+.title { font-weight: 600; letter-spacing: 0.01em; }
+.total { font-family: Menlo, monospace; font-size: 0.95rem; font-weight: 700; color: #ffd479; }
+.sub { color: #8d8da6; font-size: 0.72rem; }
+.ranges { display: inline-flex; gap: 3px; margin-left: auto; }
+.range { padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgb(34, 34, 40); color: #b9b9cc; font-size: 0.7rem; cursor: pointer; }
+.range:hover { color: #fff; border-color: rgba(255, 255, 255, 0.2); }
+.rangeOn { color: #04140f; background: #00d4aa; border-color: #00d4aa; font-weight: 600; }
+.rangeOn:hover { color: #000; }
+.refresh { display: inline-flex; padding: 5px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgb(34, 34, 40); color: #b9b9cc; cursor: pointer; }
+.refresh:hover { color: #fff; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.body { padding: 0 10px 8px; overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 0.74rem; }
+.table th { text-align: left; font-weight: 500; color: #8d8da6; padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); white-space: nowrap; }
+.table td { padding: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); vertical-align: top; }
+.num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.num small { color: #8d8da6; }
+.model { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.model code { color: #7d7d96; font-size: 0.66rem; font-family: Menlo, monospace; }
+.bar { height: 3px; margin-top: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.05); max-width: 260px; }
+.bar span { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, #00d4aa, #ffd479); }
+.empty, .error, .foot { margin: 6px 2px 2px; font-size: 0.7rem; color: #8d8da6; }
+.error { color: #ff8a8a; }

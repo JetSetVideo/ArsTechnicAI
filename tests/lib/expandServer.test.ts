@@ -160,6 +160,19 @@ describe('featherAlpha', () => {
 });
 
 describe('makeGeminiCaller', () => {
+  it('reports billed usage to the sink, even when it throws', async () => {
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } }).png().toBuffer();
+    const fakeFetch = (async () => new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: png.toString('base64') } }] } }],
+      usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 1680, candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1680 }] },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const got: unknown[] = [];
+    const call = makeGeminiCaller(fakeFetch, (u) => { got.push(u); throw new Error('sink down'); });
+    const out = await call({ apiKey: 'K', model: 'gemini-nano-banana-3', prompt: 'p', image: { mime: 'image/png', data: png }, aspectRatio: '1:1' });
+    expect(out.model).toBe('gemini-nano-banana-3');
+    expect(got).toEqual([{ model: 'gemini-nano-banana-3', images: 1, tokens: { input: 600, outputImage: 1680, outputText: 0, thoughts: 0, searches: 0 } }]);
+  });
+
   it('sends the key in a header, falls back past a missing model, scrubs the key from errors', async () => {
     const seen: { url: string; headers: Record<string, string>; body: any }[] = [];
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } }).png().toBuffer();
@@ -171,7 +184,8 @@ describe('makeGeminiCaller', () => {
     }) as unknown as typeof fetch;
     const call = makeGeminiCaller(fakeFetch);
     const out = await call({ apiKey: 'SECRET', model: 'gemini-3-pro-image', prompt: 'p', image: { mime: 'image/jpeg', data: png }, aspectRatio: '16:9', imageSize: '2K' });
-    expect(out.model).toBe('gemini-3.1-flash-image');
+    // Next in EXPAND_MODELS after Pro: Nano Banana 3.
+    expect(out.model).toBe('gemini-nano-banana-3');
     expect(seen[0].url).not.toContain('SECRET');
     expect(seen[0].headers['x-goog-api-key']).toBe('SECRET');
     expect(seen[0].body.generationConfig.imageConfig).toEqual({ aspectRatio: '16:9', imageSize: '2K' });

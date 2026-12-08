@@ -14,11 +14,13 @@ import { withPrincipal } from '@/lib/auth/requestAuth';
 import { canUseLocalPaths } from '@/lib/expand/api';
 import { makeGeminiCaller, ModelError, scrub } from '@/lib/expand/gemini';
 import { ExpandPathError } from '@/lib/expand/paths';
+import { recordUsage } from '@/lib/usage/ledger';
 import { ExpandError, runExpand, type ExpandRequest } from '@/lib/expand/server';
 
 export const config = { api: { bodyParser: { sizeLimit: '40mb' }, responseLimit: '8mb' } };
 
-const callModel = makeGeminiCaller();
+const callModel = makeGeminiCaller(fetch, ({ model, tokens, images }) =>
+  recordUsage({ model, provider: 'google', feature: 'expand', tokens, images }).then(() => undefined));
 
 async function handler(req: NextApiRequest, res: NextApiResponse, principal: Parameters<typeof canUseLocalPaths>[0]) {
   res.setHeader('Cache-Control', 'no-store');

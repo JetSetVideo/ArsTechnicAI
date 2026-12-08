@@ -7,6 +7,8 @@ import {
   rankDiscoveredImageModels,
   rankDiscoveredTextModels,
 } from '@/lib/pipeline/bananaModels';
+import { recordUsage } from '@/lib/usage/ledger';
+import { tokensFromGenerateContent } from '@/lib/usage/pricing';
 
 // Workshop pipeline generation — Nano Banana 2 (Gemini image) + Gemini text.
 // Uses the user's own Google API key. Other model providers plug in later.
@@ -150,6 +152,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     if (result.ok) {
       const { text, dataUrl } = extractParts(result.json);
+      // Google bills every successful call, picture or not: log it for the Spend panel.
+      await recordUsage({
+        model: String(result.json?.modelVersion || candidate).replace(/^models\//, ''),
+        provider: 'google',
+        feature: isImage ? `pipeline-${kind}` : 'pipeline-text',
+        tokens: tokensFromGenerateContent(result.json?.usageMetadata),
+        images: dataUrl ? 1 : 0,
+      });
       if (isImage && !dataUrl) {
         lastError = text
           ? `${candidate} returned no image: ${text.slice(0, 180)}`
@@ -199,7 +209,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   const names = tried.filter((name, index) => tried.indexOf(name) === index).slice(0, 4).join(', ');
-  const kindLabel = isImage ? 'Nano Banana 2' : 'Gemini 3.8 Flash';
+  const kindLabel = isImage ? 'Nano Banana 3' : 'Gemini 3.8 Flash';
   return res.status(502).json({
     error: names
       ? `Model unavailable (${names}). Use a Google AI Studio key that can call ${kindLabel}.`

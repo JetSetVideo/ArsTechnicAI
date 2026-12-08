@@ -1,0 +1,58 @@
+/* Nano Banana 3 inspector tab + mask painter. Workshop look: dark chips, accent on active. */
+
+.note { display: block; margin: 6px 0 4px; font-size: 0.64rem; line-height: 1.45; color: #8d8da6; }
+.note b { color: #c9c9dc; font-weight: 600; }
+.lastRun { margin: 4px 0; padding: 6px 8px; border-radius: 6px; font-size: 0.66rem; color: #d7f7ec; background: rgba(0, 212, 170, 0.1); border: 1px solid rgba(0, 212, 170, 0.25); }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 8px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgb(34, 34, 40); color: #c9c9dc;
+  font-size: 0.66rem; line-height: 1.2; cursor: pointer; text-decoration: none;
+}
+.chip:hover { border-color: rgba(255, 255, 255, 0.25); color: #fff; }
+.chip:disabled { opacity: 0.45; cursor: default; }
+.chipOn { border-color: var(--stage-color, #00d4aa); color: #fff; background: color-mix(in srgb, var(--stage-color, #00d4aa) 22%, rgb(34, 34, 40)); }
+.chipGo { border-color: #00d4aa; color: #04140f; background: #00d4aa; font-weight: 600; }
+.chipGo:hover { color: #000; background: #2ae6c0; }
+
+.presets { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
+.maskRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.check { display: inline-flex; align-items: center; gap: 5px; font-size: 0.66rem; color: #c9c9dc; cursor: pointer; margin: 2px 0 4px; }
+.segment { display: flex; gap: 4px; }
+
+.colors { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 5px; }
+.swatch { width: 20px; height: 20px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.35); cursor: pointer; padding: 0; }
+.colorPick { width: 26px; height: 24px; padding: 0; border: none; background: none; cursor: pointer; }
+.hexInput { width: 78px !important; flex: 0 0 auto; font-family: Menlo, monospace; }
+
+.optionsRow { display: grid; grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); gap: 6px; margin: 4px 0 6px; }
+.optionsRow label { display: flex; flex-direction: column; gap: 3px; font-size: 0.62rem; color: #9a9ab2; }
+
+.estimate { font-size: 0.64rem; color: #9a9ab2; margin: 0 0 6px; }
+.estimate b { color: #ffd479; }
+
+/* ── Mask painter (portal over everything) ─────────────────────────────── */
+.painterBackdrop {
+  position: fixed; inset: 0; z-index: 4000;
+  display: flex; flex-direction: column;
+  background: rgba(8, 8, 14, 0.94);
+}
+.painterBar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e8e8f2; font-size: 0.8rem;
+}
+.painterHint { color: #8d8da6; font-size: 0.72rem; }
+.painterTools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.painterSize { display: inline-flex; align-items: center; gap: 6px; font-size: 0.7rem; color: #c9c9dc; }
+.painterSize span { width: 40px; font-family: Menlo, monospace; }
+.painterStage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.painterFrame { position: relative; max-width: 100%; max-height: 100%; line-height: 0; }
+.painterImg { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - 110px); user-select: none; }
+.painterCanvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  cursor: crosshair; touch-action: none;
+  opacity: 0.5;
+}

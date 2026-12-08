@@ -1,0 +1,291 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Nano Banana 3 (gemini-nano-banana-3) — interactive-editing operations.
+//
+// Pure + client-safe: validates an op, builds the Interactions API body
+// (POST v1beta/interactions) and parses the reply. The server route
+// (pages/api/nb3/run.ts) sends it; the workshop panel (Nb3Panel) builds ops.
+// Source: https://ai.google.dev/gemini-api/docs/image-generation (Dec 2026).
+//
+//   edit      prompt edit, optional hard mask (white = editable), alpha control
+//   layers    split into 3–6 full-canvas PNG layers (0 = inpainted background)
+//   cutout    isolate 1+ objects onto transparent RGBA PNGs
+//   upscale   direct upsampling to 2K / 4K / 8K (image only, no prompt)
+//   svg       layered, editable SVG + flattened PNG preview
+//   perceive  depth / surface normals / instance segmentation maps
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const NB3_MODEL = 'gemini-nano-banana-3';
+export const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+
+export type Nb3Size = '1K' | '2K' | '4K' | '8K';
+export type Nb3Thinking = 'minimal' | 'medium' | 'high';
+export type Nb3Background = 'auto' | 'transparent' | 'opaque';
+export type Nb3Kind = 'edit' | 'layers' | 'cutout' | 'upscale' | 'svg' | 'perceive';
+export type PerceiveMode = 'depth' | 'normals' | 'instances';
+
+export const NB3_ASPECT_RATIOS = [
+  '1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9',
+] as const;
+
+export interface Nb3Image { mime: string; data: string }
+
+export interface Nb3Op {
+  kind: Nb3Kind;
+  /** Source picture (base64, no data: prefix). Optional only for `svg`. */
+  image?: Nb3Image;
+  /** Binary PNG mask, same pixel size as `image`; white (>127) = editable. `edit` only. */
+  mask?: Nb3Image;
+  prompt?: string;
+  size?: Nb3Size;
+  thinking?: Nb3Thinking;
+  background?: Nb3Background;
+  aspectRatio?: string;
+  /** `layers`: how many layers (3–6). */
+  layerCount?: number;
+  /** `layers`: what to put on each foreground layer; `cutout`: objects to extract. */
+  targets?: string[];
+  /** `cutout`: keep position on the full canvas, or centre each object. */
+  placement?: 'in-place' | 'centered';
+  perceive?: PerceiveMode;
+  /** Brand palette (#RRGGBB) to hold the result to. */
+  brandColors?: string[];
+  /** Font direction for any text in the picture. */
+  fontStyle?: string;
+}
+
+export interface Nb3Output {
+  images: { mime: string; data: string }[];
+  /** Layered SVG source when kind = svg. */
+  svg?: string;
+  text?: string;
+  interactionId?: string;
+  usage?: unknown;
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+/** The supported ratio closest to w:h (log distance). */
+export function closestAspectRatio(w: number, h: number): string {
+  if (!(w > 0 && h > 0)) return '1:1';
+  const target = Math.log(w / h);
+  let best = '1:1';
+  let bestD = Infinity;
+  for (const r of NB3_ASPECT_RATIOS) {
+    const [a, b] = r.split(':').map(Number);
+    const d = Math.abs(Math.log(a / b) - target);
+    if (d < bestD) { bestD = d; best = r; }
+  }
+  return best;
+}
+
+export function validateOp(op: unknown): { ok: true; op: Nb3Op } | { ok: false; error: string } {
+  if (!op || typeof op !== 'object') return { ok: false, error: 'op must be an object' };
+  const o = op as Nb3Op;
+  const kinds: Nb3Kind[] = ['edit', 'layers', 'cutout', 'upscale', 'svg', 'perceive'];
+  if (!kinds.includes(o.kind)) return { ok: false, error: `kind must be one of ${kinds.join(', ')}` };
+  const okImage = (img: unknown) =>
+    !!img && typeof (img as Nb3Image).data === 'string' && (img as Nb3Image).data.length > 0
+    && /^image\/(png|jpeg|webp)$/.test(String((img as Nb3Image).mime));
+  if (o.kind !== 'svg' && !okImage(o.image)) return { ok: false, error: 'image (png/jpeg/webp base64) is required' };
+  if (o.image && !okImage(o.image)) return { ok: false, error: 'image must be png/jpeg/webp base64' };
+  if (o.mask !== undefined) {
+    if (o.kind !== 'edit') return { ok: false, error: 'mask is only for edit' };
+    if (!okImage(o.mask) || o.mask.mime !== 'image/png') return { ok: false, error: 'mask must be a PNG' };
+  }
+  if (o.prompt !== undefined && (typeof o.prompt !== 'string' || o.prompt.length > 20000)) return { ok: false, error: 'prompt must be text (max 20000 chars)' };
+  if ((o.kind === 'edit' || o.kind === 'svg') && !o.prompt?.trim()) return { ok: false, error: 'prompt is required' };
+  if (o.size !== undefined && !['1K', '2K', '4K', '8K'].includes(o.size)) return { ok: false, error: 'size must be 1K, 2K, 4K or 8K' };
+  if (o.kind === 'upscale' && o.size === '1K') return { ok: false, error: 'upscale targets 2K, 4K or 8K' };
+  if (o.thinking !== undefined && !['minimal', 'medium', 'high'].includes(o.thinking)) return { ok: false, error: 'thinking must be minimal, medium or high' };
+  if (o.background !== undefined && !['auto', 'transparent', 'opaque'].includes(o.background)) return { ok: false, error: 'background must be auto, transparent or opaque' };
+  if (o.aspectRatio !== undefined && !(NB3_ASPECT_RATIOS as readonly string[]).includes(o.aspectRatio)) return { ok: false, error: 'unsupported aspect ratio' };
+  if (o.layerCount !== undefined && !(Number.isInteger(o.layerCount) && o.layerCount >= 3 && o.layerCount <= 6)) return { ok: false, error: 'layerCount must be 3–6' };
+  if (o.targets !== undefined && (!Array.isArray(o.targets) || o.targets.length > 8 || o.targets.some((t) => typeof t !== 'string' || t.length > 300))) return { ok: false, error: 'targets: up to 8 short descriptions' };
+  if (o.kind === 'cutout' && !(o.targets ?? []).some((t) => t.trim())) return { ok: false, error: 'name at least one object to cut out' };
+  if (o.perceive !== undefined && !['depth', 'normals', 'instances'].includes(o.perceive)) return { ok: false, error: 'perceive must be depth, normals or instances' };
+  if (o.brandColors !== undefined && (!Array.isArray(o.brandColors) || o.brandColors.length > 8 || o.brandColors.some((c) => !HEX.test(c)))) return { ok: false, error: 'brandColors: up to 8 #RRGGBB values' };
+  if (o.fontStyle !== undefined && (typeof o.fontStyle !== 'string' || o.fontStyle.length > 200)) return { ok: false, error: 'fontStyle too long' };
+  return { ok: true, op: o };
+}
+
+function brandClause(op: Nb3Op): string {
+  const parts: string[] = [];
+  if (op.brandColors?.length) parts.push(`Use exactly this brand palette: ${op.brandColors.map((c) => c.toUpperCase()).join(', ')}.`);
+  if (op.fontStyle?.trim()) parts.push(`Typography: ${op.fontStyle.trim()}.`);
+  return parts.join(' ');
+}
+
+const clean = (list?: string[]) => (list ?? []).map((t) => t.trim()).filter(Boolean);
+
+const DEPTH_PROMPT =
+  'Produce a metric depth map of this image using a continuous rainbow gradient: black at 0m, dark red at 0.38m, red at 0.80m, '
+  + 'orange at 1.28m, yellow at 1.83m, yellow-green at 2.47m, green at 3.23m, aquamarine at 4.14m, cyan at 5.28m, sky blue at 6.73m, '
+  + 'blue at 8.71m, violet at 11.6m, magenta at 16.5m, pink at 27.4m, pale pink at 50m, and white at infinity. Blend depth smoothly '
+  + 'without original colors, textures, or shadows. For transparent surfaces like glass, ignore them and predict the depth of the scene behind them.';
+
+const NORMALS_PROMPT =
+  'Generate a camera-space 3D surface normal map aligned 1:1 with every pixel of this image (+x right, +y up, +z toward viewer; '
+  + 'R = (1 - nx)/2 * 255, G = (1 + ny)/2 * 255, B = (1 + nz)/2 * 255): camera-facing (+Z) is light blue (128, 128, 255), left-facing (-X) '
+  + 'is pinkish red (255, 128, 128), right-facing (+X) is teal (0, 128, 128), upward-facing (+Y) is light green (128, 255, 128), '
+  + 'downward-facing (-Y) is purple (128, 0, 128), blending smoothly across curves while stripping away all lighting, shadows, and textures.';
+
+/** The text instruction sent with the op (empty for upscale — text is rejected there). */
+export function buildInstruction(op: Nb3Op): string {
+  const extra = op.prompt?.trim() ?? '';
+  const brand = brandClause(op);
+  switch (op.kind) {
+    case 'edit':
+      return [extra, brand].filter(Boolean).join(' ');
+    case 'layers': {
+      const n = op.layerCount ?? 4;
+      const named = clean(op.targets);
+      const fg = named.length
+        ? named.slice(0, n - 1).map((t, i) => `(${i + 2}) ${t} isolated at its exact original position and size on a transparent background`).join(', ')
+        : `${n - 1} layers with the main foreground subjects, props and any text, each isolated at its exact original position and size on a transparent background`;
+      // Named layers: only those leave the background — unnamed text and captions must stay
+      // (a live run with named targets dropped the frame captions from every layer).
+      const bg = named.length
+        ? `(1) the background with ONLY the elements of the other layers removed and inpainted; every other element, including any text, captions or frames, stays exactly where it is in this layer`
+        : `(1) the clean, fully inpainted background with all foreground subjects and text removed`;
+      return `Decompose this image into ${n} separate full-canvas registered layers, keeping every element at its EXACT original pixel `
+        + `coordinates and scale (do not re-center, enlarge, or crop any layer): ${bg}, ${fg}.${extra ? ` ${extra}` : ''}`;
+    }
+    case 'cutout': {
+      const targets = clean(op.targets);
+      const where = op.placement === 'centered'
+        ? 'Center each isolated object on the canvas with even transparent margins and preserve all fine details.'
+        : 'Keep each object at its original canvas position, scale, lighting, and edge detail.';
+      if (targets.length === 1) {
+        return `Segment and extract only ${targets[0]} onto a transparent background. ${where} Remove all other objects, shadows and background.${extra ? ` ${extra}` : ''}`;
+      }
+      return `Extract ${targets.length} separate full-canvas transparent cutouts from this image, returning one image per object in order: `
+        + `${targets.map((t, i) => `(${i + 1}) ${t}`).join(', ')}. ${where}${extra ? ` ${extra}` : ''}`;
+    }
+    case 'upscale':
+      return '';
+    case 'svg':
+      return [extra, brand].filter(Boolean).join(' ');
+    case 'perceive':
+      if (op.perceive === 'normals') return `${NORMALS_PROMPT}${extra ? ` ${extra}` : ''}`;
+      if (op.perceive === 'instances') {
+        const what = extra || 'each distinct object';
+        return `Segment ${what} in a distinct solid color, the other pixels will be solid black. No gradients, no borders, just solid colors.`;
+      }
+      return `${DEPTH_PROMPT}${extra ? ` ${extra}` : ''}`;
+  }
+}
+
+/** Interactions API request body for one op. */
+export function buildInteraction(op: Nb3Op): Record<string, unknown> {
+  const input: Record<string, unknown>[] = [];
+  if (op.image) {
+    input.push({
+      type: 'image', mime_type: op.image.mime, data: op.image.data,
+      ...(op.mask ? { annotations: [{ type: 'image_metadata', reference_type: 'base_image' }] } : {}),
+    });
+  }
+  if (op.mask) {
+    input.push({ type: 'image', mime_type: 'image/png', data: op.mask.data, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] });
+  }
+  const text = buildInstruction(op);
+  if (text) input.push({ type: 'text', text });
+
+  const responseFormat: Record<string, unknown> = { type: 'image' };
+  const generation: Record<string, unknown> = {};
+  const size = op.size ?? '2K';
+  let modalities: string[] | undefined;
+
+  switch (op.kind) {
+    case 'upscale':
+      generation.image_config = { task: 'upscale' };
+      responseFormat.image_size = size;
+      responseFormat.mime_type = 'image/png';
+      break; // no aspect_ratio, no thinking, no text
+    case 'svg':
+      generation.image_config = { task: 'svg_layering' };
+      generation.thinking_level = op.thinking ?? 'medium';
+      responseFormat.image_size = size;
+      if (op.aspectRatio) responseFormat.aspect_ratio = op.aspectRatio;
+      modalities = ['text', 'image'];
+      break;
+    case 'layers':
+      generation.thinking_level = op.thinking ?? 'high';
+      responseFormat.image_size = size;
+      responseFormat.mime_type = 'image/png'; // layer 0 as PNG too; never force transparent here
+      if (op.aspectRatio) responseFormat.aspect_ratio = op.aspectRatio;
+      break;
+    case 'cutout':
+      generation.thinking_level = op.thinking ?? ((op.targets?.length ?? 0) > 1 ? 'high' : 'medium');
+      responseFormat.image_size = size;
+      responseFormat.background = 'transparent';
+      responseFormat.mime_type = 'image/png';
+      if (op.aspectRatio) responseFormat.aspect_ratio = op.aspectRatio;
+      break;
+    case 'perceive':
+      generation.thinking_level = op.thinking ?? 'high';
+      responseFormat.image_size = size;
+      responseFormat.mime_type = 'image/png';
+      if (op.aspectRatio) responseFormat.aspect_ratio = op.aspectRatio;
+      break;
+    case 'edit': {
+      generation.thinking_level = op.thinking ?? 'medium';
+      responseFormat.image_size = op.mask && size !== '1K' ? '2K' : size; // hard masks live in the 2K patch budget
+      const bg = op.background ?? 'auto';
+      if (bg !== 'auto') responseFormat.background = bg;
+      responseFormat.mime_type = 'image/png';
+      if (op.aspectRatio && !op.mask) responseFormat.aspect_ratio = op.aspectRatio;
+      if (op.mask) modalities = ['text', 'image'];
+      break;
+    }
+  }
+
+  return {
+    model: NB3_MODEL,
+    input,
+    ...(Object.keys(generation).length ? { generation_config: generation } : {}),
+    response_format: responseFormat,
+    ...(modalities ? { response_modalities: modalities } : {}),
+  };
+}
+
+/** Collect every image / svg / text block from `steps[].content[]` (falls back to `outputs[]`). */
+export function parseInteraction(json: any): Nb3Output {
+  const out: Nb3Output = { images: [], interactionId: typeof json?.id === 'string' ? json.id : undefined, usage: json?.usage };
+  const blocks: any[] = [];
+  for (const step of Array.isArray(json?.steps) ? json.steps : []) {
+    if (step?.type && step.type !== 'model_output') continue;
+    for (const c of Array.isArray(step?.content) ? step.content : []) blocks.push(c);
+  }
+  if (!blocks.length && Array.isArray(json?.outputs)) blocks.push(...json.outputs);
+  const texts: string[] = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.type === 'text' && typeof b.text === 'string') { texts.push(b.text); continue; }
+    if (b.type === 'image' && typeof b.data === 'string' && b.data) {
+      const mime = String(b.mime_type ?? b.mimeType ?? 'image/png');
+      if (/svg/.test(mime)) {
+        out.svg = typeof Buffer !== 'undefined'
+          ? Buffer.from(b.data, 'base64').toString('utf8')
+          : new TextDecoder().decode(Uint8Array.from(atob(b.data), (ch) => ch.charCodeAt(0)));
+      } else {
+        out.images.push({ mime, data: b.data });
+      }
+    }
+  }
+  if (texts.length) out.text = texts.join('\n');
+  return out;
+}
+
+/** Remove anything executable from a model-written SVG before we serve it. */
+export function sanitizeSvg(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script[^>]*\/>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject\s*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href\s*=\s*["'])\s*javascript:[^"']*(["'])/gi, '$1#$2');
+}
+
+export const NB3_KIND_LABEL: Record<Nb3Kind, string> = {
+  edit: 'Edit', layers: 'Split layers', cutout: 'Cut out', upscale: 'Upscale', svg: 'Layered SVG', perceive: 'Perception map',
+};

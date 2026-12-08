@@ -17,7 +17,7 @@ export const config = { api: { responseLimit: false } };
 const TYPES: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
   '.avif': 'image/avif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.json': 'application/json', '.txt': 'text/plain',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.json': 'application/json', '.txt': 'text/plain', '.svg': 'image/svg+xml',
 };
 const MEDIA = /^(image|audio|video)\//;
 
@@ -35,7 +35,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   res.setHeader('Content-Type', type);
   res.setHeader('Content-Length', String(st.size));
   res.setHeader('Cache-Control', 'public, max-age=3600');
-  if (!MEDIA.test(type)) res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  if (type === 'image/svg+xml') {
+    // A model-written SVG opened directly: styles + embedded pictures render, script never runs.
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+  } else if (!MEDIA.test(type)) {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
   if (req.method === 'HEAD') return res.status(200).end();
   res.status(200);
   createReadStream(generatedPath(name)).on('error', () => res.destroy()).pipe(res);

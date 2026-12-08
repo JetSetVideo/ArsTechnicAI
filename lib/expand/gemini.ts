@@ -8,6 +8,7 @@
 
 import { EXPAND_MODELS } from './prompt';
 import { isUnavailableModelError } from '@/lib/pipeline/bananaModels';
+import { tokensFromGenerateContent, type UsageTokens } from '@/lib/usage/pricing';
 
 const GL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -41,7 +42,10 @@ export function scrub(message: string, key: string): string {
 
 type Fetch = typeof fetch;
 
-export function makeGeminiCaller(fetchImpl: Fetch = fetch): ModelCaller {
+/** Called once per billed (successful) Google response, picture or not. */
+export type UsageSink = (u: { model: string; tokens: UsageTokens; images: number }) => void | Promise<void>;
+
+export function makeGeminiCaller(fetchImpl: Fetch = fetch, onUsage?: UsageSink): ModelCaller {
   return async (call) => {
     const candidates = [...new Set([call.model, ...EXPAND_MODELS.map((m) => m.value)].filter(Boolean) as string[])];
     const parts = [
@@ -77,6 +81,10 @@ export function makeGeminiCaller(fetchImpl: Fetch = fetch): ModelCaller {
         const json: any = await resp.json().catch(() => ({}));
         if (resp.ok) {
           const outParts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
+          if (onUsage) {
+            const images = outParts.some((p) => (p.inlineData ?? p.inline_data)?.data) ? 1 : 0;
+            try { await onUsage({ model, tokens: tokensFromGenerateContent(json?.usageMetadata), images }); } catch { /* never fail the call */ }
+          }
           let text: string | undefined;
           for (const part of outParts) {
             if (part.text) text = (text ? `${text}\n` : '') + part.text;

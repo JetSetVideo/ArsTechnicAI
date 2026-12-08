@@ -55,3 +55,5 @@ prisma/migrations/
 
 # Screenshot evidence from tools/shot.ts — local, regenerable, and large
 shots/
+# Nano Banana 3 results (local media)
+public/generated/nb3-*

@@ -12,6 +12,7 @@ import type { Coverage } from './geometry';
  */
 export const EXPAND_MODELS = [
   { value: 'gemini-3-pro-image', label: 'Nano Banana Pro — best quality (Gemini 3 Pro Image)' },
+  { value: 'gemini-nano-banana-3', label: 'Nano Banana 3 — sharp, up to 8K, 1/3 the Pro price' },
   { value: 'gemini-3.1-flash-image', label: 'Nano Banana 2 — fast, cheaper (Gemini 3.1 Flash Image)' },
   { value: 'gemini-3.1-flash-lite-image', label: 'Nano Banana Lite — fastest drafts' },
   { value: 'gemini-2.5-flash-image', label: 'Nano Banana (Gemini 2.5 Flash Image) — legacy' },

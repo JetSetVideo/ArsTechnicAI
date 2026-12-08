@@ -12,6 +12,7 @@ import styles from './DashboardLayout.module.css';
 import { ConnectionBanner } from '../ui/ConnectionBanner';
 import { SettingsModal } from './SettingsModal';
 import { HomeLeftPanel } from '../dashboard/HomeLeftPanel';
+import { SpendPanel } from '../dashboard/SpendPanel';
 import { useProjectSync, saveProjectWorkspaceState } from '../../hooks/useProjectSync';
 import { useUserStore } from '../../stores/userStore';
 import { useProjectsStore } from '../../stores/projectsStore';
@@ -182,6 +183,7 @@ export function DashboardLayout() {
             <>
               <main id="content-grid-main-scrollable" className={styles.main}>
                 <div className={styles.mainColumn}>
+                  <SpendPanel />
                   <HomeFilterBar />
                   <HomeResults mainTab={mainTab} onOpenProject={handleOpenProject} triggerNew={triggerNewProject} />
                 </div>

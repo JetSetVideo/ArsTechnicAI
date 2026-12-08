@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X, Dices, Upload, Play, Loader2, Trash2, SlidersHorizontal,
   Layers as LayersIcon, Info, Maximize2, ChevronRight, Wand2,
-  MoreHorizontal, Pin, Copy, Plus, RotateCcw, Minimize2, Link2, FileText, Image as ImageIcon, Eraser,
+  MoreHorizontal, Pin, Copy, Plus, RotateCcw, Minimize2, Link2, FileText, Image as ImageIcon, Eraser, Sparkles,
 } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
@@ -19,6 +19,7 @@ import { nodeIcon } from './PipelineNodeCard';
 import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from './LayerSystem';
 import { useParentScripts } from './useParentScripts';
 import { RetouchPanel } from './RetouchPanel';
+import { Nb3Panel } from './Nb3Panel';
 import { ScriptNodeInspector } from './ScriptNodeInspector';
 import styles from './WorkshopFlow.module.css';
 import { ExpandPlacementField, ExpandSourcesField } from './expand/ExpandFields';
@@ -255,6 +256,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
 
   useEffect(() => {
     if ((importNode || textOnly) && tab === 'retouch') setTab('params');
+    if (textOnly && tab === 'nb3') setTab('params');
   }, [importNode, textOnly, tab, setTab]);
 
   useEffect(() => {
@@ -375,6 +377,17 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
           <Wand2 size={11} /> Retouch
         </button>
         )}
+        {!textOnly && (
+        <button
+          className={`${styles.deckTab} ${tab === 'nb3' ? styles.deckTabActive : ''}`}
+          onClick={() => setTab('nb3')}
+          title="Nano Banana 3: edit only a painted part, split into layers, cut out, upscale to 8K, layered SVG"
+          data-tab="nb3"
+          style={{ whiteSpace: 'nowrap' }}
+        >
+          <Sparkles size={11} /> Banana 3
+        </button>
+        )}
         <button className={`${styles.deckTab} ${tab === 'layers' ? styles.deckTabActive : ''}`} onClick={() => setTab('layers')}>
           <LayersIcon size={11} /> {textOnly ? 'Versions' : 'Layers'}
           {textOnly
@@ -486,6 +499,17 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
             </div>
           )}
           <RetouchPanel node={node} apiKey={apiKey} />
+        </div>
+      )}
+
+      {tab === 'nb3' && !textOnly && (
+        <div className={styles.inspectorBody}>
+          {variant?.image && (
+            <div className={styles.insPreview} onClick={() => openEditor(node.id)} title="Open full layer editor">
+              <img src={variant.image} alt={variant.label} />
+            </div>
+          )}
+          <Nb3Panel node={node} apiKey={apiKey} />
         </div>
       )}
 

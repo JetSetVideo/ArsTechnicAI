@@ -8,6 +8,8 @@ import type { AIProvider } from '@prisma/client';
 import fs from 'fs/promises';
 import path from 'path';
 import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
+import { recordUsage } from '@/lib/usage/ledger';
+import { ZERO_TOKENS } from '@/lib/usage/pricing';
 
 interface GenerateResponse {
   dataUrl?: string;
@@ -154,6 +156,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       apiKey,
       referenceImages: referenceImages?.slice(0, 5),
       compositionOverlay,
+    });
+
+    // These providers do not report tokens here: log one picture, priced per image when the model is known.
+    await recordUsage({
+      model: model || resolvedProvider.toLowerCase(),
+      provider: resolvedProvider.toLowerCase(),
+      feature: 'quick-generate',
+      tokens: { ...ZERO_TOKENS },
+      images: result.dataUrl ? 1 : 0,
+      estimated: true,
     });
 
     // Save generated image to disk (always) and DB (authenticated users)

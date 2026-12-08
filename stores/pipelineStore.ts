@@ -24,9 +24,12 @@ import {
   syncScriptTagsWithParents,
 } from '@/lib/pipeline/scriptComposition';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
+import { callNb3, type Nb3Request } from '@/lib/nb3/client';
+import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
+import type { Nb3Result } from '@/lib/nb3/server';
 
 export { nodeSize };
-export type InspectorTabId = 'params' | 'retouch' | 'layers' | 'info';
+export type InspectorTabId = 'params' | 'retouch' | 'nb3' | 'layers' | 'info';
 
 // ── Auto-layout constants (stage lanes → horizontal; slots → vertical) ──────
 export const LANE_WIDTH = 324;
@@ -196,6 +199,14 @@ interface PipelineState {
   disconnectScriptParent: (childNodeId: string, parentNodeId: string) => void;
   /** Applies a retouch operation (banana2 image-edit) to a version → new version. */
   retouchVariant: (nodeId: string, variantId: string, opLabel: string, instruction: string, apiKey: string) => Promise<void>;
+  /**
+   * Nano Banana 3 op on a node picture (lib/nb3): edit (optional hard mask), split
+   * into layers, cut out, upscale, layered SVG, perception maps. Results stack as
+   * new versions; a layer split becomes ONE version (layer 0 = picture, the rest
+   * = movable image layers). `mask` = PNG data URL from buildBaseAndMask, sent
+   * with its matching `base`; `noImage` = text-only (layered SVG from a prompt).
+   */
+  nb3Run: (nodeId: string, variantId: string, op: Nb3Request, apiKey: string, extras?: { base?: string; mask?: string; noImage?: boolean }) => Promise<Nb3Result | null>;
 
   // edges
   startEdge: (nodeId: string, portId: string, portType: string, side: 'in' | 'out') => void;
@@ -1315,6 +1326,71 @@ export const usePipelineStore = create<PipelineState>()(
           if (result.dataUrl) set({ lastCookedNodeId: nodeId });
         } catch (err) {
           mark({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+        } finally {
+          set((s) => ({ runningNodeIds: s.runningNodeIds.filter((r) => r !== nodeId) }));
+        }
+      },
+
+      nb3Run: async (nodeId, variantId, op, apiKey, extras) => {
+        const node = get().nodes.find((n) => n.id === nodeId);
+        const variant = node?.variants.find((v) => v.id === variantId);
+        if (!node || (!variant?.image && op.kind !== 'svg')) return null;
+        const mark = (patch: Partial<PipelineNode>) =>
+          set((s) => ({ nodes: s.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)) }));
+        mark({ status: 'running', error: undefined });
+        set((s) => ({ runningNodeIds: [...s.runningNodeIds, nodeId] }));
+        const label = NB3_KIND_LABEL[op.kind];
+        try {
+          const image = extras?.noImage
+            ? undefined
+            : extras?.base ?? (variant?.image ? (await pictureForGenerator(variant)) ?? variant.image : undefined);
+          const result = await callNb3({ apiKey, op, image, mask: extras?.mask });
+          const { svg: _parentSvg, ...inherited } = (variant?.meta ?? {}) as Record<string, unknown>;
+          const meta = {
+            ...inherited,
+            model: result.model,
+            nb3: op.kind,
+            cost: result.cost,
+            tokens: result.tokens,
+            ...(op.prompt ? { prompt: op.prompt } : {}),
+          };
+          const base = { seed: variant?.seed, parentVariantId: variant?.id, paramsSnapshot: { __prompt: op.prompt ?? label } };
+          if (op.kind === 'layers' && result.images.length > 1) {
+            const [bg, ...fg] = result.images;
+            const names = (op.targets ?? []).map((t) => t.trim()).filter(Boolean);
+            get().addVariant(nodeId, {
+              ...base,
+              label: `${variant?.label ?? 'Picture'} · ${result.images.length} layers`,
+              image: bg.url,
+              layers: fg.map((pic, i) => createLayer('image', {
+                name: names[i] || `Layer ${i + 1}`, image: pic.url, x: 0, y: 0, w: 1, h: 1,
+              })),
+              meta: { ...meta, width: bg.width, height: bg.height, layerCount: result.images.length },
+            });
+          } else {
+            const pics = result.images.length ? result.images : [];
+            if (!pics.length && result.svgUrl) {
+              get().addVariant(nodeId, { ...base, label: `${variant?.label ?? 'Picture'} · ${label}`, image: result.svgUrl, layers: [], meta: { ...meta, svg: result.svgUrl } });
+            }
+            // Oldest first so the first returned picture ends on top of the deck.
+            [...pics].reverse().forEach((pic, ri) => {
+              const i = pics.length - 1 - ri;
+              const which = op.kind === 'cutout' ? (op.targets ?? [])[i]?.trim() : undefined;
+              get().addVariant(nodeId, {
+                ...base,
+                label: `${variant?.label ?? 'Picture'} · ${which || label}${pics.length > 1 && !which ? ` ${i + 1}` : ''}`,
+                image: pic.url,
+                layers: [],
+                meta: { ...meta, width: pic.width, height: pic.height, ...(result.svgUrl && i === 0 ? { svg: result.svgUrl } : {}) },
+              });
+            });
+          }
+          mark({ status: 'done' });
+          set({ lastCookedNodeId: nodeId });
+          return result;
+        } catch (err) {
+          mark({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+          return null;
         } finally {
           set((s) => ({ runningNodeIds: s.runningNodeIds.filter((r) => r !== nodeId) }));
         }

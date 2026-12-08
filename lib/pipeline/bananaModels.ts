@@ -1,5 +1,7 @@
-/** Nano Banana 2 first, then the other Gemini image models still on the API. */
+/** Nano Banana 3 first (Google: use it for new projects), then the other Gemini image models still on the API. */
 export const BANANA_IMAGE_MODELS = [
+  'gemini-nano-banana-3',
+  'gemini-nano-banana-2.1',
   'gemini-3.1-flash-image',
   'gemini-3-pro-image',
   'gemini-3.1-flash-lite-image',
@@ -34,6 +36,8 @@ export function rankDiscoveredImageModels(ids: string[], alreadyTried: string[])
     return true;
   });
   const score = (id: string) => {
+    if (id === 'gemini-nano-banana-3') return -2;
+    if (id.startsWith('gemini-nano-banana')) return -1;
     if (id === 'gemini-3.1-flash-image') return 0;
     if (id.includes('3.1-flash-image')) return 1;
     if (id.includes('3-pro-image') && !id.includes('preview')) return 2;
