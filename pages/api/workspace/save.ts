@@ -1,3 +1,4 @@
+import { emptyDraftMayReplace, nodeCount } from '@/lib/pipeline/draftWrite';
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -14,6 +15,16 @@ export const config = {
     },
   },
 };
+
+/** 0 when the file is missing. null when it is there but cannot be read — leave it alone. */
+async function existingNodeCount(filePath: string): Promise<number | null> {
+  try {
+    return nodeCount(JSON.parse(await fs.readFile(filePath, 'utf-8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    return null;
+  }
+}
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -52,17 +63,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // Save Workshop pipeline draft (per-project — see stores/pipelineStore.ts)
     if (pipeline && projectId) {
       const pipelineFile = resolveInside(DATA_DIR, `pipeline-${projectId}-draft.json`);
-      await fs.writeFile(pipelineFile, JSON.stringify({
-        projectId,
-        projectName: projectName || 'Untitled',
-        savedAt: Date.now(),
-        nodes: pipeline.nodes,
-        edges: pipeline.edges,
-        viewport: pipeline.viewport,
-        collapsedStages: pipeline.collapsedStages,
-        scenes: pipeline.scenes,
-        paramTemplates: pipeline.paramTemplates,
-      }), 'utf-8');
+      const incomingCount = nodeCount(pipeline);
+      const existingCount = incomingCount === 0 ? await existingNodeCount(pipelineFile) : 0;
+      if (existingCount !== null && emptyDraftMayReplace(existingCount, incomingCount)) {
+        await fs.writeFile(pipelineFile, JSON.stringify({
+          projectId,
+          projectName: projectName || 'Untitled',
+          savedAt: Date.now(),
+          nodes: pipeline.nodes,
+          edges: pipeline.edges,
+          viewport: pipeline.viewport,
+          collapsedStages: pipeline.collapsedStages,
+          scenes: pipeline.scenes,
+          paramTemplates: pipeline.paramTemplates,
+        }), 'utf-8');
+      }
     }
 
     // Save file tree state

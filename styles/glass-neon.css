@@ -79,6 +79,17 @@
   --gn-dur: 160ms;
 }
 
+/* Big-frame type step (R-tokensmith-7 / R-director-18): body ≥ 14 px, micro ≥ 12 px at ≥ 2200 px wide */
+@media (min-width: 2200px) {
+  :root {
+    --gn-size-xl: 26px;
+    --gn-size-lg: 18px;
+    --gn-size-md: 14px;
+    --gn-size-sm: 13px;
+    --gn-size-xs: 12px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root { --gn-dur: 0ms; }
 }

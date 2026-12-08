@@ -31,6 +31,31 @@ export interface EvolutionTree {
   horizontalClusters: AssetNode[][]; // groups of siblings
 }
 
+/** Minimal asset shape consumed by the evolution helpers (input may be wider). */
+export interface EvolutionAsset {
+  id: string;
+  name?: string;
+  type?: string;
+  thumbnail?: string;
+  dataUrl?: string;
+  prompt?: string;
+  createdAt?: number;
+  parentAssetId?: string;
+  metadata?: {
+    parentAssetId?: string;
+    parentId?: string;
+    prompt?: string;
+    generatedAt?: number;
+  };
+}
+
+function asEvolutionAssets(value: unknown): EvolutionAsset[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((a): a is EvolutionAsset =>
+    Boolean(a) && typeof a === 'object' && typeof (a as EvolutionAsset).id === 'string',
+  );
+}
+
 export const moduleDef: ModuleDef = {
   id,
   name: 'Asset Evolution Tracker',
@@ -52,7 +77,7 @@ export const moduleDef: ModuleDef = {
     { id: 'includeThumbnails', label: 'Include Thumbnails', type: 'boolean', default: true },
   ],
   execute: async (ctx: ModuleContext): Promise<ModuleResult> => {
-    const assets = (ctx.inputs.assets as any[]) || [];
+    const assets = asEvolutionAssets(ctx.inputs.assets);
     const maxDepth = (ctx.parameters.maxDepth as number) || 5;
     const groupBy = (ctx.parameters.groupBy as string) || 'auto';
 
@@ -85,12 +110,12 @@ export const moduleDef: ModuleDef = {
 };
 
 function buildEvolutionTree(
-  assets: any[],
+  assets: EvolutionAsset[],
   maxDepth: number,
-  groupBy: string,
+  _groupBy: string,
 ): EvolutionTree {
   // Index assets by ID
-  const byId = new Map<string, any>();
+  const byId = new Map<string, EvolutionAsset>();
   for (const a of assets) {
     byId.set(a.id, a);
   }
@@ -128,11 +153,11 @@ function buildEvolutionTree(
 
   // Find horizontal clusters (siblings — assets with same parent)
   const horizontalClusters: AssetNode[][] = [];
-  for (const [parentId, childIds] of childMap) {
+  for (const [, childIds] of childMap) {
     if (childIds.length >= 2) {
       const cluster = childIds
         .map(id => byId.get(id))
-        .filter(Boolean)
+        .filter((a): a is EvolutionAsset => Boolean(a))
         .map(a => assetToNode(a, 1));
       if (cluster.length >= 2) horizontalClusters.push(cluster);
     }
@@ -170,7 +195,7 @@ function buildEvolutionTree(
 function buildChildren(
   node: AssetNode,
   childMap: Map<string, string[]>,
-  byId: Map<string, any>,
+  byId: Map<string, EvolutionAsset>,
   currentDepth: number,
   maxDepth: number,
 ): void {
@@ -193,11 +218,11 @@ function buildChildren(
 
 function findSiblings(
   node: AssetNode,
-  byId: Map<string, any>,
+  byId: Map<string, EvolutionAsset>,
   childMap: Map<string, string[]>,
-): any[] {
+): EvolutionAsset[] {
   // Find assets with same parentAssetId
-  const siblings: any[] = [];
+  const siblings: EvolutionAsset[] = [];
   for (const [id, asset] of byId) {
     if (id === node.id) continue;
     const parentId = asset.parentAssetId || asset.metadata?.parentAssetId;
@@ -213,7 +238,7 @@ function findSiblings(
   return siblings;
 }
 
-function assetToNode(asset: any, depth: number): AssetNode {
+function assetToNode(asset: EvolutionAsset, depth: number): AssetNode {
   return {
     id: asset.id,
     name: asset.name || 'Untitled',
@@ -228,8 +253,8 @@ function assetToNode(asset: any, depth: number): AssetNode {
   };
 }
 
-function clusterByPrompt(assets: any[]): any[][] {
-  const clusters: any[][] = [];
+function clusterByPrompt(assets: EvolutionAsset[]): EvolutionAsset[][] {
+  const clusters: EvolutionAsset[][] = [];
   const used = new Set<string>();
 
   for (const a of assets) {
@@ -237,7 +262,7 @@ function clusterByPrompt(assets: any[]): any[][] {
     const prompt = (a.prompt || a.metadata?.prompt || '').toLowerCase().slice(0, 50);
     if (!prompt) continue;
 
-    const cluster: any[] = [a];
+    const cluster: EvolutionAsset[] = [a];
     used.add(a.id);
 
     for (const b of assets) {

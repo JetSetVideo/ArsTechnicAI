@@ -2,6 +2,7 @@ import { withPrincipal } from '@/lib/auth/requestAuth';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import fs from 'fs/promises';
 import path from 'path';
+import { ownerOf, ownerSidecarName, parseOwnerRecord } from '@/lib/storage/reconcileRules';
 
 interface DiskAsset {
   filename: string;
@@ -9,6 +10,11 @@ interface DiskAsset {
   url: string;
   sizeBytes: number;
   modifiedAt: number;
+  /**
+   * Owning project id (sidecar `.<file>.owner.json`, else `projectId` in generations.json).
+   * null = legacy file with no recorded owner: the client lists it in Library, never in a project.
+   */
+  ownerProjectId: string | null;
   meta?: {
     id?: string;
     prompt?: string;
@@ -62,6 +68,7 @@ async function handler(_req: NextApiRequest, res: NextApiResponse) {
     // 2. Scan generated directory for actual image files
     try {
       const entries = await fs.readdir(GENERATED_DIR, { withFileTypes: true });
+      const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
       for (const entry of entries) {
         if (!entry.isFile()) continue;
         const ext = path.extname(entry.name).toLowerCase();
@@ -70,6 +77,12 @@ async function handler(_req: NextApiRequest, res: NextApiResponse) {
         const filePath = path.join(GENERATED_DIR, entry.name);
         const stat = await fs.stat(filePath);
         const meta = metaIndex[entry.name] || undefined;
+        // Provenance: read the sidecar only when one exists (no failed reads per legacy file).
+        const sidecarName = ownerSidecarName(entry.name);
+        const sidecar = names.has(sidecarName)
+          ? await fs.readFile(path.join(GENERATED_DIR, sidecarName), 'utf-8').then(parseOwnerRecord, () => null)
+          : null;
+        const ownerProjectId = ownerOf(sidecar, meta as { projectId?: unknown } | undefined);
 
         result.assets.push({
           filename: entry.name,
@@ -77,6 +90,7 @@ async function handler(_req: NextApiRequest, res: NextApiResponse) {
           url: `/generated/${entry.name}`,
           sizeBytes: stat.size,
           modifiedAt: stat.mtimeMs,
+          ownerProjectId,
           meta,
         });
       }

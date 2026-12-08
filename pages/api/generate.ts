@@ -7,6 +7,7 @@ import { getProvider } from '@/lib/ai/registry';
 import type { AIProvider } from '@prisma/client';
 import fs from 'fs/promises';
 import path from 'path';
+import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
 
 interface GenerateResponse {
   dataUrl?: string;
@@ -31,12 +32,22 @@ function createError(
 async function saveGeneratedFile(
   base64Data: string,
   filename: string,
+  ownerProjectId?: string | null,
 ): Promise<string> {
   const generatedDir = path.join(process.cwd(), 'public', 'generated');
   await fs.mkdir(generatedDir, { recursive: true });
   const buffer = Buffer.from(base64Data, 'base64');
   const filePath = path.join(generatedDir, filename);
   await fs.writeFile(filePath, buffer);
+  // Provenance (S07): record which project asked for this picture, so disk
+  // reconciliation adopts it only into that project. No project = no sidecar =
+  // the picture is listed in Library, never in someone else's project.
+  const owner = cleanProjectId(ownerProjectId);
+  if (owner) {
+    await fs
+      .writeFile(path.join(generatedDir, ownerSidecarName(filename)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' })
+      .catch(() => { /* sidecar already there or disk refused: the picture itself is saved */ });
+  }
   return `/generated/${filename}`;
 }
 
@@ -158,7 +169,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           .replace(/[^a-z0-9]+/g, '-')
           .slice(0, 30);
         const filename = `gen_${promptSlug}_${timestamp}.png`;
-        filePath = await saveGeneratedFile(base64Data, filename);
+        filePath = await saveGeneratedFile(base64Data, filename, projectId);
       }
     } catch {
       // Storage failure is non-fatal
@@ -359,18 +370,11 @@ async function generatePlaceholder(
       console.log(`[Placeholder] Generated visual SVG placeholder`);
     }
 
-    // Save to disk so the file persists
-    let filePath = '';
-    try {
-      const base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const promptSlug = (prompt || 'generated').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30);
-      const filename = `gen_${promptSlug}_${timestamp}.png`;
-      const generatedDir = path.join(process.cwd(), 'public', 'generated');
-      await fs.mkdir(generatedDir, { recursive: true });
-      await fs.writeFile(path.join(generatedDir, filename), Buffer.from(base64Data, 'base64'));
-      filePath = `/generated/${filename}`;
-    } catch { /* non-fatal */ }
+    // A placeholder is NOT written to public/generated (S07 / frontend-1): those
+    // files had no owner and disk reconciliation adopted them into every project.
+    // Every caller reads `dataUrl` (components/layout/DashboardLayout.tsx,
+    // hooks/useGeneration.ts); none needs a file for a stand-in picture.
+    const filePath = '';
     
     // Create DB asset record for authenticated users
     let assetId: string | undefined;

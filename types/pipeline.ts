@@ -38,11 +38,17 @@ export interface PipelinePort {
 /** Widget used by the inspector to edit one parameter. */
 export type ParamWidget =
   | 'text' | 'textarea' | 'number' | 'slider' | 'select' | 'multiselect'
-  | 'toggle' | 'color' | 'seed' | 'aspect' | 'duration' | 'file' | 'tags';
+  | 'toggle' | 'color' | 'seed' | 'aspect' | 'duration' | 'file' | 'tags'
+  /** Expand Image: drag/resize the original inside the output canvas (value: { x, y, scale }). */
+  | 'placement'
+  /** Expand Image: file/folder paths, one per line, with native pickers (value: string). */
+  | 'paths';
 
 export interface ParamOption {
   value: string;
   label: string;
+  /** Options sharing a group render under one heading (<optgroup>). */
+  group?: string;
 }
 
 export interface ParamDef {
@@ -60,6 +66,8 @@ export interface ParamDef {
   help?: string;
   /** Included in the generation prompt sent to the model. */
   promptable?: boolean;
+  /** Show the field only while another param has one of these values. */
+  visibleWhen?: { param: string; in: unknown[] };
 }
 
 /** How a node produces its output. */
@@ -67,6 +75,7 @@ export type NodeExecution =
   | 'banana-image'      // Google banana2 (Gemini image) generation
   | 'banana-image-edit' // banana2 edit: input image(s) + instruction → image
   | 'banana-text'       // Gemini text generation (script, shot list, dialogue…)
+  | 'expand'            // Outpaint local pictures to a new size, saved beside them (lib/expand)
   | 'local'             // Client-side processing (transform, palette extract…)
   | 'import'            // User supplies the data (file / paste / pick)
   | 'compose'           // Aggregates upstream results (montage, mix, export)
@@ -213,6 +222,9 @@ export interface PipelineNode {
    */
   x?: number;
   y?: number;
+  /** Custom user-resized dimensions (scene px); omitted uses default card size. */
+  width?: number;
+  height?: number;
   /** Order inside its stage lane (vertical slot); irrelevant once `x`/`y` are set. */
   slot: number;
   /**

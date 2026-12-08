@@ -1,7 +1,9 @@
-/* HomeLeftPanel — Glass sidebar for dashboard */
+/* HomeLeftPanel — home sidebar (H1-B build-home). Rows are gn-menu-item (paint + state from styles/gn-states.css via
+   aria-current / aria-pressed / aria-expanded); this module keeps layout only on them. One label axis: every row is
+   icon · label, the disclosure chevron sits at the right end (R-director-7 / R-semiotician-2). */
 .panel {
-  width: 220px;
-  min-width: 220px;
+  width: var(--gn-panel-w-home, 220px);
+  min-width: var(--gn-panel-w-home, 220px);
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
   display: flex;
@@ -10,19 +12,14 @@
   overflow: hidden;
   flex-shrink: 0;
 }
-
 @media (max-width: 800px) {
-  .panel {
-    position: absolute;
-    z-index: 6;
-    height: 100%;
-    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
-  }
+  .panel { position: absolute; z-index: 6; height: 100%; box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35); }
 }
 
+/* Collapsed rail: as wide as one control (44 px on touch) + 4 px each side, so no icon is clipped by its column */
 .panelCollapsed {
-  width: 36px;
-  min-width: 36px;
+  width: calc(var(--gn-control-h, 24px) + 8px);
+  min-width: calc(var(--gn-control-h, 24px) + 8px);
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
   display: flex;
@@ -31,93 +28,56 @@
   padding-top: 6px;
   gap: 8px;
   flex-shrink: 0;
+  overflow-y: auto;
 }
-
-.expandBtn {
-  background: none; border: none;
-  color: var(--text-muted); cursor: pointer;
-  padding: 4px; border-radius: 4px;
-}
-.expandBtn:hover { color: var(--text-primary); background: rgba(255,255,255,0.05); }
-
-.collapsedIcons {
-  display: flex; flex-direction: column; gap: 4px; align-items: center;
-}
-.collapsedIcons button {
-  background: none; border: none; color: var(--text-muted);
-  cursor: pointer; padding: 6px; border-radius: 6px;
-}
-.collapsedIcons button:hover { color: var(--accent-primary); background: rgba(0,212,170,0.08); }
+.expandBtn { flex-shrink: 0; }
+.collapsedIcons { display: flex; flex-direction: column; gap: 4px; align-items: center; }
 
 .panelHeader {
   display: flex; align-items: center; justify-content: flex-start; gap: 8px;
   padding: 8px 8px; border-bottom: 1px solid hsla(210, 15%, 85%, 0.05);
   flex-shrink: 0;
 }
-.panelHeader > button {
-  background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 3px 5px; border-radius: 4px;
-}
 .fileActions { display: flex; gap: 6px; padding: 4px 8px 6px; }
-.fileActions button {
-  display: inline-flex; align-items: center; gap: 4px;
-  background: none; border: 1px solid hsla(210, 15%, 85%, 0.08); color: var(--text-secondary);
-  font-size: 0.6875rem; border-radius: 5px; padding: 3px 6px; cursor: pointer;
-}
-.panelTitle {
-  font-size: 0.625rem; font-weight: 600; color: var(--text-muted);
-  text-transform: uppercase; letter-spacing: 0.06em;
-}
-.panelActions {
-  display: flex; gap: 2px;
-}
-.panelActions button {
-  background: none; border: none; color: var(--text-muted);
-  cursor: pointer; padding: 3px 5px; border-radius: 4px;
-}
-.panelActions button:hover { color: var(--text-secondary); background: rgba(255,255,255,0.05); }
-
-.panelBody { flex: 1; overflow-y: auto; padding: 6px 0; }
-
-.quickActions { display: flex; flex-direction: column; gap: 2px; padding: 0 8px; }
-.quickAction {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border-radius: 6px;
-  background: none; border: none; color: var(--text-secondary);
-  font-size: 0.6875rem; cursor: pointer; text-align: left;
-  transition: all 0.12s ease;
-}
-.quickAction:hover { background: rgba(255,255,255,0.04); color: var(--text-primary); }
-.quickActionActive { color: var(--text-primary); background: rgba(255,255,255,0.06); }
 .inventory {
   display: flex; gap: 8px; align-items: baseline;
   padding: 0; font-size: 0.6875rem; color: var(--text-muted);
 }
 .inventory strong { color: var(--text-secondary); font-weight: 600; font-size: 0.75rem; }
-.toolGroup { display: flex; flex-direction: column; }
-.toolItem { font-weight: 400; text-transform: none; letter-spacing: 0; }
 
-.panelDivider {
-  height: 1px; background: hsla(210, 15%, 85%, 0.05);
-  margin: 6px 10px;
+.panelBody { flex: 1; overflow-y: auto; padding: 6px 0; }
+
+.quickActions { display: flex; flex-direction: column; gap: 2px; padding: 0 8px; }
+/* geometry identical to gn-menu-item at data-size="sm" so a row that has not adopted the family yet
+   (BlueprintShelf home trigger, owned by build-shop) still starts its label on the same x */
+.quickAction {
+  display: flex; align-items: center; gap: var(--gn-z-gap, 4px);
+  min-height: max(var(--gn-z-h, 24px), var(--gn-z-hit, 0px));
+  padding-block: 0; padding-inline: var(--gn-z-px, 8px);
+  width: 100%; text-align: left; cursor: pointer; font-size: var(--gn-z-fs, 11px);
 }
+.quickAction > svg { flex-shrink: 0; }
+.chev { display: inline-flex; margin-left: auto; flex-shrink: 0; }
+.quickAction:not(:global(.gn-menu-item)) {
+  background: none; border: none; border-radius: 6px; color: var(--text-secondary);
+  transition: background-color 100ms var(--gn-ease-std, ease), color 100ms var(--gn-ease-std, ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .quickAction:not(:global(.gn-menu-item)):hover { background: rgba(255,255,255,0.04); color: var(--text-primary); }
+}
+.toolGroup { display: flex; flex-direction: column; }
+/* (selectors out-rank .gn-menu-item.gn-menu-item padding — layout, not paint) sub-tools indent by one icon slot: their label lines up with the parent's label */
+.quickActions .quickAction.toolItem { padding-inline-start: calc(var(--gn-z-px, 8px) + 12px + var(--gn-z-gap, 4px)); text-transform: none; letter-spacing: 0; }
 
 .folderTree { padding: 0 4px; }
-.folderItem {
-  display: flex; align-items: center; gap: 6px;
-  width: 100%; padding: 5px 8px; border-radius: 5px;
-  background: none; border: none; color: var(--text-muted);
-  font-size: 0.6875rem; cursor: pointer; text-align: left;
-  transition: all 0.1s ease;
+.folderTree .folderItem.folderItem { width: 100%; text-align: left; padding-inline-start: calc(var(--gn-z-px, 8px) + var(--depth, 0) * 16px); }
+.folderIcon { display: flex; align-items: center; flex-shrink: 0; }
+.folderName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folderThumb {
+  width: 14px; height: 14px; border-radius: 3px; object-fit: cover; display: block;
 }
-.folderItem:hover { background: rgba(255,255,255,0.03); color: var(--text-secondary); }
-.folderItemActive { background: rgba(0,212,170,0.06) !important; color: var(--accent-primary) !important; }
-
-.folderIcon { display: flex; align-items: center; opacity: 0.5; flex-shrink: 0; }
-.folderItemActive .folderIcon { opacity: 1; }
-.folderName { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folderCount {
-  font-size: 0.5625rem; color: var(--text-muted);
-  background: rgba(255,255,255,0.05); padding: 1px 5px;
-  border-radius: 6px; font-weight: 500;
+  margin-left: auto;
+  font-size: 0.625rem; color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
-.folderChildren { /* indentation via paddingLeft on items */ }

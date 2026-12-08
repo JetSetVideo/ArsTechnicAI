@@ -15,6 +15,12 @@
  * the save itself; hashing them made a freshly pulled copy look different from
  * the server copy it came from, and two devices that merely saved look in conflict.
  */
+import { isSafeAssetKey } from '@/lib/security/safePath';
+
+/**
+ * Opaque project sync payload. Field values stay `unknown` at the type boundary;
+ * `bundleDigestInput` / `assetRefsOf` narrow only the disk-format keys they need.
+ */
 export interface SyncBundle {
   canvas?: unknown;
   pipeline?: unknown;
@@ -53,31 +59,67 @@ function withoutStamps(part: unknown): unknown {
   return out;
 }
 
-/** Deterministic JSON: object keys sorted at every depth; undefined dropped. */
+function serializeCanonical(value: unknown, ancestors: WeakSet<object>): string {
+  if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return 'null';
+  }
+  if (typeof value === 'bigint') {
+    return JSON.stringify(value.toString());
+  }
+  if (typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (ancestors.has(value)) {
+    throw new TypeError('Circular reference in canonicalJson');
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((v) => serializeCanonical(v, ancestors)).join(',')}]`;
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined && typeof v !== 'function' && typeof v !== 'symbol')
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${serializeCanonical(v, ancestors)}`).join(',')}}`;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+/**
+ * Deterministic JSON: object keys sorted at every depth; undefined/function/symbol
+ * dropped (top-level → `"null"`). Throws TypeError on circular objects.
+ */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value === undefined ? null : value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
-  }
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  return serializeCanonical(value, new WeakSet<object>());
 }
 
 /** The string that is hashed — identical on Node and in the browser. */
 export function bundleDigestInput(bundle: SyncBundle): string {
+  const b = bundle && typeof bundle === 'object' ? bundle : {};
   return canonicalJson({
-    canvas: bundle.canvas ? pick(bundle.canvas, CANVAS_KEYS) : null,
-    pipeline: bundle.pipeline ? pick(bundle.pipeline, PIPELINE_KEYS) : null,
-    fileState: bundle.fileState ? withoutStamps(bundle.fileState) : null,
+    canvas: b.canvas ? pick(b.canvas, CANVAS_KEYS) : null,
+    pipeline: b.pipeline ? pick(b.pipeline, PIPELINE_KEYS) : null,
+    fileState: b.fileState ? withoutStamps(b.fileState) : null,
   });
 }
 
+/**
+ * Type guard for ProjectWorkspaceState.state: format, hash, non-array object bundle,
+ * pushedAt string, optional device string.
+ */
 export function isStoredState(v: unknown): v is StoredState {
-  return !!v && typeof v === 'object' && (v as StoredState).format === SYNC_FORMAT && typeof (v as StoredState).hash === 'string';
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const s = v as Record<string, unknown>;
+  return (
+    s.format === SYNC_FORMAT &&
+    typeof s.hash === 'string' &&
+    Boolean(s.bundle) &&
+    typeof s.bundle === 'object' &&
+    !Array.isArray(s.bundle) &&
+    typeof s.pushedAt === 'string' &&
+    (s.device === undefined || typeof s.device === 'string')
+  );
 }
 
 /** Files under /generated/ that a bundle's file tree points at (the binaries to sync). */
@@ -92,7 +134,9 @@ export interface BundleAssetRef {
 
 const GENERATED_PREFIX = '/generated/';
 
+/** Collect unique `/generated/` blob refs from `bundle.fileState.projectAssets`. */
 export function assetRefsOf(bundle: SyncBundle): BundleAssetRef[] {
+  if (!bundle || typeof bundle !== 'object') return [];
   const fs = bundle.fileState as { projectAssets?: unknown } | undefined;
   const pairs = Array.isArray(fs?.projectAssets) ? (fs!.projectAssets as unknown[]) : [];
   const seen = new Set<string>();
@@ -105,14 +149,16 @@ export function assetRefsOf(bundle: SyncBundle): BundleAssetRef[] {
     if (typeof a.id !== 'string' || !url) continue;
     const file = url.slice(GENERATED_PREFIX.length).split(/[?#]/)[0];
     // Only plain file names directly under /generated/ — never ../ or sub-paths.
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(file) || file.includes('..')) continue;
+    if (!isSafeAssetKey(file)) continue;
     if (seen.has(a.id)) continue;
     seen.add(a.id);
     refs.push({
       assetId: a.id,
       name: typeof a.name === 'string' && a.name ? a.name : file,
       urlPath: GENERATED_PREFIX + file,
-      metadata: a.metadata && typeof a.metadata === 'object' ? (a.metadata as Record<string, unknown>) : undefined,
+      metadata: a.metadata && typeof a.metadata === 'object' && !Array.isArray(a.metadata)
+        ? (a.metadata as Record<string, unknown>)
+        : undefined,
     });
   }
   return refs;

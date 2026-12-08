@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState, useDeferredValue } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
   Folder,
   FolderOpen,
@@ -25,8 +25,11 @@ import {
   Link,
 } from 'lucide-react';
 import { useSession } from 'next-auth/react';
-import { useFileStore, useLogStore } from '@/stores';
+import { useFileStore, useLogStore, useProjectsStore } from '@/stores';
 import { usePipelineStore } from '@/stores/pipelineStore';
+import { useUserStore } from '@/stores/userStore';
+import { useCanvasPictures } from '@/hooks/useCanvasPictures';
+import { CANVAS_FILE_SEGMENT, mergeProjectPictures, picturesFromNodes } from '@/lib/pipeline/canvasPictures';
 import { loadDemoFiles } from '@/stores/fileStore';
 import { useAssetLibrary, DbAsset } from '@/hooks/useAssetLibrary';
 import { Button } from '../ui/Button';
@@ -213,7 +216,7 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
         data-join-below={joinsBelow ? 'true' : undefined}
         data-join-above={joinsAbove ? 'true' : undefined}
         onContextMenu={(e) => onContextMenu(e, node)}
-        draggable={!(node.type === 'folder' && ['/', '/projects', '/imports', '/library', '/prompts'].includes(node.path))}
+        draggable={!editing && !(node.type === 'folder' && ['/', '/projects', '/imports', '/library', '/prompts'].includes(node.path))}
         onDragStart={(e) => onDragStart(e, node)}
         onDragOver={(e) => {
           if (node.type === 'folder') e.preventDefault();
@@ -268,6 +271,8 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
               if (e.key === 'Enter') onRenameSubmit();
               if (e.key === 'Escape') onRenameCancel();
             }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
@@ -344,10 +349,26 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
   );
 };
 
+const PROJECT_FOLDER_PREFIX = 'project-folder:';
+
+function projectIdOf(node: FileNode): string | null {
+  return node.id.startsWith(PROJECT_FOLDER_PREFIX) ? node.id.slice(PROJECT_FOLDER_PREFIX.length) : null;
+}
+
+/** Change a folder's label without moving it. Project folders are found by path, not by their slug. */
+function retitleNode(nodes: FileNode[], path: string, name: string): FileNode[] {
+  return nodes.map((node) => {
+    if (node.path === path) return { ...node, name };
+    if (!node.children) return node;
+    return { ...node, children: retitleNode(node.children, path, name) };
+  });
+}
+
 const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighlighted?: boolean }> = ({ node, depth, parentHighlighted = false }) => {
   const { selectedPath, expandedPaths, selectPath, toggleExpanded, moveNode, deleteNode, renameNode } = useFileStore();
   const log = useLogStore((s) => s.log);
   const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
 
   const handleSelect = useCallback((n: FileNode) => {
@@ -374,7 +395,9 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
   );
 
   const handleStartRename = useCallback((n: FileNode) => {
+    if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
     setEditingPath(n.path);
+    setEditingProjectId(projectIdOf(n));
     setEditingName(n.name);
   }, []);
 
@@ -382,15 +405,34 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
     if (!editingPath) return;
     const value = editingName.trim();
     if (value) {
-      const renamed = renameNode(editingPath, value);
-      if (renamed) log('settings_change', `Renamed item to ${value}`);
+      if (editingProjectId) {
+        useProjectsStore.getState().updateProject(editingProjectId, { name: value });
+        useUserStore.setState((state) => ({
+          currentProject: state.currentProject.id === editingProjectId
+            ? { ...state.currentProject, name: value, modifiedAt: Date.now() }
+            : state.currentProject,
+          recentProjects: state.recentProjects.map((project) => (
+            project.id === editingProjectId ? { ...project, name: value, modifiedAt: Date.now() } : project
+          )),
+        }));
+        if (usePipelineStore.getState().currentProjectId === editingProjectId) {
+          usePipelineStore.setState({ currentProjectName: value });
+        }
+        useFileStore.setState((state) => ({ rootNodes: retitleNode(state.rootNodes, editingPath, value) }));
+        log('settings_change', `Renamed project to ${value}`);
+      } else {
+        const renamed = renameNode(editingPath, value);
+        if (renamed) log('settings_change', `Renamed item to ${value}`);
+      }
     }
     setEditingPath(null);
+    setEditingProjectId(null);
     setEditingName('');
-  }, [editingPath, editingName, renameNode, log]);
+  }, [editingPath, editingProjectId, editingName, renameNode, log]);
 
   const handleDelete = useCallback(
     (n: FileNode) => {
+      if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
       const ok = window.confirm(`Delete "${n.name}"?`);
       if (!ok) return;
       if (deleteNode(n.path)) {
@@ -425,6 +467,7 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
       onRenameSubmit={handleRenameSubmit}
       onRenameCancel={() => {
         setEditingPath(null);
+        setEditingProjectId(null);
         setEditingName('');
       }}
       isSelected={selectedPath === node.path}
@@ -549,7 +592,25 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
     }));
   }, [sortBy]);
 
-  const filteredNodes = sortNodes(filterTree(rootNodes, filter, kindFilters));
+  const listedProjects = useProjectsStore((s) => s.projects);
+  const openProject = useUserStore((s) => s.currentProject);
+  const openProjectPath = useFileStore((s) => s.currentProjectPath);
+  const liveProjectId = usePipelineStore((s) => s.currentProjectId);
+  const liveNodes = usePipelineStore((s) => s.nodes);
+  const canvasProjects = useCanvasPictures();
+  const projectTree = useMemo(() => mergeProjectPictures(
+    rootNodes,
+    listedProjects.map((project) => ({ id: project.id, name: project.name })),
+    canvasProjects,
+    openProject?.id ? {
+      id: openProject.id,
+      name: openProject.name,
+      path: openProjectPath,
+      pictures: liveProjectId === openProject.id ? picturesFromNodes(liveNodes) : [],
+    } : null,
+  ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, liveNodes]);
+
+  const filteredNodes = sortNodes(filterTree(projectTree, filter, kindFilters));
   const activeFilters = Object.values(kindFilters).filter((state) => state !== 'neutral').length;
   const filtersClear = activeFilters === 0;
 

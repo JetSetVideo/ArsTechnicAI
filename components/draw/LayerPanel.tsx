@@ -1,13 +1,16 @@
 /**
- * LayerPanel — layer stack top→bottom with groups: thumbnails, rename (double-click), visibility, lock,
- * alpha lock, opacity, blend, clipping, colour label, drag-to-reorder / drag into group, duplicate,
- * merge down, 2-step delete, context menu (incl. "Prompt on this layer…").
+ * LayerPanel — layer stack top→bottom with groups: thumbnails, rename (double-click), visibility, lock, alpha lock and
+ * clipping (one click, on the row: R-artist-10), opacity, blend, colour label, drag-to-reorder / drag into group,
+ * duplicate, merge down, 2-step delete, context menu (incl. "Prompt on this layer…").
+ * Rows are the shared `LayerRow` primitive (same component as the workshop LayerTree, R-architect-5): fixed columns
+ * indent · twisty · thumb · name · actions, so every row — Paper included — aligns (R-artist-3 / R-semiotician-19).
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Folder, Plus, FolderPlus, Type, Copy, ArrowDownToLine, Trash2,
-  MoreHorizontal, CornerLeftDown,
+  Eye, EyeOff, Lock, Unlock, ChevronRight, Folder, Plus, FolderPlus, Type, Copy, ArrowDownToLine, Trash2,
+  MoreHorizontal, CornerLeftDown, Grid2x2,
 } from 'lucide-react';
+import { Button, IconButton, LayerRow, Slider } from '@/components/ui/primitives';
 import type { BlendMode, Layer } from '@/lib/draw/types';
 import { mods } from '@/lib/draw/ui/modules';
 import { useStudio } from '@/lib/draw/ui/useStudio';
@@ -20,13 +23,16 @@ const LABELS: { id: string; css: string }[] = [
   { id: 'cyan', css: 'var(--gn-neon-cyan)' }, { id: 'blue', css: 'var(--gn-neon-blue)' }, { id: 'violet', css: 'var(--gn-neon-violet)' },
   { id: 'magenta', css: 'var(--gn-neon-magenta)' },
 ];
-const labelCss = (c?: string) => LABELS.find((l) => l.id === c)?.css ?? c;
 
 const thumbCache = new Map<string, string | null>();
 
 type Drop = { id: string; where: 'above' | 'below' | 'into' } | null;
 
 interface MenuState { id: string; x: number; y: number }
+
+const ROW_ICONS = {
+  visible: <Eye />, hidden: <EyeOff />, locked: <Lock />, unlocked: <Unlock />, alpha: <Grid2x2 />, clip: <CornerLeftDown />, chevron: <ChevronRight />,
+};
 
 export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPromptLayer }) => {
   const { engine, t } = useStudio();
@@ -39,7 +45,7 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
   const dragId = useRef<string | null>(null);
   useEffect(() => { if (!confirmDel) return; const tm = setTimeout(() => setConfirmDel(null), 3000); return () => clearTimeout(tm); }, [confirmDel]);
 
-  if (!doc || !m.doc) return <div className={styles.panelBody}><p className={styles.notice} role="status">{t('layers.missing')}</p></div>;
+  if (!doc || !m.doc) return <div className={`gn-panel ${styles.panel} ${styles.layerPanel}`} data-layer-tree><div className={styles.panelBody}><p className={styles.notice} role="status">{t('layers.missing')}</p></div></div>;
   const D = m.doc;
 
   // Flatten the tree top→bottom for display (doc.layers is bottom→top, children after their group).
@@ -60,7 +66,6 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
     if (!thumbCache.has(key)) thumbCache.set(key, engine.layerThumb(l.id, 96));
     return thumbCache.get(key) ?? null;
   };
-  const kindLabel = (l: Layer) => (l.kind === 'raster' ? t('layers.raster') : l.kind === 'text' ? t('layers.text') : t('layers.groupKind'));
 
   const onDragOver = (e: React.DragEvent, l: Layer) => {
     if (!dragId.current || dragId.current === l.id) return;
@@ -76,107 +81,88 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
     if (engine.descendants(id).includes(d.id)) return;
     engine.move(id, d.where === 'into' ? { into: d.id } : d.where === 'above' ? { above: d.id } : { below: d.id });
   };
+  const focusRow = (id: string) => requestAnimationFrame(() => (document.querySelector(`[data-layer-id="${id}"]`) as HTMLElement | null)?.focus());
+  const onRowKey = (e: React.KeyboardEvent, l: Layer) => {
+    const i = rows.findIndex((r) => r.layer.id === l.id);
+    if (e.key === 'ArrowDown' && rows[i + 1]) { e.preventDefault(); engine.activate(rows[i + 1].layer.id); focusRow(rows[i + 1].layer.id); }
+    else if (e.key === 'ArrowUp' && rows[i - 1]) { e.preventDefault(); engine.activate(rows[i - 1].layer.id); focusRow(rows[i - 1].layer.id); }
+    else if (e.key === 'F2' || e.key === 'Enter') { e.preventDefault(); setRenaming(l.id); }
+    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ id: l.id, x: r.left + 40, y: r.bottom }); }
+  };
 
   const del = (id: string) => { if (confirmDel === id) { engine.remove([id]); setConfirmDel(null); } else setConfirmDel(id); };
   const below = active ? engine.belowSibling(active.id) : null;
   const canMerge = !!(active && active.kind !== 'group' && below && below.kind === 'raster' && m.composite);
+  const newRasterName = () => t('layers.newName', { n: doc.layers.filter((l) => l.kind === 'raster').length + 1 });
+  const newGroupName = () => t('layers.newGroupName', { n: doc.layers.filter((l) => l.kind === 'group').length + 1 });
 
   return (
-    <div className={styles.panel} data-testid="layer-panel" data-layer-tree>
+    <div className={`gn-panel ${styles.panel} ${styles.layerPanel}`} data-testid="layer-panel" data-layer-tree data-size="md">
       <div className={styles.panelHead}>
         <h2 className={styles.panelTitle} id="layers-title">{t('layers.title')} <span className={styles.help}>({doc.layers.length})</span></h2>
-        <button type="button" className={styles.iconBtn} aria-label={t('layers.add')} title={`${t('layers.add')} (⇧⌘N)`} data-testid="layer-add"
-          onClick={() => engine.addRaster(t('layers.newName', { n: doc.layers.filter((l) => l.kind === 'raster').length + 1 }))}><Plus /></button>
-        <button type="button" className={styles.iconBtn} aria-label={engine.picked.length ? t('layers.group') : t('layers.addGroup')} title={engine.picked.length ? `${t('layers.group')} (⌘G)` : t('layers.addGroup')} data-testid="layer-group"
-          onClick={() => engine.addGroup(t('layers.newGroupName', { n: doc.layers.filter((l) => l.kind === 'group').length + 1 }))}><FolderPlus /></button>
-        <button type="button" className={styles.iconBtn} aria-label={t('layers.addText')} title={t('layers.addText')}
-          onClick={() => engine.setTool('text')}><Type /></button>
+        <IconButton label={t('layers.add')} title={`${t('layers.add')} (⇧⌘N)`} data-testid="layer-add" icon={<Plus />} onClick={() => engine.addRaster(newRasterName())} />
+        <IconButton label={engine.picked.length ? t('layers.group') : t('layers.addGroup')} title={engine.picked.length ? `${t('layers.group')} (⌘G)` : t('layers.addGroup')} data-testid="layer-group"
+          icon={<FolderPlus />} onClick={() => engine.addGroup(newGroupName())} />
+        <IconButton label={t('layers.addText')} icon={<Type />} onClick={() => engine.setTool('text')} />
       </div>
-      <div className={styles.panelBody} style={{ gap: 0 }}>
-        <ul className={styles.layerList} role="tree" aria-labelledby="layers-title" aria-multiselectable="true" onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(null); }}>
+      <div className={styles.panelBody} data-gap="rows">
+        <div className={styles.layerList} role="tree" aria-labelledby="layers-title" aria-multiselectable="true" onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(null); }}>
           {rows.map(({ layer: l, depth }) => {
-            const sel = active?.id === l.id;
             const th = thumb(l);
-            const dropCls = drop?.id === l.id ? (drop.where === 'into' ? styles.dropInto : drop.where === 'above' ? styles.dropAbove : styles.dropBelow) : '';
             const visible = D.isEffectivelyVisible(doc, l.id);
+            const name = l.name;
             return (
-              <li key={l.id}
-                className={`${styles.row} ${engine.picked.includes(l.id) ? styles.rowPicked : ''} ${!visible ? styles.rowHidden : ''} ${dropCls}`}
-                role="treeitem" aria-selected={sel} aria-level={depth + 1} aria-expanded={l.kind === 'group' ? !l.collapsed : undefined}
-                tabIndex={sel ? 0 : -1} data-layer-id={l.id} data-kind={l.kind}
-                style={{ paddingLeft: 4 + depth * 16 }}
+              <LayerRow key={l.id}
+                className={`${styles.row} ${styles.selMark} ${engine.picked.includes(l.id) ? styles.rowPicked : ''}`}
+                name={name} depth={depth} kind={l.kind} selected={active?.id === l.id}
+                expanded={l.kind === 'group' ? !l.collapsed : undefined}
+                onToggleExpand={l.kind === 'group' ? () => engine.update(l.id, { collapsed: !l.collapsed } as Partial<Layer>, l.collapsed ? 'Expand group' : 'Collapse group') : undefined}
+                thumb={l.kind === 'group' ? <Folder size={16} /> : th ? <img src={th} alt="" className={styles.thumbImg} /> : <span className={styles.thumbGlyph}>{l.kind === 'text' ? 'T' : ''}</span>}
+                visible={visible} onToggleVisible={() => engine.update(l.id, { visible: !l.visible }, l.visible ? 'Hide layer' : 'Show layer')}
+                locked={l.locked} onToggleLock={() => engine.update(l.id, { locked: !l.locked }, l.locked ? 'Unlock layer' : 'Lock layer')}
+                alphaLocked={l.alphaLocked} onToggleAlphaLock={l.kind === 'group' ? undefined : () => engine.update(l.id, { alphaLocked: !l.alphaLocked }, 'Alpha lock')}
+                clipped={!!l.clipToBelow} onToggleClip={l.kind === 'group' ? undefined : () => engine.update(l.id, { clipToBelow: !l.clipToBelow }, 'Clipping mask')}
+                color={l.color}
+                actionsTabbable
+                labels={{
+                  hide: t('layers.toggleVisible', { name }),
+                  lock: t('layers.toggleLock', { name }),
+                  alphaLock: t('layers.alphaLockOn', { name }), clip: t('layers.clipOn', { name }),
+                  color: t('layers.colorLabel'), expand: t('layers.collapse', { name }), collapse: t('layers.collapse', { name }),
+                }}
+                icons={ROW_ICONS}
+                actions={<IconButton size="sm" label={t('layers.menu', { name })} aria-haspopup="menu" icon={<MoreHorizontal />}
+                  onClick={(e) => { e.stopPropagation(); engine.activate(l.id); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ id: l.id, x: r.left - 180, y: r.bottom }); }} />}
+                drop={drop?.id === l.id ? drop.where : null}
+                renaming={renaming === l.id}
+                onRename={(v) => { if (v && v !== l.name) engine.update(l.id, { name: v }, 'Rename layer'); setRenaming(null); }}
+                onRenameCancel={() => setRenaming(null)}
+                data-layer-id={l.id}
                 draggable={renaming !== l.id}
                 onDragStart={(e) => { dragId.current = l.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', l.id); }}
                 onDragEnd={() => { dragId.current = null; setDrop(null); }}
                 onDragOver={(e) => onDragOver(e, l)} onDrop={onDrop}
-                onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) engine.togglePick(l.id); else { engine.setActive(l.id); if (engine.picked.length) { engine.picked = []; engine.emit(); } } }}
+                onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) engine.togglePick(l.id); else { engine.activate(l.id); if (engine.picked.length) { engine.picked = []; engine.emit(); } } }}
                 onDoubleClick={(e) => { if ((e.target as HTMLElement).closest('button')) return; setRenaming(l.id); }}
-                onContextMenu={(e) => { e.preventDefault(); engine.setActive(l.id); setMenu({ id: l.id, x: e.clientX, y: e.clientY }); }}
-                onKeyDown={(e) => {
-                  const i = rows.findIndex((r) => r.layer.id === l.id);
-                  if (e.key === 'ArrowDown' && rows[i + 1]) { e.preventDefault(); engine.setActive(rows[i + 1].layer.id); requestAnimationFrame(() => (document.querySelector(`[data-layer-id="${rows[i + 1].layer.id}"]`) as HTMLElement | null)?.focus()); }
-                  else if (e.key === 'ArrowUp' && rows[i - 1]) { e.preventDefault(); engine.setActive(rows[i - 1].layer.id); requestAnimationFrame(() => (document.querySelector(`[data-layer-id="${rows[i - 1].layer.id}"]`) as HTMLElement | null)?.focus()); }
-                  else if (e.key === 'F2' || e.key === 'Enter') { e.preventDefault(); setRenaming(l.id); }
-                  else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ id: l.id, x: r.left + 40, y: r.bottom }); }
-                }}
-              >
-                <span className={styles.indent}>
-                  {l.kind === 'group' ? (
-                    <button type="button" className={styles.rowBtn} aria-label={t('layers.collapse', { name: l.name })} aria-expanded={!l.collapsed}
-                      onClick={(e) => { e.stopPropagation(); engine.update(l.id, { collapsed: !l.collapsed } as Partial<Layer>, l.collapsed ? 'Expand group' : 'Collapse group'); }}>
-                      {l.collapsed ? <ChevronRight /> : <ChevronDown />}
-                    </button>
-                  ) : l.clipToBelow ? <span className={styles.clipMark} style={{ width: 26, display: 'inline-grid', placeItems: 'center' }} title={t('layers.clip')} aria-label={t('layers.clip')}><CornerLeftDown size={14} /></span> : <span style={{ width: 26, display: 'inline-block' }} />}
-                </span>
-                <span className={styles.thumb} aria-hidden="true">
-                  {l.kind === 'group' ? <Folder size={18} /> : th ? <img src={th} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : l.kind === 'text' ? 'T' : null}
-                </span>
-                <span className={styles.rowMain}>
-                  {renaming === l.id ? (
-                    <input className={`${styles.input} ${styles.renameInput}`} autoFocus defaultValue={l.name} aria-label={t('layers.renameField')}
-                      onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
-                      onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== l.name) engine.update(l.id, { name: v }, 'Rename layer'); setRenaming(null); }}
-                      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setRenaming(null); } }} />
-                  ) : (
-                    <span className={styles.rowName} data-testid="layer-name">
-                      {l.color && <span className={styles.labelDot} style={{ background: labelCss(l.color), marginRight: 6 }} aria-hidden="true" />}
-                      {l.name}
-                    </span>
-                  )}
-                  <span className={styles.rowMeta}>
-                    <span>{kindLabel(l)}</span>
-                    {l.opacity < 1 && <span>{Math.round(l.opacity * 100)}%</span>}
-                    {l.blend !== 'normal' && <span>{t(`blend.${l.blend}`)}</span>}
-                    {l.alphaLocked && <span>α🔒</span>}
-                    {l.origin?.by === 'ai' && <span>AI</span>}
-                    {(l.origin?.by === 'cut' || l.origin?.by === 'copy') && <span>{l.origin.by === 'cut' ? '✂' : '⧉'}</span>}
-                  </span>
-                </span>
-                <span className={styles.rowBtns}>
-                  <button type="button" className={styles.rowBtn} aria-pressed={l.visible} aria-label={t('layers.toggleVisible', { name: l.name })} title={l.visible ? t('layers.visible') : t('layers.hidden')}
-                    onClick={(e) => { e.stopPropagation(); engine.update(l.id, { visible: !l.visible }, l.visible ? 'Hide layer' : 'Show layer'); }}>{l.visible ? <Eye /> : <EyeOff />}</button>
-                  <button type="button" className={styles.rowBtn} aria-pressed={l.locked} aria-label={t('layers.toggleLock', { name: l.name })} title={t('layers.lock')}
-                    onClick={(e) => { e.stopPropagation(); engine.update(l.id, { locked: !l.locked }, l.locked ? 'Unlock layer' : 'Lock layer'); }}>{l.locked ? <Lock /> : <Unlock />}</button>
-                  <button type="button" className={styles.rowBtn} aria-label={t('layers.menu', { name: l.name })} aria-haspopup="menu"
-                    onClick={(e) => { e.stopPropagation(); engine.setActive(l.id); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ id: l.id, x: r.left - 180, y: r.bottom }); }}><MoreHorizontal /></button>
-                </span>
-              </li>
+                onContextMenu={(e) => { e.preventDefault(); engine.activate(l.id); setMenu({ id: l.id, x: e.clientX, y: e.clientY }); }}
+                onKeyDown={(e) => onRowKey(e, l)}
+              />
             );
           })}
-        </ul>
-        {doc.background && <div className={styles.row} style={{ cursor: 'default' }} aria-hidden="true"><span /><span className={styles.thumb} style={{ background: doc.background }} /><span className={styles.rowMain}><span className={styles.rowName}>{t('layers.background')}</span></span><span /></div>}
+        </div>
+        {doc.background && (
+          <LayerRow role="none" aria-hidden="true" className={`${styles.row} ${styles.rowStatic}`} name={t('layers.background')} depth={0} data-bg-row
+            thumb={<span className={styles.thumbFill} style={{ background: doc.background }} />} tabIndex={-1} />
+        )}
       </div>
 
       {active && (
         <div className={styles.layerProps} data-testid="layer-props">
-          <div className={styles.propRow}>
-            <label className={styles.srOnly} htmlFor="lp-opacity">{t('layers.opacity')}</label>
-            <span className={styles.fieldLabel} aria-hidden="true">{t('layers.opacity')}</span>
-            <input id="lp-opacity" type="range" className={styles.range} min={0} max={100} value={Math.round(active.opacity * 100)} aria-valuetext={`${Math.round(active.opacity * 100)}%`}
-              onChange={(e) => engine.updateLive(active.id, { opacity: Number(e.target.value) / 100 }, 'Layer opacity')} onPointerUp={() => engine.flush()} />
-            <span className={styles.fieldValue}>{Math.round(active.opacity * 100)}%</span>
-            <label className={styles.srOnly} htmlFor="lp-blend">{t('layers.blend')}</label>
-            <select id="lp-blend" className={styles.select} title={t('layers.blend')} value={active.kind === 'group' && active.passThrough ? '__pass' : active.blend}
+          <Slider id="lp-opacity" label={t('layers.opacity')} min={0} max={100} value={Math.round(active.opacity * 100)} unit="%"
+            fieldClassName={styles.sliderField} onChange={(v) => engine.updateLive(active.id, { opacity: v / 100 }, 'Layer opacity')} onCommit={() => engine.flush()} />
+          <div className={styles.fieldWide}>
+            <label className={styles.fieldLabel} htmlFor="lp-blend">{t('layers.blend')}</label>
+            <select id="lp-blend" className={`gn-input ${styles.input}`} title={t('layers.blend')} value={active.kind === 'group' && active.passThrough ? '__pass' : active.blend}
               onChange={(e) => {
                 if (e.target.value === '__pass') engine.update(active.id, { passThrough: true } as Partial<Layer>, 'Blend mode');
                 else engine.update(active.id, { blend: e.target.value as BlendMode, ...(active.kind === 'group' ? { passThrough: false } : {}) } as Partial<Layer>, 'Blend mode');
@@ -185,32 +171,24 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
               {BLENDS.map((b) => <option key={b} value={b}>{t(`blend.${b}`)}</option>)}
             </select>
           </div>
-          <details className={styles.group}>
-          <summary className={styles.groupSummary}>{t('layers.more')}</summary>
-          <div className={styles.groupBody}>
-          <div className={styles.row2}>
-            <button type="button" className={styles.chip} aria-pressed={active.alphaLocked} onClick={() => engine.update(active.id, { alphaLocked: !active.alphaLocked }, 'Alpha lock')}>{t('layers.alphaLock')}</button>
-            {active.kind !== 'group' && <button type="button" className={styles.chip} aria-pressed={active.clipToBelow} onClick={() => engine.update(active.id, { clipToBelow: !active.clipToBelow }, 'Clipping mask')} title={t('layers.clip')}>{t('layers.clip')}</button>}
-          </div>
-          <div className={styles.row2} role="radiogroup" aria-label={t('layers.colorLabel')}>
+          <div className={styles.swatchRow} role="radiogroup" aria-label={t('layers.colorLabel')}>
             <span className={styles.fieldLabel}>{t('layers.colorLabel')}</span>
-            <button type="button" className={styles.swatch} role="radio" aria-checked={!active.color} aria-label={t('layers.noLabel')} style={{ width: 22, minWidth: 22, background: 'transparent' }}
+            <button type="button" className={styles.swatch} role="radio" aria-checked={!active.color} aria-label={t('layers.noLabel')}
               onClick={() => engine.update(active.id, { color: undefined }, 'Colour label')}>∅</button>
             {LABELS.map((c) => (
-              <button key={c.id} type="button" className={styles.swatch} role="radio" aria-checked={active.color === c.id} aria-label={c.id} style={{ width: 22, minWidth: 22, background: c.css }}
+              <button key={c.id} type="button" className={styles.swatch} role="radio" aria-checked={active.color === c.id} aria-label={c.id} style={{ background: c.css }}
                 onClick={() => engine.update(active.id, { color: c.id }, 'Colour label')} />
             ))}
           </div>
-          </div>
-          </details>
         </div>
       )}
 
-      <div className={styles.layerTools} role="toolbar" aria-label={t('layers.title')}>
-        <button type="button" className={styles.btn} disabled={!active} onClick={() => active && engine.duplicate(active.id)} data-testid="layer-duplicate"><Copy size={14} /> {t('layers.duplicate')}</button>
-        <button type="button" className={styles.btn} disabled={!canMerge} onClick={() => active && engine.mergeDown(active.id)}><ArrowDownToLine size={14} /> {t('layers.mergeDown')}</button>
-        <button type="button" className={`${styles.btn} ${confirmDel ? styles.danger : ''}`} disabled={!active} data-testid="layer-delete"
-          onClick={() => active && del(active.id)}><Trash2 size={14} /> {confirmDel && confirmDel === active?.id ? t('layers.deleteConfirm') : t('layers.delete')}</button>
+      <div className={styles.layerTools} role="toolbar" aria-label={t('layers.title')} data-size="md">
+        <Button disabled={!active} onClick={() => active && engine.duplicate(active.id)} data-testid="layer-duplicate" icon={<Copy />} title={t('layers.duplicate')} className={styles.btn}>{t('layers.duplicate')}</Button>
+        <Button disabled={!canMerge} onClick={() => active && engine.mergeDown(active.id)} icon={<ArrowDownToLine />} title={t('layers.mergeDown')} className={styles.btn}>{t('layers.mergeDown')}</Button>
+        <Button variant="danger" disabled={!active} data-testid="layer-delete" icon={<Trash2 />} className={styles.btn}
+          title={confirmDel && confirmDel === active?.id ? t('layers.deleteConfirm') : t('layers.delete')}
+          onClick={() => active && del(active.id)}>{confirmDel && confirmDel === active?.id ? t('layers.deleteConfirm') : t('layers.delete')}</Button>
       </div>
 
       {menu && <LayerMenu state={menu} onClose={() => setMenu(null)} onRename={(id) => setRenaming(id)} onPrompt={onPromptLayer} onDelete={(id) => engine.remove([id])} />}
@@ -246,14 +224,14 @@ const LayerMenu: React.FC<{ state: MenuState; onClose(): void; onRename(id: stri
     { label: t('layers.selectAlpha'), run: () => engine.selectLayerAlpha(l.id), disabled: l.kind === 'group' || !mods().selection },
     { label: t('layers.rasterize'), run: () => engine.rasterize(l.id), disabled: l.kind !== 'text' },
     null,
-    { label: t('layers.promptOn'), run: () => onPrompt(l.id), disabled: l.kind !== 'raster' },
+    { label: t('layers.promptLayer'), run: () => onPrompt(l.id), disabled: l.kind !== 'raster' },
     null,
     { label: t('layers.delete'), run: () => onDelete(l.id) },
   ];
   const x = Math.max(8, Math.min(state.x, window.innerWidth - 240));
   const y = Math.max(8, Math.min(state.y, window.innerHeight - 460));
   return (
-    <div ref={ref} className={styles.menu} role="menu" aria-label={t('layers.menu', { name: l.name })} style={{ left: x, top: y }} data-testid="layer-menu"
+    <div ref={ref} className={styles.menu} role="menu" aria-label={t('layers.menu', { name: l.name })} style={{ left: x, top: y }} data-testid="layer-menu" data-size="md"
       onKeyDown={(e) => {
         const btns = Array.from(ref.current?.querySelectorAll('button:not(:disabled)') ?? []) as HTMLElement[];
         const i = btns.indexOf(document.activeElement as HTMLElement);
@@ -262,7 +240,7 @@ const LayerMenu: React.FC<{ state: MenuState; onClose(): void; onRename(id: stri
         else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); onClose(); (document.querySelector(`[data-layer-id="${l.id}"]`) as HTMLElement | null)?.focus(); }
       }}>
       {items.map((it, i) => it ? (
-        <button key={i} type="button" role="menuitem" className={styles.menuItem} disabled={it.disabled} onClick={() => { onClose(); it.run(); }}>
+        <button key={i} type="button" role="menuitem" className={`gn-menu-item ${styles.menuItem}`} disabled={it.disabled} onClick={() => { onClose(); it.run(); }}>
           <span>{it.label}</span>{it.key && <span className={styles.kbd}>{it.key}</span>}
         </button>
       ) : <div key={i} className={styles.menuSep} role="separator" />)}

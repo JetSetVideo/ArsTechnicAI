@@ -1,11 +1,11 @@
 # STATES — state, motion and size tokens (lane `tokensmith`, wave H1-A, items H1/H2/H3)
 
-**This file is the source of truth.** `artifacts/h1/tokensmith/gen.ts` parses the tables below and emits
+**This file is the source of truth.** `tools/swarm/tokens/gen.ts` parses the tables below and emits
 `styles/gn-states.css` (product), `artifacts/h1/tokensmith/demo.html` (proof page, CSS inlined) and
 `artifacts/h1/tokensmith/states.json`. Edit a cell here, then run:
 
 ```
-cd ~/Desktop/ArsTechnicAI && deno run --allow-read --allow-write artifacts/h1/tokensmith/gen.ts
+cd ~/Desktop/ArsTechnicAI && deno run --allow-read --allow-write tools/swarm/tokens/gen.ts
 ```
 
 Never hand-edit `styles/gn-states.css`. Token names in `styles/glass-neon.css` are frozen; this layer only *reads* them.
@@ -100,8 +100,28 @@ family (lift/scale/translate removed), dialog/toast enter by opacity only, busy 
 | lg @ ≥ 2200 px | 44px | 18px | 10px | 15px | 14px | 20px |
 
 The control height token is **`--gn-z-h`** (24 / 32 / 40, big frames 28 / 36 / 44) floored by **`--gn-z-hit`** (0 fine pointer, 44 px
-coarse pointer): every control family paints `min-height: max(var(--gn-z-h), var(--gn-z-hit))`. Border width is **constant inside a
+coarse pointer): every control family paints `min-height: max(var(--gn-z-h), var(--gn-z-hit))`. That resolved value is also published as
+**`--gn-control-h`** (H1-B; requested by auditor Q-auditor-1 and semiotician Q-semiotician-1 under that name): it is declared on `:root` and on
+every `[data-size]` element, so a non-family element (a native `<select>`, a module input, a toolbar divider) inside a `data-size` row writes
+`height: var(--gn-control-h)` and matches its `.gn-*` siblings at every size, frame and pointer. Border width is **constant inside a
 family** (the `edge-w` column never changes between states) so no state change moves layout or changes a field's outer width.
+
+## 5b. Frame tokens (big-frame step, R-director-18 / R-tokensmith-7 / R-artist-5)
+Layout tokens the builders consume for panel widths and the studio surround. The generator emits the `base` column on `:root`
+and the `≥ 2200 px` column inside `@media (min-width: 2200px)`. Defaults equal today's code (AppShell DEFAULT_LAYOUT explorer 260 /
+inspector 320, HomeLeftPanel 220, DrawingStudio side column 360), so adopting a token changes nothing below 2200 px. Type steps live
+in `styles/glass-neon.css` (`--gn-size-*`: xs 11→12, sm 12→13, md 13→14, lg 16→18, xl 22→26 at ≥ 2200 px).
+
+| token | base | ≥ 2200 px | consumer |
+|---|---|---|---|
+| `--gn-panel-w-explorer` | 260px | 320px | build-shop: AppShell explorer default width (user resize still wins) |
+| `--gn-panel-w-inspector` | 320px | 380px | build-shop: AppShell inspector + WorkshopFlow `.inspector` (312 today) |
+| `--gn-panel-w-home` | 220px | 280px | build-home: HomeLeftPanel width |
+| `--gn-panel-w-studio` | 360px | 420px | build-studio: DrawingStudio third grid track (canvas share at 2560 = (2560−60−420)/2560 = 81 % ≥ 75 %) |
+| `--gn-modal-w` | 720px | 880px | build-create: Create/Edit modal max-width |
+| `--gn-surround` | rgb(7, 7, 12) | rgb(7, 7, 12) | build-studio: canvas surround (today's colour) |
+| `--gn-surround-neutral` | rgb(64, 64, 64) | rgb(64, 64, 64) | build-studio: neutral grey option, R=G=B, luma 64 (R-artist-5 needs 45–128) |
+| `--gn-viewport-edge` | rgba(255, 255, 255, 0.16) | rgba(255, 255, 255, 0.16) | build-studio: 1 px viewport outline, luma over surround ≈ 47 (R-artist-5 needs ≤ 60) |
 
 ## 6. Aliases used in the state tables
 | Alias | Expands to |
@@ -394,7 +414,7 @@ its first control carries the ring.
 | disabled | g4 | t3 | w22 | 1px | solid | tr | 0px | w8 | 0px | 1 | 1 | tr | 0px | 400 | auto |
 | closed | g4 | t1 | w22 | 1px | solid | tr | 0px | w8 | 12px | 1 | 0 | tr | 0px | 400 | auto |
 
-## 9. Proof (measured in the browser; filled by `artifacts/h1/tokensmith/measure.py`)
+## 9. Proof (measured in the browser; filled by `tools/swarm/tokens/measure.py`)
 <!-- PROOF:BEGIN -->
 Page: `artifacts/h1/tokensmith/demo.html` via file:// in Chrome (session `h1-tokens`, 1440×900 dpr 1), stage = glass-2 over page → rgb(24, 24, 37); worst case = glass-2 over white → rgb(53, 53, 66). Raw: `artifacts/h1/tokensmith/*-out.json`.
 

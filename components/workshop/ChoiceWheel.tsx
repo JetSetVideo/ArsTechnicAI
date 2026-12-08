@@ -117,8 +117,8 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, space, onPick, onC
             <span
               className={styles.wedgeLabel}
               style={{
-                left: `${50 + Math.cos(mid) * 33}%`,
-                top: `${50 + Math.sin(mid) * 33}%`,
+                left: `${50 + Math.cos(mid) * 36}%`,
+                top: `${50 + Math.sin(mid) * 36}%`,
               }}
             >
               {nodeIcon(slice.icon, 15)}
@@ -132,7 +132,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, space, onPick, onC
       </button>
       {openSlice && fan.length > 0 && (() => {
         const mid = wedgeMidAngle(shown.findIndex((slice) => slice.id === openSlice.id), count);
-        const boxes = optionBoxes(mid, fan.length, space);
+        const boxes = optionBoxes(mid, fan.length, space, (Math.PI * 2) / count);
         const parentIndex = fan.findIndex((row) => row.drill && row.drill === drillId);
         const kids = drilled
           ? drilled.options.map((option) => ({ ...option, sliceId: drilled.id, optionId: option.id }))

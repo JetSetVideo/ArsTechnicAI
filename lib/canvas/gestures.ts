@@ -72,8 +72,12 @@ const DELTA_PAGE = 2;
 const LINE_PX = 16;
 
 export function clampZoom(zoom: number, min = CANVAS_ZOOM_MIN, max = CANVAS_ZOOM_MAX): number {
-  if (!Number.isFinite(zoom)) return min;
-  return Math.min(max, Math.max(min, zoom));
+  const lo = Number.isFinite(min) ? min : CANVAS_ZOOM_MIN;
+  const hi = Number.isFinite(max) ? max : CANVAS_ZOOM_MAX;
+  const low = Math.min(lo, hi);
+  const high = Math.max(lo, hi);
+  if (!Number.isFinite(zoom)) return low;
+  return Math.min(high, Math.max(low, zoom));
 }
 
 /** Converts any wheel delta (pixels, lines, pages) to pixels. */
@@ -81,15 +85,19 @@ export function wheelDeltaPixels(
   event: { deltaX: number; deltaY: number; deltaMode?: number },
   pagePx = 800,
 ): { dx: number; dy: number } {
-  const unit = event.deltaMode === DELTA_LINE ? LINE_PX : event.deltaMode === DELTA_PAGE ? pagePx : 1;
-  return { dx: (event.deltaX || 0) * unit, dy: (event.deltaY || 0) * unit };
+  const safePage = Number.isFinite(pagePx) && pagePx > 0 ? pagePx : 800;
+  const unit = event.deltaMode === DELTA_LINE ? LINE_PX : event.deltaMode === DELTA_PAGE ? safePage : 1;
+  const rawX = Number.isFinite(event.deltaX) ? event.deltaX : 0;
+  const rawY = Number.isFinite(event.deltaY) ? event.deltaY : 0;
+  return { dx: rawX * unit, dy: rawY * unit };
 }
 
 /** Zoom multiplier for one ctrl/⌘ wheel event (trackpad pinch or mouse notch). */
 export function wheelZoomFactor(deltaYPx: number, maxStep = WHEEL_ZOOM_STEP_MAX): number {
   if (!Number.isFinite(deltaYPx) || deltaYPx === 0) return 1;
+  const cap = Number.isFinite(maxStep) && maxStep >= 1 ? maxStep : WHEEL_ZOOM_STEP_MAX;
   const factor = Math.exp(-deltaYPx / 100);
-  return Math.min(maxStep, Math.max(1 / maxStep, factor));
+  return Math.min(cap, Math.max(1 / cap, factor));
 }
 
 /**
@@ -119,18 +127,24 @@ export function zoomAround(
   max = CANVAS_ZOOM_MAX,
 ): CanvasViewport {
   const zoom = clampZoom(nextZoom, min, max);
-  if (!viewport.zoom || zoom === viewport.zoom) return { ...viewport, zoom };
+  if (!Number.isFinite(viewport.zoom) || viewport.zoom <= 0 || zoom === viewport.zoom) {
+    return { ...viewport, zoom };
+  }
+  const ax = Number.isFinite(anchorX) ? anchorX : 0;
+  const ay = Number.isFinite(anchorY) ? anchorY : 0;
   const ratio = zoom / viewport.zoom;
   return {
     zoom,
-    x: anchorX - ratio * (anchorX - viewport.x),
-    y: anchorY - ratio * (anchorY - viewport.y),
+    x: ax - ratio * (ax - viewport.x),
+    y: ay - ratio * (ay - viewport.y),
   };
 }
 
 /** Pans by a scroll delta: content moves opposite to the scroll, like a page. */
 export function panByScroll(viewport: CanvasViewport, dx: number, dy: number): CanvasViewport {
-  return { ...viewport, x: viewport.x - dx, y: viewport.y - dy };
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  return { ...viewport, x: viewport.x - safeDx, y: viewport.y - safeDy };
 }
 
 /**
@@ -146,7 +160,15 @@ export function pinchViewport(
   min = CANVAS_ZOOM_MIN,
   max = CANVAS_ZOOM_MAX,
 ): CanvasViewport {
-  if (!(startDistance > 0) || !start.zoom) return start;
+  if (
+    !Number.isFinite(startDistance) || !(startDistance > 0) ||
+    !Number.isFinite(distance) || distance < 0 ||
+    !Number.isFinite(start.zoom) || !(start.zoom > 0) ||
+    !Number.isFinite(startMid.x) || !Number.isFinite(startMid.y) ||
+    !Number.isFinite(mid.x) || !Number.isFinite(mid.y)
+  ) {
+    return start;
+  }
   const zoom = clampZoom(start.zoom * (distance / startDistance), min, max);
   const worldX = (startMid.x - start.x) / start.zoom;
   const worldY = (startMid.y - start.y) / start.zoom;
@@ -174,20 +196,39 @@ export const FOCUS_PADDING_PX = 48;
 
 export function unionRects(rects: readonly SceneRect[]): SceneRect | null {
   if (rects.length === 0) return null;
-  const left = Math.min(...rects.map((r) => r.x));
-  const top = Math.min(...rects.map((r) => r.y));
-  const right = Math.max(...rects.map((r) => r.x + r.w));
-  const bottom = Math.max(...rects.map((r) => r.y + r.h));
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  let count = 0;
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
+    if (!Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.w) || !Number.isFinite(r.h)) continue;
+    const rRight = r.x + r.w;
+    const rBottom = r.y + r.h;
+    if (r.x < left) left = r.x;
+    if (r.y < top) top = r.y;
+    if (rRight > right) right = rRight;
+    if (rBottom > bottom) bottom = rBottom;
+    count += 1;
+  }
+  if (count === 0) return null;
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
 /** Same zoom, the rectangle's centre moved to the centre of the view. */
 export function centerOnRect(viewport: CanvasViewport, rect: SceneRect, view: { w: number; h: number }): CanvasViewport {
-  const zoom = viewport.zoom || 1;
+  const zoom = Number.isFinite(viewport.zoom) && viewport.zoom > 0 ? viewport.zoom : 1;
+  const vw = Number.isFinite(view.w) ? view.w : 0;
+  const vh = Number.isFinite(view.h) ? view.h : 0;
+  const rx = Number.isFinite(rect.x) ? rect.x : 0;
+  const ry = Number.isFinite(rect.y) ? rect.y : 0;
+  const rw = Number.isFinite(rect.w) ? rect.w : 0;
+  const rh = Number.isFinite(rect.h) ? rect.h : 0;
   return {
     zoom,
-    x: view.w / 2 - (rect.x + rect.w / 2) * zoom,
-    y: view.h / 2 - (rect.y + rect.h / 2) * zoom,
+    x: vw / 2 - (rx + rw / 2) * zoom,
+    y: vh / 2 - (ry + rh / 2) * zoom,
   };
 }
 
@@ -199,9 +240,14 @@ export function fitRect(
   min = CANVAS_ZOOM_MIN,
   max = CANVAS_ZOOM_MAX,
 ): CanvasViewport {
-  const usableW = Math.max(1, view.w - padding * 2);
-  const usableH = Math.max(1, view.h - padding * 2);
-  const zoom = clampZoom(Math.min(usableW / Math.max(1, rect.w), usableH / Math.max(1, rect.h)), min, max);
+  const pad = Number.isFinite(padding) && padding >= 0 ? padding : FOCUS_PADDING_PX;
+  const vw = Number.isFinite(view.w) ? view.w : 1;
+  const vh = Number.isFinite(view.h) ? view.h : 1;
+  const rw = Number.isFinite(rect.w) ? Math.max(1, rect.w) : 1;
+  const rh = Number.isFinite(rect.h) ? Math.max(1, rect.h) : 1;
+  const usableW = Math.max(1, vw - pad * 2);
+  const usableH = Math.max(1, vh - pad * 2);
+  const zoom = clampZoom(Math.min(usableW / rw, usableH / rh), min, max);
   return centerOnRect({ x: 0, y: 0, zoom }, rect, view);
 }
 
@@ -220,9 +266,11 @@ export function isDoubleClick(
   slopPx = DOUBLE_CLICK_SLOP_PX,
 ): boolean {
   if (!previous || previous.key !== next.key) return false;
+  if (!Number.isFinite(windowMs) || windowMs < 0 || !Number.isFinite(slopPx) || slopPx < 0) return false;
   const elapsed = next.at - previous.at;
-  if (elapsed < 0 || elapsed > windowMs) return false;
-  return Math.hypot(next.x - previous.x, next.y - previous.y) <= slopPx;
+  if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > windowMs) return false;
+  const dist = Math.hypot(next.x - previous.x, next.y - previous.y);
+  return Number.isFinite(dist) && dist <= slopPx;
 }
 
 export function clampDoubleClickMs(ms: unknown): number {
@@ -236,7 +284,15 @@ export function clampDoubleClickMs(ms: unknown): number {
  * target glides to the centre instead of swinging.
  */
 export function interpolateViewport(from: CanvasViewport, to: CanvasViewport, t: number): CanvasViewport {
-  const k = Math.min(1, Math.max(0, t));
-  const zoom = Math.exp(Math.log(from.zoom) + (Math.log(to.zoom) - Math.log(from.zoom)) * k);
-  return { zoom, x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k };
+  const k = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0;
+  const fromZoom = Number.isFinite(from.zoom) && from.zoom > 0 ? from.zoom : CANVAS_ZOOM_MIN;
+  const toZoom = Number.isFinite(to.zoom) && to.zoom > 0 ? to.zoom : CANVAS_ZOOM_MIN;
+  const fromX = Number.isFinite(from.x) ? from.x : 0;
+  const fromY = Number.isFinite(from.y) ? from.y : 0;
+  const toX = Number.isFinite(to.x) ? to.x : fromX;
+  const toY = Number.isFinite(to.y) ? to.y : fromY;
+  if (k === 0) return { x: fromX, y: fromY, zoom: fromZoom };
+  if (k === 1) return { x: toX, y: toY, zoom: toZoom };
+  const zoom = Math.exp(Math.log(fromZoom) + (Math.log(toZoom) - Math.log(fromZoom)) * k);
+  return { zoom, x: fromX + (toX - fromX) * k, y: fromY + (toY - fromY) * k };
 }

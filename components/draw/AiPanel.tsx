@@ -7,6 +7,7 @@ import { Sparkles, Square, KeyRound } from 'lucide-react';
 import type { GenAdapter, GenTarget, Layer } from '@/lib/draw/types';
 import { mods } from '@/lib/draw/ui/modules';
 import { useStudio } from '@/lib/draw/ui/useStudio';
+import { Slider } from '@/components/ui/primitives';
 import styles from './DrawingStudio.module.css';
 
 export interface AiRequestPreset { mode: GenTarget['mode']; layerId?: string; nonce: number }
@@ -94,55 +95,52 @@ export const AiPanel: React.FC<{ preset: AiRequestPreset | null; onOpenSettings(
       <section className={styles.group}>
         <h3 className={styles.groupLabel}>{t('ai.model')}</h3>
         {adapters.length === 0 ? <p className={styles.notice}>{t('ai.noAdapters')}</p> : (
-          <select className={styles.select} value={adapterId} aria-label={t('ai.model')} onChange={(e) => setAdapterId(e.target.value)} data-testid="ai-model">
+          <select className={`gn-input ${styles.input}`} value={adapterId} aria-label={t('ai.model')} onChange={(e) => setAdapterId(e.target.value)} data-testid="ai-model">
             {builtIn.map((a) => <option key={a.id} value={a.id} disabled={!a.supports.edit && !a.supports.textToImage}>{a.label} — {a.keyStatus() === 'set' ? t('ai.key.set') : t('ai.key.missing')}</option>)}
             {custom.length > 0 && <optgroup label={t('ai.custom')}>{custom.map((a) => <option key={a.id} value={a.id}>{a.label} — {a.keyStatus() === 'set' ? t('ai.key.set') : t('ai.key.missing')}</option>)}</optgroup>}
           </select>
         )}
         <div className={styles.row2}>
-          <span className={styles.chip} aria-live="polite" data-testid="ai-key-status" style={{ cursor: 'default', borderColor: keyState === 'set' ? 'var(--gn-cat-publish)' : 'var(--gn-neon-amber)' }}>
+          <span className={`${styles.keyState} ${keyState === 'set' ? styles.keyStateOk : ''}`} aria-live="polite" data-testid="ai-key-status">
             <KeyRound size={13} /> {keyState === 'set' ? t('ai.key.set') : t('ai.key.missing')}
           </span>
-          <button type="button" className={styles.btn} onClick={onOpenSettings} data-testid="ai-set-key">{t('ai.setKey')}</button>
+          <button type="button" className={`gn-btn ${styles.btn}`} onClick={onOpenSettings} data-testid="ai-set-key">{t('ai.setKey')}</button>
         </div>
       </section>
 
       <section className={styles.group}>
         <label className={styles.groupLabel} htmlFor="ai-prompt">{t('ai.prompt')}</label>
-        <textarea id="ai-prompt" ref={promptRef} className={styles.textarea} value={prompt} placeholder={t('ai.promptPh')} onChange={(e) => setPrompt(e.target.value)} data-testid="ai-prompt"
+        <textarea id="ai-prompt" ref={promptRef} className={`gn-input ${styles.textarea}`} value={prompt} placeholder={t('ai.promptPh')} onChange={(e) => setPrompt(e.target.value)} data-testid="ai-prompt"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void run(); } }} />
         <label className={styles.fieldLabel} htmlFor="ai-neg">{t('ai.negative')}</label>
-        <input id="ai-neg" className={styles.input} value={negative} placeholder={t('ai.negativePh')} onChange={(e) => setNegative(e.target.value)} />
+        <input id="ai-neg" className={`gn-input ${styles.input}`} value={negative} placeholder={t('ai.negativePh')} onChange={(e) => setNegative(e.target.value)} />
       </section>
 
       <section className={styles.group}>
         <h3 className={styles.groupLabel} id="ai-target">{t('ai.target')}</h3>
         <div className={styles.cats} role="radiogroup" aria-labelledby="ai-target">
           {(['new-layer', 'replace-layer', 'selection-fill'] as const).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={mode === k} className={styles.chip} data-target={k}
+            <button key={k} type="button" role="radio" aria-checked={mode === k} className={`gn-chip ${styles.chip}`} data-target={k}
               disabled={k === 'selection-fill' && !sel} onClick={() => { setMode(k); if (k === 'replace-layer') setLayerId(engine.doc?.activeLayerId ?? null); }}>{t(`ai.target.${k}`)}</button>
           ))}
         </div>
         {mode === 'replace-layer' && <p className={styles.help}>{targetLayer ? `→ ${targetLayer.name}` : t('ai.needLayer')}</p>}
         {mode === 'selection-fill' && !sel && <p className={styles.help}>{t('ai.needSelection')}</p>}
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="ai-strength">{t('ai.strength')}</label>
-          <input id="ai-strength" type="range" className={styles.range} min={0} max={1} step={0.05} value={strength} onChange={(e) => setStrength(Number(e.target.value))} />
-          <span className={styles.fieldValue}>{Math.round(strength * 100)}%</span>
-        </div>
+        <Slider id="ai-strength" label={t('ai.strength')} min={0} max={1} step={0.05} value={strength} fieldClassName={styles.sliderField}
+          format={(x) => `${Math.round(x * 100)}%`} onChange={setStrength} />
         <div className={styles.cats} role="radiogroup" aria-label={t('ai.context')}>
           <span className={styles.fieldLabel}>{t('ai.context')}</span>
           {(['composite', 'layer'] as const).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={context === k} className={styles.chip} onClick={() => setContext(k)}>{t(`ai.context.${k}`)}</button>
+            <button key={k} type="button" role="radio" aria-checked={context === k} className={`gn-chip ${styles.chip}`} onClick={() => setContext(k)}>{t(`ai.context.${k}`)}</button>
           ))}
         </div>
       </section>
 
       <div className={styles.row2}>
         {!running ? (
-          <button type="button" className={`${styles.btn} ${styles.primary}`} onClick={() => void run()} disabled={!adapter} data-testid="ai-generate"><Sparkles size={14} /> {t('ai.generate')} <span className={styles.kbd}>⌘↵</span></button>
+          <button type="button" className={`gn-btn ${styles.btn}`} data-variant="primary" onClick={() => void run()} disabled={!adapter} data-testid="ai-generate"><Sparkles size={14} /> {t('ai.generate')} <span className={styles.kbd}>⌘↵</span></button>
         ) : (
-          <button type="button" className={`${styles.btn} ${styles.danger}`} onClick={() => abortRef.current?.abort()} data-testid="ai-cancel"><Square size={14} /> {t('ai.cancel')}</button>
+          <button type="button" className={`gn-btn ${styles.btn}`} data-variant="danger" onClick={() => abortRef.current?.abort()} data-testid="ai-cancel"><Square size={14} /> {t('ai.cancel')}</button>
         )}
       </div>
       <div ref={statusRef} aria-live="polite" data-testid="ai-status">
@@ -151,7 +149,7 @@ export const AiPanel: React.FC<{ preset: AiRequestPreset | null; onOpenSettings(
         {phase.kind === 'error' && (
           <div className={`${styles.notice} ${styles.noticeError}`} role="alert" data-code={phase.code} data-testid="ai-error">
             {phase.code === 'LOCAL' ? phase.message : errorText(phase.code, phase.message)}
-            {phase.code === 'NO_KEY' && <div style={{ marginTop: 6 }}><button type="button" className={styles.btn} onClick={onOpenSettings}>{t('ai.setKey')}</button></div>}
+            {phase.code === 'NO_KEY' && <div className={styles.row2}><button type="button" className={`gn-btn ${styles.btn}`} onClick={onOpenSettings}>{t('ai.setKey')}</button></div>}
           </div>
         )}
       </div>

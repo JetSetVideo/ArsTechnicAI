@@ -353,10 +353,27 @@ function paintStrokes(ctx: CanvasRenderingContext2D, strokes: DrawStroke[], widt
  */
 export async function pictureForGenerator(variant: NodeVariant | undefined): Promise<string | undefined> {
   if (!variant?.image) return undefined;
-  if (!variantCarriesMarks(variant)) return variant.image;
+  if (!variantCarriesMarks(variant)) return asDataUrl(variant.image);
   try {
     return await compositeVariant(variant);
   } catch {
-    return variant.image;
+    return asDataUrl(variant.image);
   }
+}
+
+/**
+ * Model routes take base64 data URLs. Imported pictures live as files
+ * (/generated/imp-….webp, /api/import/picture): read them back as a data URL.
+ */
+export async function asDataUrl(src: string): Promise<string> {
+  if (src.startsWith('data:')) return src;
+  const resp = await fetch(src);
+  if (!resp.ok) throw new Error(`Picture not found (${resp.status}): ${src}`);
+  const blob = await resp.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Picture could not be read'));
+    reader.readAsDataURL(blob);
+  });
 }

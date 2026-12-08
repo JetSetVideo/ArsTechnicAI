@@ -726,3 +726,48 @@ satisfaction.
 - **R7.4 Focus.** Double-click (window from Settings → Appearance → Double-click speed, 150–900 ms, default 400, with a tester) on a node or group header fits it (eased, reduced-motion respected). Toolbar "Center on selection" centres without zooming. Verified: fit 0.85→1.95 card centred to the pixel; center keeps zoom, offset [0,0]; two clicks 550 ms apart do not zoom at 400.
 - **R7.5 Layers panel.** New `LayerTree` (controlled, pointer-event drag; touch drags from the grip) + pure `lib/pipeline/layerTree.ts` (move/duplicate/remove/group/ungroup with nesting, 25 tests). Store gained `setVariantLayers` (no write on same reference). Verified in browser: add menu (8 kinds), ⌘-click multi-select, Group, double-click rename, drag into group / out of group / refused onto own child ("Can't drop here"), ⌘D, ⌥↑↓, F2, ⇧↑↓ range, ⌘G/⇧⌘G (layer groups, not canvas), ⌫ (layers only, node stays), ⌘Z; narrow 240 px icons-only, coarse pointer rows 40 px.
 - Gates: vitest 491/491, tsc 516 (= baseline). Not verified: real Safari trackpad, iPad touch drag, LayerEditorModal (shares the panel body).
+
+## Expand Image — outpaint pictures to a new size, saved beside the originals (2026-12-01)
+
+- **What**  New workshop node `image-expand` (Visuals) + workflows "Expand pictures" (new) and "Extend the frame" (rewired to it).
+  Source = files/folders on this machine (paste paths, or Choose folder… / Choose pictures… → native macOS/zenity dialog via
+  `/api/expand/pick`), or a picture wired into the Image input. Size = 14 aspect ratios (grow only), 15 exact pixel sizes,
+  4 scale presets, or custom W×H. Placement editor: original centred by default, drag to move (snaps to centre/edges, Alt off),
+  corner handles resize, arrows/±/C keys, Center/Fit/1:1/% buttons, live facts (output size, new px per side, crop warning,
+  model frame, output file name + folder). Prompt + New-area mode + Lighting/Style (default "match") + Avoid; model
+  (Nano Banana Pro default → falls back), resolution auto/1K/2K/4K, creativity, seed, alternatives; output: same folder /
+  sub-folder / library, name template `{name}_expanded_{w}x{h}` (+ {ratio} {preset} {date} {time} {model} {n}), format, keep
+  original pixels, seam blend.
+- **Why**  The user asked for a picture-expansion workflow with the best model and automatic renaming into the source folders.
+- **Where**  `lib/expand/{geometry,prompt,align,gemini,paths,server,api,client}.ts`, `pages/api/expand/{list,preview,run,pick}.ts`,
+  `components/workshop/expand/*`, catalog/types/store/inspector/card/blueprints hooks.
+- **How**  Server (sharp): canvas → grey-padded frame in the closest Gemini shape → Gemini → result registered to the original
+  (scale+shift search on 192 px greys) and colour-matched → original laid back pixel-exact with a feathered seam → written with
+  `wx` (never overwrites, `_2`…). Folder listing skips earlier outputs (matcher built from the name template).
+- **Result**  vitest 46 files / 799 tests pass (34 new); tsc 510 = before. Real runs with the owner's key: scene.jpg → 16:9
+  (gemini-3-pro-image, 2K, 23.6 s) and, from the UI, a 2-picture folder → 1920×1080, both saved beside the originals; vision
+  review found no visible seam on the no-prompt runs. A run with a prompt that contradicted the photo ("warm evening light")
+  produced a visible seam → added registration + colour transfer; re-run judged seamless.
+- **Not verified**  the native file dialog on screen (scripts compile; non-loopback callers get 401), Linux zenity/kdialog,
+  Safari, real trackpad drag (drag tested with pointer events).
+
+## Canvas: free nodes, import pictures/folders, wire-drop placement (2026-12-01)
+
+- **What**  (1) Add node makes a free card beside the selected node (else mid-view), never into a stage lane
+  (Import References no longer lands in Moodboard), never under the inspector; the view pans just enough to show it
+  (`lib/pipeline/placement.ts`, `useViewGlide.visibleSceneBox/revealNode`). (2) A wire dropped on empty canvas puts
+  the chosen node where it was dropped, free, from any source (lane branches removed from `spawnLinkedNode`).
+  (3) Import nodes: click an empty one → system picker; Pictures… / Folder… on the card and in the inspector; a chooser
+  grid (tick/untick, ⇧-range, select all/none) imports the picked subset in folder order; pictures are stored as files
+  via `POST /api/import/picture` (2048 px WebP, content-addressed, owner sidecar) and read back as data URLs by
+  `pictureForGenerator`; import nodes hold 300 pictures (generated nodes still 24). Inspector of an import node =
+  Pictures tab (grid, pick active, remove) + hint to drag the output; Retouch tab hidden there. Expand Image takes all
+  pictures of a wired import node. (4) Dropping one free picture on another no longer creates a Moodboard lane.
+  (5) Card picture preview fixed (img overflowed its box and was cropped); deck ghosts painted over the picture under
+  `transform-style: preserve-3d` → `isolation: isolate` on `.nodeWrap`.
+- **Why**  User report: imports landed in Moodboard, new nodes appeared far away / under the inspector and could not be
+  grabbed, no folder import, side options instead of wiring.
+- **Result**  vitest 47 files / 807 tests (8 new in tests/lib/placement.test.ts); tsc 510 = before. Browser (1512×900,
+  :3012): Import References free, left of the inspector; click → picker; folder of 6 → chooser → subset imported, card
+  shows IMG_1; AI Edit/Upscale placed beside it, visible; output-wire drop → wheel (Visuals: Key Visual, AI Edit,
+  Expand Image, Upscale, Color Grade) → node at the drop x; drag moves and stays. Not verified: Safari, real trackpad.

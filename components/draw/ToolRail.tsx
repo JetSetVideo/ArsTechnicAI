@@ -1,9 +1,11 @@
-/** ToolRail — vertical tool palette (Procreate/Photoshop). Active = neon glow + left bar + bold key, aria-pressed. */
+/** ToolRail — tool palette (Procreate/Photoshop): vertical rail on desktop, horizontal strip on phones (declared x-scroller).
+ * `gn-tool` + aria-pressed paints the state; the shared selection mark is the inline-start bar (CSS `.tool[aria-pressed]::before`). */
 import React from 'react';
 import { Brush, Eraser, Fingerprint, PaintBucket, Pipette, Move, Square, Circle, Lasso, Type, Hand } from 'lucide-react';
 import type { ToolId } from '@/lib/draw/ui/engine';
 import { TOOLS } from '@/lib/draw/ui/shortcuts';
 import { useStudio } from '@/lib/draw/ui/useStudio';
+import { ToolButton } from '@/components/ui/primitives';
 import styles from './DrawingStudio.module.css';
 
 const ICONS: Record<ToolId, React.ReactNode> = {
@@ -15,24 +17,21 @@ const SEP_AFTER: ToolId[] = ['eyedropper', 'move', 'lasso'];
 export const ToolRail: React.FC<{ onColor(): void }> = ({ onColor }) => {
   const { engine, t } = useStudio();
   return (
-    <nav className={styles.rail} aria-label={t('tool.rail')} data-testid="tool-rail">
+    <nav className={styles.rail} aria-label={t('tool.rail')} data-testid="tool-rail" data-size="lg" data-scroll-x>
       {TOOLS.map((tool) => {
         const name = t(tool.labelKey);
         return (
           <React.Fragment key={tool.id}>
-            <button
-              type="button"
+            <ToolButton
               className={styles.tool}
-              aria-pressed={engine.tool === tool.id}
-              aria-label={name}
-              aria-keyshortcuts={tool.key}
+              pressed={engine.tool === tool.id}
+              label={name}
+              shortcut={tool.key}
               title={t('tool.withKey', { name, key: tool.key })}
               data-tool={tool.id}
               onClick={() => engine.setTool(tool.id)}
-            >
-              {ICONS[tool.id]}
-              <span className={styles.toolKey} aria-hidden="true">{tool.key}</span>
-            </button>
+              icon={ICONS[tool.id]}
+            />
             {SEP_AFTER.includes(tool.id) && <span className={styles.railSep} aria-hidden="true" />}
           </React.Fragment>
         );

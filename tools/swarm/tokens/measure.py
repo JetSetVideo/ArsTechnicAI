@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """measure.py — render the measured proof (measure-out.json, category-out.json, real-out.json) into STATES.md §9.
 The JSON files come from evaluating measure.js / category.js / the real-contract checks in demo.html (session h1-tokens).
-Run: python3 artifacts/h1/tokensmith/measure.py"""
+Run: python3 tools/swarm/tokens/measure.py   (reads/writes JSON under artifacts/h1/tokensmith/)"""
 import json, os, re
-T = os.path.dirname(os.path.abspath(__file__)) + '/'
-ROOT = os.path.abspath(T + '../../../') + '/'
+ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + '/../../../') + '/'
+T = ROOT + 'artifacts/h1/tokensmith/'
 m = json.load(open(T + 'measure-out.json')); c = json.load(open(T + 'category-out.json')); r = json.load(open(T + 'real-out.json'))
 L = []
 mx = m['matrix']

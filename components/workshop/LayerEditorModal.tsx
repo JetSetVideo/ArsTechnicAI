@@ -39,8 +39,10 @@ interface DragState {
  * edit text, then flatten or send masked instructions to banana2.
  */
 export const LayerEditorModal: React.FC = () => {
-  const { editorNodeId, closeEditor, nodes, addLayer, updateLayer } = usePipelineStore();
-  const node = nodes.find((n) => n.id === editorNodeId) ?? null;
+  const editorNodeId = usePipelineStore((s) => s.editorNodeId);
+  // Only the edited node, not the whole graph: other nodes' edits do not re-render the editor.
+  const node = usePipelineStore((s) => (s.editorNodeId ? s.nodes.find((n) => n.id === s.editorNodeId) ?? null : null));
+  const { closeEditor, addLayer, updateLayer } = usePipelineStore.getState();
   const variant = node ? activeVariantOf(node) : undefined;
 
   const INK = ['#ff4d6d', '#ffe14d', '#00d4aa', '#7aa2ff', '#ffffff', '#111111'];

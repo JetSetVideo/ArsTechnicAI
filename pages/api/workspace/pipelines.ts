@@ -1,5 +1,6 @@
 import { isSafeId, resolveInside, UnsafePathError } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
+import { readJsonSafe } from '@/lib/storage/readJsonSafe';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import fs from 'fs/promises';
 import path from 'path';
@@ -22,14 +23,6 @@ interface SnapshotMeta {
   updatedAt: number;
   nodeCount: number;
   sceneCount: number;
-}
-
-async function readJsonSafe<T = unknown>(filePath: string): Promise<T | null> {
-  try {
-    return JSON.parse(await fs.readFile(filePath, 'utf-8')) as T;
-  } catch {
-    return null;
-  }
 }
 
 // Every id that becomes part of a file name is validated here, so no caller can skip it.

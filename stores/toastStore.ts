@@ -183,21 +183,39 @@ export const ERROR_CODES = {
 
 export type ErrorCode = keyof typeof ERROR_CODES;
 
-// Helper to parse API errors into error codes
-export function parseAPIError(status: number, errorBody?: any): ErrorCode {
+function isErrorRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readErrorMessage(body: Record<string, unknown> | undefined): string {
+  if (!body) return '';
+  const nested = body.error;
+  if (isErrorRecord(nested) && typeof nested.message === 'string') {
+    return nested.message.toLowerCase();
+  }
+  if (typeof body.message === 'string') {
+    return body.message.toLowerCase();
+  }
+  return '';
+}
+
+/** Map an HTTP status + opaque API body to a known toast error code. */
+export function parseAPIError(status: number, errorBody?: unknown): ErrorCode {
+  const body = isErrorRecord(errorBody) ? errorBody : undefined;
+
   // Prefer explicit server-provided error code when available.
-  const explicitCode = errorBody?.errorCode;
-  if (explicitCode && explicitCode in ERROR_CODES) {
+  const explicitCode = body?.errorCode;
+  if (typeof explicitCode === 'string' && explicitCode in ERROR_CODES) {
     return explicitCode as ErrorCode;
   }
 
   // Check for specific error messages first
-  const errorMessage = errorBody?.error?.message?.toLowerCase() || errorBody?.message?.toLowerCase() || '';
-  
+  const errorMessage = readErrorMessage(body);
+
   if (errorMessage.includes('api key') || errorMessage.includes('apikey') || errorMessage.includes('unauthorized')) {
     return status === 400 ? 'MISSING_API_KEY' : 'INVALID_API_KEY';
   }
-  
+
   if (errorMessage.includes('rate') || errorMessage.includes('limit') || errorMessage.includes('quota')) {
     return status === 429 ? 'RATE_LIMITED' : 'QUOTA_EXCEEDED';
   }
@@ -213,15 +231,15 @@ export function parseAPIError(status: number, errorBody?: any): ErrorCode {
   ) {
     return 'MODEL_ACCESS_RESTRICTED';
   }
-  
+
   if (errorMessage.includes('content') || errorMessage.includes('filter') || errorMessage.includes('policy')) {
     return 'CONTENT_FILTERED';
   }
-  
+
   if (errorMessage.includes('timeout') || errorMessage.includes('timed out')) {
     return 'TIMEOUT';
   }
-  
+
   // Status-based fallbacks
   switch (status) {
     case 400:

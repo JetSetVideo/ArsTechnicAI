@@ -197,7 +197,9 @@ export function flattenVisibleRows(
 /** Every layer nested (at any depth) under `id`, excluding `id` itself. */
 export function descendantIds(layers: AssetLayer[], id: string): Set<string> {
   const out = new Set<string>();
-  collectSubtree(indexLayers(layers), id, out);
+  const index = indexLayers(layers);
+  if (!index.byId.has(id)) return out;
+  collectSubtree(index, id, out);
   out.delete(id);
   return out;
 }
@@ -235,7 +237,11 @@ export function moveLayers(layers: AssetLayer[], ids: string[], target: MoveTarg
   }
   const targetKey = keyOf(parentId);
   const display = [...(kids.get(targetKey) ?? [])].reverse();
-  const wanted = Number.isFinite(target.index) ? Math.floor(target.index) : display.length;
+  const wanted = Number.isFinite(target.index)
+    ? Math.floor(target.index)
+    : target.index === -Infinity
+      ? 0
+      : display.length;
   const at = Math.max(0, Math.min(display.length, wanted));
   display.splice(at, 0, ...[...moving].reverse());
   kids.set(targetKey, display.reverse());
@@ -269,18 +275,19 @@ export function duplicateLayers(
   const order = drawOrder(index);
   roots.sort((a, b) => order.get(b)! - order.get(a)!);
 
+  const ts = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
   const kids = cloneKids(index.kids);
   const byId = new Map(index.byId);
   const copy = (id: string, parentId: string | undefined, rename: boolean): string => {
     const source = index.byId.get(id)!;
     const newId = makeId();
-    const base = withParent(source, parentId, now);
+    const base = withParent(source, parentId, ts);
     byId.set(newId, {
       ...base,
       id: newId,
       name: rename ? `${source.name} copy`.trim() : source.name,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: ts,
+      updatedAt: ts,
     });
     if (source.kind === 'group') {
       kids.set(newId, (index.kids.get(id) ?? []).map((child) => copy(child, newId, false)));
@@ -404,7 +411,7 @@ export function rowDropTarget(
   }
   const raw = before ? row.indexInParent : row.indexInParent + 1;
   const skipped = rows.filter((r) => r.parentId === row.parentId && moving.has(r.layer.id) && r.indexInParent < raw).length;
-  return { parentId: row.parentId, index: raw - skipped, zone: before ? 'before' : 'after', depth: row.depth };
+  return { parentId: row.parentId, index: Math.max(0, raw - skipped), zone: before ? 'before' : 'after', depth: row.depth };
 }
 
 /**

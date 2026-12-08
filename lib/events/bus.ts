@@ -55,10 +55,12 @@ export interface DomainEventMap {
 export type DomainEventType = keyof DomainEventMap;
 
 type Handler<T extends DomainEventType> = (payload: DomainEventMap[T]) => void;
+/** Homogeneous store entry — callers still type-narrow via `on`/`off` generics. */
+type StoredHandler = (payload: DomainEventMap[DomainEventType]) => void;
 
 // ── Bus implementation ─────────────────────────────────────────────────────────
 class EventBus {
-  private listeners = new Map<string, Set<Handler<any>>>();
+  private listeners = new Map<string, Set<StoredHandler>>();
 
   emit<T extends DomainEventType>(type: T, payload: DomainEventMap[T]): void {
     const handlers = this.listeners.get(type);
@@ -70,12 +72,12 @@ class EventBus {
 
   on<T extends DomainEventType>(type: T, handler: Handler<T>): () => void {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-    this.listeners.get(type)!.add(handler as Handler<any>);
+    this.listeners.get(type)!.add(handler as StoredHandler);
     return () => this.off(type, handler);
   }
 
   off<T extends DomainEventType>(type: T, handler: Handler<T>): void {
-    this.listeners.get(type)?.delete(handler as Handler<any>);
+    this.listeners.get(type)?.delete(handler as StoredHandler);
   }
 
   once<T extends DomainEventType>(type: T, handler: Handler<T>): void {

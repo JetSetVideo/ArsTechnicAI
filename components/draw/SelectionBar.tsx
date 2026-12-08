@@ -23,25 +23,25 @@ export const SelectionBar: React.FC<{ onPrompt(): void; anchorX: number; top: nu
   return (
     <div className={styles.selBar} role="toolbar" aria-label={t('sel.bar')} data-sel-bar data-testid="selection-bar" ref={ref} style={{ top, left: left ?? anchorX, transform: 'none', visibility: left === null ? 'hidden' : 'visible' }} onPointerDown={stop} onDoubleClick={stop}>
       <span className={styles.selMeta} title={t('sel.bar')}>{t('sel.size', { w: Math.round(sel.bbox.w), h: Math.round(sel.bbox.h) })}{sel.inverted ? ' ⊖' : ''}</span>
-      <button type="button" className={styles.btn} disabled={!hasSel || !raster} onClick={() => engine.cutOrCopy('cut')} title={raster ? `${t('sel.cut')} (⇧⌘J)` : t('view.notRaster')} aria-label={t('sel.cut')} data-testid="sel-cut">
+      <button type="button" className={`gn-btn ${styles.btn}`} disabled={!hasSel || !raster} onClick={() => engine.cutOrCopy('cut')} title={raster ? `${t('sel.cut')} (⇧⌘J)` : t('view.notRaster')} aria-label={t('sel.cut')} data-testid="sel-cut">
         <Scissors size={14} /> {t('sel.cutShort')}
       </button>
-      <button type="button" className={styles.btn} disabled={!hasSel || !raster} onClick={() => engine.cutOrCopy('copy')} title={raster ? `${t('sel.copy')} (⌘J)` : t('view.notRaster')} aria-label={t('sel.copy')} data-testid="sel-copy">
+      <button type="button" className={`gn-btn ${styles.btn}`} disabled={!hasSel || !raster} onClick={() => engine.cutOrCopy('copy')} title={raster ? `${t('sel.copy')} (⌘J)` : t('view.notRaster')} aria-label={t('sel.copy')} data-testid="sel-copy">
         <Copy size={14} /> {t('sel.copyShort')}
       </button>
-      <button type="button" className={styles.btn} onClick={() => engine.invertSelection()} aria-pressed={sel.inverted} title={`${t('sel.invert')} (⇧⌘I)`}>
+      <button type="button" className={`gn-btn ${styles.btn}`} onClick={() => engine.invertSelection()} aria-pressed={sel.inverted} title={`${t('sel.invert')} (⇧⌘I)`}>
         <FlipHorizontal2 size={14} /> {t('sel.invert')}
       </button>
-      <label className={styles.btn} title={t('sel.feather')}>
+      <label className={styles.selFeather} title={t('sel.feather')}>
         <span className={styles.srOnly}>{t('sel.feather')}</span><span aria-hidden="true">≈</span>
-        <input type="range" className={styles.range} style={{ width: 70 }} min={0} max={80} step={1} value={sel.feather}
+        <input type="range" className={`gn-slider ${styles.slider}`} style={{ width: 70 }} min={0} max={80} step={1} value={sel.feather}
           aria-label={t('sel.feather')} onChange={(e) => engine.featherSelection(Number(e.target.value))} onPointerUp={() => engine.flush()} />
         <span className={styles.kbd}>{sel.feather}px</span>
       </label>
-      <button type="button" className={styles.btn} onClick={() => engine.setSelection(null)} title={`${t('sel.deselect')} (⌘D)`} data-testid="sel-deselect">
+      <button type="button" className={`gn-btn ${styles.btn}`} onClick={() => engine.setSelection(null)} title={`${t('sel.deselect')} (⌘D)`} data-testid="sel-deselect">
         <X size={14} /> {t('sel.deselect')}
       </button>
-      <button type="button" className={`${styles.btn} ${styles.primary}`} onClick={onPrompt} aria-label={t('sel.prompt')} title={t('sel.prompt')} data-testid="sel-prompt">
+      <button type="button" className={`gn-btn ${styles.btn}`} data-variant="primary" onClick={onPrompt} aria-label={t('sel.prompt')} title={t('sel.prompt')} data-testid="sel-prompt">
         <Sparkles size={14} /> {t('sel.promptShort')}
       </button>
     </div>

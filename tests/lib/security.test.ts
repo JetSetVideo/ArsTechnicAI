@@ -11,7 +11,7 @@ import * as jwt from 'jsonwebtoken';
 import path from 'path';
 import { isTrustedLoopback, hasAtLeast, highestRole, loopbackTrustEnabled } from '../../lib/auth/requestAuth';
 import { signToken, verifyToken, secretProblem, JWT_ISSUER, JWT_AUDIENCE } from '../../lib/auth/jwt';
-import { isSafeId, resolveInside, UnsafePathError } from '../../lib/security/safePath';
+import { isSafeId, isSafeAssetKey, resolveInside, UnsafePathError } from '../../lib/security/safePath';
 import { clientIp } from '../../lib/security/clientIp';
 import { shouldAttach } from '../../lib/auth/fetchAuth';
 
@@ -136,6 +136,24 @@ describe('safe paths', () => {
     expect(() => resolveInside(base, 'canvas-x/../../../../tmp/pwn.json')).toThrow(UnsafePathError);
     expect(() => resolveInside(base, '/etc/passwd')).toThrow(UnsafePathError);
     expect(() => resolveInside(base, '..', 'data-sibling')).toThrow(UnsafePathError);
+  });
+
+  it('isSafeAssetKey matches the former inline assetRefsOf regex + .. check', () => {
+    const legacy = (file: string) =>
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(file) && !file.includes('..');
+    for (const file of [
+      'gen_a.png',
+      'a'.repeat(201),
+      'a'.repeat(202),
+      '..png',
+      'foo..bar.png',
+      'sub/dir.png',
+      '.hidden.png',
+      'ok-file_1.PNG',
+      'x\0y.png',
+    ]) {
+      expect(isSafeAssetKey(file)).toBe(legacy(file));
+    }
   });
 });
 

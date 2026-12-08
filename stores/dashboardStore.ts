@@ -15,6 +15,7 @@ import type {
 } from '@/types/dashboard';
 import type { DashboardSourceId } from '@/types/dashboard';
 import { STORAGE_KEYS } from '@/constants/workspace';
+import { normalizePathInput } from '@/lib/workspace/globalPath';
 
 const defaultFilters: DashboardFilters = {
   category: 'all',
@@ -22,6 +23,8 @@ const defaultFilters: DashboardFilters = {
   sourceScope: 'all',
   mainView: 'projects',
 };
+
+const DEFAULT_GLOBAL_PATH = '/projects';
 
 const defaultAccounts: PublishingAccount[] = [
   { id: 'pub-instagram', platform: 'instagram', handle: '', connected: false, postsCount: 0 },
@@ -33,6 +36,10 @@ interface DashboardState {
   filters: DashboardFilters;
   publishingAccounts: PublishingAccount[];
   tokensTracked: number;
+  /** Active global/workspace path used to browse and list projects & assets. */
+  globalPath: string;
+  /** Recently visited global paths for quick cross-device switching. */
+  recentGlobalPaths: string[];
 }
 
 interface DashboardActions {
@@ -41,6 +48,8 @@ interface DashboardActions {
   setSourceScope: (scope: DashboardSourceId | 'all') => void;
   setMainView: (view: DashboardMainView) => void;
   resetFilters: () => void;
+  setGlobalPath: (nextPath: string) => void;
+  resetGlobalPath: () => void;
 
   upsertPublishingAccount: (
     platform: SocialPlatformId,
@@ -58,6 +67,8 @@ export const useDashboardStore = create<DashboardStore>()(
       filters: defaultFilters,
       publishingAccounts: defaultAccounts,
       tokensTracked: 0,
+      globalPath: DEFAULT_GLOBAL_PATH,
+      recentGlobalPaths: [],
 
       setCategory: (category) =>
         set((state) => ({
@@ -80,6 +91,27 @@ export const useDashboardStore = create<DashboardStore>()(
         })),
 
       resetFilters: () => set({ filters: defaultFilters }),
+
+      setGlobalPath: (nextPath) =>
+        set((state) => {
+          const normalized = normalizePathInput(nextPath);
+          const recent = normalized === DEFAULT_GLOBAL_PATH
+            ? state.recentGlobalPaths
+            : [normalized, ...state.recentGlobalPaths.filter((p) => p !== normalized)].slice(0, 8);
+          return {
+            globalPath: normalized,
+            recentGlobalPaths: recent,
+            filters: normalized === DEFAULT_GLOBAL_PATH
+              ? { ...state.filters, projectScope: 'all' }
+              : state.filters,
+          };
+        }),
+
+      resetGlobalPath: () =>
+        set((state) => ({
+          globalPath: DEFAULT_GLOBAL_PATH,
+          filters: { ...state.filters, projectScope: 'all' },
+        })),
 
       upsertPublishingAccount: (platform, updates) => {
         set((state) => {
@@ -130,6 +162,10 @@ export const useDashboardStore = create<DashboardStore>()(
         return {
           ...current,
           ...p,
+          globalPath: typeof p.globalPath === 'string' && p.globalPath.trim()
+            ? normalizePathInput(p.globalPath)
+            : DEFAULT_GLOBAL_PATH,
+          recentGlobalPaths: Array.isArray(p.recentGlobalPaths) ? p.recentGlobalPaths : [],
           filters: {
             ...defaultFilters,
             ...p.filters,
@@ -141,6 +177,8 @@ export const useDashboardStore = create<DashboardStore>()(
         filters: state.filters,
         publishingAccounts: state.publishingAccounts,
         tokensTracked: state.tokensTracked,
+        globalPath: state.globalPath,
+        recentGlobalPaths: state.recentGlobalPaths,
       }),
     }
   )

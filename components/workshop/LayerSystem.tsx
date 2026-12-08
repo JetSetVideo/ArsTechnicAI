@@ -8,8 +8,12 @@ import type { AssetLayer, LayerKind, NodeVariant, PipelineNode, ShapeKind } from
 import { BLEND_MODES, FILTER_PRESETS, createLayer, layerShown } from '@/lib/pipeline/layers';
 import { duplicateLayers, groupLayers, moveLayers, removeLayers, ungroup } from '@/lib/pipeline/layerTree';
 import { LayerTree } from './LayerTree';
-import { ASPECT_RATIOS } from '@/lib/pipeline/catalog';
+import { ASPECT_RATIOS, PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { countWords, isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { usePipelineStore } from '@/stores/pipelineStore';
+import { useParentScripts } from './useParentScripts';
+import { ScriptTagEditor } from './ScriptTagEditor';
 import styles from './WorkshopFlow.module.css';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -189,7 +193,7 @@ export const LayersPanelBody: React.FC<{
   /** The full editor draws on its own canvas, so the list stays groups and layers. */
   hidePaint?: boolean;
 }> = ({ node, variant, selectedLayerId, onSelectLayer, compact, hidePaint }) => {
-  const { addLayer, updateLayer, flattenVariant, setVariantLayers } = usePipelineStore();
+  const { addLayer, updateLayer, flattenVariant, setVariantLayers } = usePipelineStore.getState();
   const layers = variant.layers ?? [];
   const selected = layers.find((l) => l.id === selectedLayerId) ?? null;
   const fileRef = React.useRef<HTMLInputElement>(null);
@@ -427,10 +431,20 @@ function useImageSize(src?: string): { w: number; h: number } | null {
 const WIDTH_PRESETS = [0, 512, 768, 1024, 1536, 2048];
 
 export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVariant }> = ({ node, variant }) => {
-  const { updateVariant, transformVariant, duplicateVariant, setVariantText, addSceneFromNode } = usePipelineStore();
+  const { updateVariant, transformVariant, duplicateVariant, setVariantText, disconnectScriptParent, addSceneFromNode } = usePipelineStore.getState();
+  const { parents, expandedText } = useParentScripts(node.id);
+  const def = PIPELINE_NODE_DEFS[node.type];
+  const textOnly = isTextOnlyNode(def);
   const prompt = (variant.paramsSnapshot?.__prompt as string) ?? '';
   const model = (variant.meta?.model as string) ?? '—';
   const size = useImageSize(variant.image);
+  const cardSize = nodeSize(node);
+  const ownWords = variant.text !== undefined ? countWords(variant.text) : null;
+  const totalWords =
+    node.type === 'script-gen'
+      ? countWords(expandedText)
+      : ownWords;
+  const parentWords = totalWords !== null && ownWords !== null ? Math.max(0, totalWords - ownWords) : 0;
 
   // Format controls
   const [aspect, setAspect] = useState<string>('keep');
@@ -472,20 +486,51 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
           onChange={(e) => updateVariant(node.id, variant.id, { label: e.target.value })} />
       </div>
       <div className={styles.metaGrid}>
-        <span>Version</span><b>v{variant.version ?? 1}</b>
+        <span>Version</span><b>v{variant.version ?? 1} of {node.variants.length}</b>
+        {totalWords !== null && (
+          <>
+            <span>Words</span>
+            <b>
+              {totalWords} {totalWords === 1 ? 'word' : 'words'}
+              {parentWords > 0 && ownWords !== null ? ` (${ownWords}w own + ${parentWords}w @tags)` : ''}
+            </b>
+          </>
+        )}
+        <span>Node size</span>
+        <b className={styles.metaActionRow}>
+          <span>{Math.round(cardSize.w)} × {Math.round(cardSize.h)}px</span>
+          <button
+            type="button"
+            className={styles.metaMiniBtn}
+            title="Fit node to content (or double-click any corner)"
+            onClick={() => window.dispatchEvent(new CustomEvent('ars:fit-node-content', { detail: { nodeId: node.id } }))}
+          >
+            Fit
+          </button>
+          {(node.width !== undefined || node.height !== undefined) && (
+            <button
+              type="button"
+              className={styles.metaMiniBtn}
+              title="Reset node to default size"
+              onClick={() => usePipelineStore.getState().resetNodeSize(node.id)}
+            >
+              Reset
+            </button>
+          )}
+        </b>
         <span>Created</span><b>{fmtDate(variant.createdAt)}</b>
         <span>Updated</span><b>{fmtDate(variant.updatedAt ?? variant.createdAt)}</b>
         {size && (<><span>Dimensions</span><b>{size.w} × {size.h}px</b></>)}
-        <span>Seed</span><b>{variant.seed ?? '—'}</b>
+        {!textOnly && (<><span>Seed</span><b>{variant.seed ?? '—'}</b></>)}
         <span>Model</span><b>{model}</b>
-        <span>Layers</span><b>{variant.layers?.length ?? 0}</b>
+        {!textOnly && (<><span>Overlay layers</span><b>{variant.layers?.length ?? 0}</b></>)}
         <span>Pinned</span><b>{variant.pinned ? 'yes' : 'no'}</b>
         {variant.parentVariantId && (<><span>Derived from</span><b>{node.variants.find((v) => v.id === variant.parentVariantId)?.label ?? variant.parentVariantId.slice(0, 8)}</b></>)}
       </div>
 
       <div className={styles.infoActions}>
-        <button className={styles.layerAddBtn} onClick={() => duplicateVariant(node.id, variant.id)} title="Duplicate this version as an editable draft">
-          <Copy size={12} /> Duplicate as draft
+        <button className={styles.layerAddBtn} onClick={() => duplicateVariant(node.id, variant.id)} title="Duplicate this version">
+          <Copy size={12} /> Duplicate version
         </button>
         {variant.image && (
           <>
@@ -567,12 +612,23 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
       {variant.text !== undefined && variant.text !== null && (
         <div className={styles.field} style={{ marginTop: 8 }}>
           <label className={styles.fieldLabel}>Content (editable)</label>
-          <textarea
-            className={`${styles.textarea} ${styles.contentEditor}`}
-            value={variant.text}
-            onChange={(e) => setVariantText(node.id, variant.id, e.target.value)}
-            spellCheck={false}
-          />
+          {node.type === 'script-gen' ? (
+            <ScriptTagEditor
+              value={variant.text}
+              parents={parents}
+              variant="inspector"
+              ariaLabel={`Content editor for ${node.title}`}
+              onChange={(next) => setVariantText(node.id, variant.id, next)}
+              onDisconnectParent={(parentId) => disconnectScriptParent(node.id, parentId)}
+            />
+          ) : (
+            <textarea
+              className={`${styles.textarea} ${styles.contentEditor}`}
+              value={variant.text}
+              onChange={(e) => setVariantText(node.id, variant.id, e.target.value)}
+              spellCheck={false}
+            />
+          )}
         </div>
       )}
     </div>

@@ -62,11 +62,13 @@ export const AppShell: React.FC = () => {
   };
 
   const log = useLogStore((s) => s.log);
-  const toast = useToastStore();
+  const addToast = useToastStore((s) => s.addToast);
 
   // User and project management
-  const { currentProject, updateProject, refreshDeviceInfo, deviceInfo } = useUserStore();
-  const { setCurrentProject } = useFileStore();
+  const currentProject = useUserStore((s) => s.currentProject);
+  const updateProject = useUserStore((s) => s.updateProject);
+  const refreshDeviceInfo = useUserStore((s) => s.refreshDeviceInfo);
+  const setCurrentProject = useFileStore((s) => s.setCurrentProject);
   const projectName = currentProject.name;
 
   // Sync editor projects ↔ dashboard projects
@@ -79,7 +81,7 @@ export const AppShell: React.FC = () => {
   useEffect(() => {
     refreshDeviceInfo();
     
-    console.log('[AppShell] Device info gathered:', deviceInfo);
+    console.log('[AppShell] Device info gathered:', useUserStore.getState().deviceInfo);
     
     setCurrentProject(currentProject.name, currentProject.id);
     void loadProjectWorkspaceState(currentProject.id, currentProject.name);
@@ -188,7 +190,7 @@ export const AppShell: React.FC = () => {
         onProjectNameChange={setProjectName}
         moduleActions={(
           <div className={styles.moduleBar}>
-            <button title="Audio — coming soon" onClick={() => toast.addToast({ type: 'info', title: 'Audio Module', message: 'Audio generation and mixing is coming soon.', duration: 4000 })}>
+            <button title="Audio — coming soon" onClick={() => addToast({ type: 'info', title: 'Audio Module', message: 'Audio generation and mixing is coming soon.', duration: 4000 })}>
               <Music size={15} />
             </button>
             <div className={styles.moduleBarDivider} />

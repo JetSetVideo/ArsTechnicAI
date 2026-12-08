@@ -19,11 +19,15 @@ export interface FileSearchInput {
  * above it. `/a/b/c.png` yields `['/a', '/a/b']`.
  */
 export function ancestorPaths(path: string): string[] {
-  const parts = path.split('/');
+  if (typeof path !== 'string' || !path) return [];
+  const normalized = path.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const leadingSlash = normalized.startsWith('/');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 1) return [];
   const prefixes: string[] = [];
   for (let i = 1; i < parts.length; i++) {
-    const prefix = parts.slice(0, i).join('/');
-    if (prefix && prefix !== path) prefixes.push(prefix);
+    const joined = parts.slice(0, i).join('/');
+    prefixes.push(leadingSlash ? `/${joined}` : joined);
   }
   return prefixes;
 }
@@ -34,14 +38,24 @@ export interface SuggestionGroups {
   files: FileSearchInput[];
 }
 
+function resolveLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || Number.isNaN(value)) return fallback;
+  if (value === Infinity) return fallback;
+  if (value <= 0) return 0;
+  return Math.floor(value);
+}
+
 function takeUnique(rows: { item: FileSearchInput }[], limit: number): FileSearchInput[] {
+  const cap = Number.isFinite(limit) ? Math.floor(limit) : 0;
+  if (cap <= 0) return [];
   const unique: FileSearchInput[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
     if (seen.has(row.item.id)) continue;
     seen.add(row.item.id);
     unique.push(row.item);
-    if (unique.length === limit) break;
+    if (unique.length >= cap) break;
   }
   return unique;
 }
@@ -57,16 +71,19 @@ export function suggestionGroups(
   query: string,
   limits: { nodes?: number; files?: number } = {}
 ): SuggestionGroups {
+  if (typeof query !== 'string' || !Array.isArray(items)) {
+    return { nodes: [], folders: [], files: [] };
+  }
   const q = query.trim().toLowerCase();
   if (!q) return { nodes: [], folders: [], files: [] };
-  const nodeLimit = limits.nodes ?? 24;
-  const fileLimit = limits.files ?? 8;
+  const nodeLimit = resolveLimit(limits?.nodes, 24);
+  const fileLimit = resolveLimit(limits?.files, 8);
 
   const nodes: { item: FileSearchInput; rank: number }[] = [];
   const files: { item: FileSearchInput; rank: number; pictured: number }[] = [];
   const folders: { item: FileSearchInput; rank: number }[] = [];
   for (const item of items) {
-    const name = item.label.toLowerCase();
+    const name = (item.label || '').toLowerCase();
     const extra = (item.text || '').toLowerCase();
     const nameAt = name.indexOf(q);
     if (item.kind === 'node') {

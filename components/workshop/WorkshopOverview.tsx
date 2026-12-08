@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSettingsStore } from '@/stores';
 import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
-import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
+import { usePipelineStore, nodePosition, nodeSize, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import type { PipelineEdge, PipelineNode, PipelineStageId, PipelineViewport, SceneRef } from '@/types/pipeline';
 import { COLLAPSED_HEADER, collapsedClusterSize, collapsedStack, visibleLaneFrames } from './laneFrames';
 import { plateAround } from '@/lib/pipeline/clusterLayout';
@@ -271,7 +271,8 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
       .filter((node) => !grouped.has(node.id) && !foldedAway.has(node.id))
       .map((node) => {
         const pos = nodePosition(node);
-        return { id: node.id, x: pos.x, y: pos.y, w: NODE_W, h: NODE_H, color: colorOf(node.stage) };
+        const sz = nodeSize(node);
+        return { id: node.id, x: pos.x, y: pos.y, w: sz.w, h: sz.h, color: colorOf(node.stage) };
       });
     const clusterMembers = new Map<string, PipelineNode[]>();
     for (const node of nodes) {

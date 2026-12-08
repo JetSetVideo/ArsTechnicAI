@@ -24,6 +24,22 @@ describe('projectsStore', () => {
     });
   });
 
+  describe('adoptDiskProjects', () => {
+    it('adds a project saved by another launch and leaves ones already listed', () => {
+      const { addProject, adoptDiskProjects } = useProjectsStore.getState();
+      const existing = addProject({ name: 'Already here', tags: [] });
+
+      adoptDiskProjects([
+        { id: existing.id, name: 'Already here', modifiedAt: 1 },
+        { id: 'cbb21708-9816-45ad-8f87-c641e57aaef9', name: 'Untitled Project', modifiedAt: 20 },
+      ]);
+
+      const names = useProjectsStore.getState().projects.map((project) => project.id);
+      expect(names).toContain('cbb21708-9816-45ad-8f87-c641e57aaef9');
+      expect(names.filter((id) => id === existing.id)).toHaveLength(1);
+    });
+  });
+
   describe('addProject', () => {
     it('should add a new project with generated id and timestamps', () => {
       const { addProject, projects } = useProjectsStore.getState();
@@ -65,6 +81,19 @@ describe('projectsStore', () => {
       const { projects: updated } = useProjectsStore.getState();
       expect(updated.length).toBe(initialCount - 1);
       expect(updated.find(p => p.id === project.id)).toBeUndefined();
+      expect(useProjectsStore.getState().dismissedProjectIds).toContain(project.id);
+    });
+
+    it('does not re-list a deleted project from disk, until it is opened again', () => {
+      const { addProject, deleteProject, adoptDiskProjects, recallProject } = useProjectsStore.getState();
+      const project = addProject({ name: 'From the other app', tags: [] });
+      deleteProject(project.id);
+
+      adoptDiskProjects([{ id: project.id, name: 'From the other app', modifiedAt: 10 }]);
+      expect(useProjectsStore.getState().getProject(project.id)).toBeUndefined();
+
+      recallProject({ id: project.id, name: 'From the other app', modifiedAt: 10 });
+      expect(useProjectsStore.getState().getProject(project.id)?.name).toBe('From the other app');
     });
 
     it('should clean up recentProjectIds', () => {

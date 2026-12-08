@@ -1,5 +1,6 @@
-import type { Asset } from '@/types';
-import { slugifyProjectName } from '@/utils/project';
+import type { Asset, FileNode } from '@/types';
+import { projectsToAdopt, type ListedProject } from '@/lib/storage/reconcileRules';
+import { projectPathFromName, slugifyProjectName } from '@/utils/project';
 
 /** A picture that actually sits on a project's canvas. */
 export interface CanvasPicture {
@@ -80,8 +81,45 @@ export function picturesFromNodes(nodes: PictureNode[]): CanvasPicture[] {
         updatedAt: 0,
       });
     }
+    // Moodboard import stores the picture on `files` (one string, or a list).
+    const extra = node.params?.files;
+    const files = typeof extra === 'string' ? [extra] : Array.isArray(extra) ? extra : [];
+    files.forEach((entry, index) => {
+      if (typeof entry !== 'string' || !isPictureSrc(entry)) return;
+      add({
+        nodeId: node.id,
+        nodeTitle: title,
+        variantId: `files-${index}`,
+        name: fileName(entry) || title,
+        src: entry,
+        updatedAt: 0,
+      });
+    });
   }
   return pictures;
+}
+
+/**
+ * Canvases saved by another launch (another port, another browser profile)
+ * that this list has never heard of. Empty drafts are not projects yet —
+ * only a canvas that is actually holding a picture.
+ */
+export function canvasesToAdopt(
+  knownIds: Iterable<string>,
+  dismissedIds: Iterable<string>,
+  canvases: CanvasProjectPictures[],
+): ListedProject[] {
+  return projectsToAdopt(
+    knownIds,
+    dismissedIds,
+    canvases
+      .filter((canvas) => canvas.pictures.length > 0)
+      .map((canvas) => ({
+        id: canvas.projectId,
+        name: canvas.projectName,
+        modifiedAt: canvas.updatedAt,
+      })),
+  );
 }
 
 /**
@@ -226,4 +264,108 @@ export function entriesForProject(
     folder.push(asset);
   }
   return folder;
+}
+
+/** Display-only path. These files are the canvas pictures, not copies in the file store. */
+export const CANVAS_FILE_SEGMENT = '/~canvas/';
+
+const PLACEHOLDER_FOLDERS = new Set(['Generated', 'Exports']);
+
+function hasFile(node: FileNode): boolean {
+  if (node.type === 'file') return true;
+  return (node.children ?? []).some(hasFile);
+}
+
+/** One file per canvas node, using the picture currently shown on that node. */
+export function canvasPictureFiles(projectPath: string, projectId: string, projectName: string, pictures: CanvasPicture[]): FileNode[] {
+  return groupedCanvasAssets({ projectId, projectName, updatedAt: 0, pictures }, true).map((asset) => {
+    const nodeId = asset.id.split(':').pop() || asset.id;
+    const path = `${projectPath}${CANVAS_FILE_SEGMENT}${nodeId}`;
+    return {
+      id: asset.id,
+      name: asset.name,
+      type: 'file' as const,
+      path,
+      asset: {
+        id: asset.id,
+        name: asset.name,
+        type: asset.type === 'video' ? 'video' : 'image',
+        path,
+        createdAt: asset.createdAt,
+        modifiedAt: asset.modifiedAt,
+        thumbnail: asset.thumbnail,
+      },
+    };
+  });
+}
+
+export interface OpenProjectPictures {
+  id: string;
+  name: string;
+  path: string;
+  pictures: CanvasPicture[];
+}
+
+/**
+ * The explorer's Projects folder follows the home list. Each project shows the
+ * pictures on its canvas. Empty Generated and Exports placeholders are left
+ * out, so a count of 2 is two pictures and not two vacant folders.
+ */
+export function mergeProjectPictures(
+  roots: FileNode[],
+  projects: { id: string; name: string }[],
+  canvases: CanvasProjectPictures[],
+  openProject: OpenProjectPictures | null,
+): FileNode[] {
+  if (projects.length === 0) return roots;
+  return roots.map((node) => {
+    if (node.type !== 'folder' || node.path !== '/projects') return node;
+    const existing = node.children ?? [];
+    const taken = new Set(existing.map((child) => child.path));
+    const folders = projects.map((project) => {
+      const live = openProject?.id === project.id ? openProject.pictures : [];
+      const saved = canvases.find((canvas) => canvas.projectId === project.id)?.pictures ?? [];
+      const pictures = live.length > 0 ? live : saved;
+      const slugPath = projectPathFromName(project.name);
+      const preferred = openProject?.id === project.id && openProject.path
+        ? openProject.path
+        : slugPath;
+      // Match the stable id path first, then the open project's folder, so a
+      // rename does not abandon the folder and leave the old name behind.
+      const match = existing.find((child) => child.type === 'folder' && child.path === `/projects/${project.id}`)
+        ?? (openProject?.id === project.id
+          ? existing.find((child) => child.type === 'folder' && child.path === openProject.path)
+          : undefined)
+        ?? existing.find((child) => child.type === 'folder' && (child.path === preferred || child.path === slugPath))
+        ?? existing.find((child) => child.type === 'folder' && child.name === project.name);
+      const path = match?.path ?? (taken.has(preferred) ? `/projects/${project.id}` : preferred);
+      taken.add(path);
+      const base = match ?? {
+        id: `project-folder:${project.id}`,
+        name: project.name,
+        type: 'folder' as const,
+        path,
+        children: [],
+      };
+      const kept = (base.children ?? []).filter((child) => {
+        if (child.path.includes(CANVAS_FILE_SEGMENT)) return false;
+        if (child.type === 'folder' && PLACEHOLDER_FOLDERS.has(child.name) && !hasFile(child)) return false;
+        return true;
+      });
+      const seen = new Set(kept.map((child) => child.asset?.thumbnail).filter((src): src is string => !!src));
+      const added = canvasPictureFiles(path, project.id, project.name, pictures)
+        .filter((file) => !file.asset?.thumbnail || !seen.has(file.asset.thumbnail));
+      return {
+        ...base,
+        id: `project-folder:${project.id}`,
+        name: project.name,
+        path,
+        children: [...kept, ...added],
+      };
+    });
+    const used = new Set(folders.map((folder) => folder.path));
+    const named = new Set(projects.map((project) => project.name));
+    const extras = existing.filter((child) => !used.has(child.path) && !(child.type === 'folder' && named.has(child.name)));
+    return { ...node, children: [...folders, ...extras] };
+  });
 }

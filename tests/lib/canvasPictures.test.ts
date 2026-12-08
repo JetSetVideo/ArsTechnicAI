@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLibrary,
+  canvasesToAdopt,
+  canvasPictureFiles,
   displayCover,
   entriesForProject,
+  mergeProjectPictures,
   picturesFromNodes,
   placeFromPath,
 } from '../../lib/pipeline/canvasPictures';
+import type { FileNode } from '../../types';
 import type { Asset } from '../../types';
 
 const asset = (over: Partial<Asset>): Asset => ({
@@ -35,6 +39,18 @@ describe('picturesFromNodes', () => {
     expect(pictures[0].name).toBe('Take 1');
   });
 
+  it('reads a moodboard picture stored on files', () => {
+    const pictures = picturesFromNodes([{
+      id: 'n1',
+      title: 'Import References',
+      params: { files: 'data:image/png;base64,BOARD' },
+      variants: [],
+    }]);
+    expect(pictures).toHaveLength(1);
+    expect(pictures[0].src).toBe('data:image/png;base64,BOARD');
+    expect(pictures[0].nodeTitle).toBe('Import References');
+  });
+
   it('uses a file on the node when no variant already has it', () => {
     const pictures = picturesFromNodes([{
       id: 'n1',
@@ -45,6 +61,81 @@ describe('picturesFromNodes', () => {
     expect(pictures).toHaveLength(1);
     expect(pictures[0].name).toBe('plate.png');
     expect(pictures[0].src).toBe('/generated/plate.png');
+  });
+});
+
+describe('canvasesToAdopt', () => {
+  const canvas = (id: string, pictures: number) => ({
+    projectId: id,
+    projectName: id === 'cbb' ? 'Untitled Project' : 'Named',
+    updatedAt: 50,
+    pictures: Array.from({ length: pictures }, (_, index) => ({
+      nodeId: `n${index}`,
+      nodeTitle: 'Import Image',
+      variantId: 'v',
+      name: 'Import Image',
+      src: `data:image/png;base64,${id}${index}`,
+      updatedAt: 50,
+    })),
+  });
+
+  it('lists a pictured canvas this browser has never seen', () => {
+    expect(canvasesToAdopt(['already'], [], [canvas('already', 1), canvas('cbb', 2), canvas('empty', 0)]))
+      .toEqual([{ id: 'cbb', name: 'Untitled Project', modifiedAt: 50 }]);
+  });
+
+  it('does not bring back a project this browser deleted', () => {
+    expect(canvasesToAdopt([], ['cbb'], [canvas('cbb', 2)])).toEqual([]);
+  });
+});
+
+describe('mergeProjectPictures', () => {
+  const folder = (name: string, path: string, children: FileNode[] = []): FileNode => ({
+    id: path, name, type: 'folder', path, children,
+  });
+  const roots = [
+    folder('Projects', '/projects', [
+      folder('Projet Pelletier', '/projects/projet-pelletier', [
+        folder('Generated', '/projects/projet-pelletier/generated'),
+        folder('Exports', '/projects/projet-pelletier/exports'),
+      ]),
+    ]),
+  ];
+  const shot = {
+    nodeId: 'n1', nodeTitle: 'Import Image', variantId: 'v', name: 'v1',
+    src: 'data:image/png;base64,SHOT', updatedAt: 5,
+  };
+
+  it('puts the canvas picture in the project folder and drops the empty placeholders', () => {
+    const [projects] = mergeProjectPictures(roots, [{ id: 'pelletier', name: 'Projet Pelletier' }], [{
+      projectId: 'pelletier', projectName: 'Projet Pelletier', updatedAt: 5, pictures: [shot],
+    }], null);
+    const project = projects.children?.[0];
+    expect(project?.id).toBe('project-folder:pelletier');
+    expect(project?.name).toBe('Projet Pelletier');
+    expect(project?.children?.map((child) => child.name)).toEqual(['Import Image']);
+    expect(project?.children?.[0].asset?.thumbnail).toBe('data:image/png;base64,SHOT');
+  });
+
+  it('prefers the picture currently on the open canvas', () => {
+    const [projects] = mergeProjectPictures(
+      roots,
+      [{ id: 'pelletier', name: 'Projet Pelletier' }],
+      [{ projectId: 'pelletier', projectName: 'Projet Pelletier', updatedAt: 1, pictures: [shot] }],
+      {
+        id: 'pelletier',
+        name: 'Projet Pelletier',
+        path: '/projects/projet-pelletier',
+        pictures: [{ ...shot, src: 'data:image/png;base64,LIVE', nodeTitle: 'Import Image' }],
+      },
+    );
+    expect(projects.children?.[0].children?.[0].asset?.thumbnail).toBe('data:image/png;base64,LIVE');
+  });
+
+  it('names a canvas file from the node, not from a version label', () => {
+    const files = canvasPictureFiles('/projects/projet-pelletier', 'pelletier', 'Projet Pelletier', [shot]);
+    expect(files[0].name).toBe('Import Image');
+    expect(files[0].path).toContain('/~canvas/');
   });
 });
 

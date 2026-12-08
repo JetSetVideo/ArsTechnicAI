@@ -1,7 +1,9 @@
 # run_proof.py — exec() inside browser_exec (session h1-tokens): runs measure.js, category.js and the real-contract checks on
-# demo.html and writes measure-out.json, category-out.json, real-out.json. Then: python3 artifacts/h1/tokensmith/measure.py
+# demo.html and writes measure-out.json, category-out.json, real-out.json. Then: python3 tools/swarm/tokens/measure.py
+# Use: exec(open(os.path.expanduser('~/Desktop/ArsTechnicAI/tools/swarm/tokens/run_proof.py')).read())  (run gen.ts first: it writes demo.html)
 import json, os, time
-T = os.path.expanduser('~/Desktop/ArsTechnicAI/artifacts/h1/tokensmith/')
+T = os.path.expanduser('~/Desktop/ArsTechnicAI/artifacts/h1/tokensmith/')   # outputs + demo.html
+S = os.path.expanduser('~/Desktop/ArsTechnicAI/tools/swarm/tokens/')        # scripts
 
 def run_async(expr, key):
     js(f"window.{key}=null; Promise.resolve({expr}).then(v=>window.{key}=v, e=>window.{key}='ERR '+e); 1")
@@ -18,8 +20,8 @@ def tab():
 new_tab('file://' + T + 'demo.html'); wait_for_load()
 cdp('Emulation.setDeviceMetricsOverride', width=1440, height=900, deviceScaleFactor=1, mobile=False)
 cdp('Page.bringToFront'); cdp('Emulation.setFocusEmulationEnabled', enabled=True); cdp('Emulation.setEmulatedMedia', features=[])
-m = run_async(open(T + 'measure.js').read().strip().rstrip(';'), '__m'); open(T + 'measure-out.json', 'w').write(m)
-c = run_async(open(T + 'category.js').read().strip().rstrip(';'), '__c'); open(T + 'category-out.json', 'w').write(c)
+m = run_async(open(S + 'measure.js').read().strip().rstrip(';'), '__m'); open(T + 'measure-out.json', 'w').write(m)
+c = run_async(open(S + 'category.js').read().strip().rstrip(';'), '__c'); open(T + 'category-out.json', 'w').write(c)
 real = {}
 real['aria-pressed'] = js("""(() => { const el=document.getElementById('r-chip'); el.getAnimations().forEach(a=>a.finish());
  const a=getComputedStyle(el).backgroundColor; el.setAttribute('aria-pressed','true');

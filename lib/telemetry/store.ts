@@ -113,6 +113,73 @@ export interface ValidateOptions {
   retentionDays?: number;
 }
 
+/** Field-group validators return a failure reason string, or null when valid. */
+type FieldFail = string | null;
+
+function validateEnvelope(input: Obj): FieldFail {
+  for (const k of ['v', 'id', 'stream', ...W5H_KEYS]) if (!(k in input)) return `missing:${k}`;
+  if (input.v !== 1) return 'bad:v';
+  if (typeof input.id !== 'string' || !ID_RE.test(input.id)) return 'bad:id';
+  if (!STREAMS.includes(input.stream as W5HStream)) return 'bad:stream';
+  return null;
+}
+
+function validateWhen(when: unknown): FieldFail {
+  if (!isObj(when) || !isNum(when.ts) || (when.ts as number) <= 0) return 'bad:when.ts';
+  if (when.sinceLoadMs !== undefined && !(isNum(when.sinceLoadMs) && (when.sinceLoadMs as number) >= 0)) {
+    return 'bad:when.sinceLoadMs';
+  }
+  return null;
+}
+
+function validateWhere(where: unknown): FieldFail {
+  if (!isObj(where) || !isStr(where.route, 2048) || !isStr(where.surface, 128)) return 'bad:where';
+  if (where.element !== undefined && !isStr(where.element, 256, 0)) return 'bad:where.element';
+  if (where.viewport !== undefined) {
+    const vp = where.viewport;
+    if (!isObj(vp) || !isNum(vp.w) || !isNum(vp.h) || !isNum(vp.dpr)) return 'bad:where.viewport';
+  }
+  return null;
+}
+
+function validateWhat(what: unknown): FieldFail {
+  if (!isObj(what) || !isStr(what.action, 128)) return 'bad:what.action';
+  if (what.detail !== undefined) {
+    if (!isObj(what.detail)) return 'bad:what.detail';
+    if (Object.keys(what.detail).length > W5H_LIMITS.maxDetailKeys) return 'too-many-detail-keys';
+  }
+  return null;
+}
+
+function validateWhy(why: unknown): FieldFail {
+  if (!isObj(why) || !isStr(why.intent, 128)) return 'bad:why.intent';
+  if (why.step !== undefined && !isStr(why.step, 128, 0)) return 'bad:why.step';
+  return null;
+}
+
+function validateHow(how: unknown): FieldFail {
+  if (!isObj(how) || !OUTCOMES.has(how.outcome as string)) return 'bad:how.outcome';
+  if (how.input !== undefined && !INPUTS.has(how.input as string)) return 'bad:how.input';
+  if (how.durationMs !== undefined && !(isNum(how.durationMs) && (how.durationMs as number) >= 0)) {
+    return 'bad:how.durationMs';
+  }
+  if (how.error !== undefined && typeof how.error !== 'string') return 'bad:how.error';
+  return null;
+}
+
+function validateWho(who: unknown): FieldFail {
+  if (!isObj(who) || !ACTORS.has(who.actor as string) || !isStr(who.session, 128)) return 'bad:who';
+  if (who.name !== undefined && !isStr(who.name, 128, 0)) return 'bad:who.name';
+  return null;
+}
+
+function validateTsRange(ts: number, opts: ValidateOptions): FieldFail {
+  const now = opts.now ?? Date.now();
+  const retentionMs = (opts.retentionDays ?? DEFAULT_RETENTION_DAYS) * DAY_MS;
+  if (ts < now - retentionMs || ts > now + MAX_FUTURE_MS) return 'ts-out-of-range';
+  return null;
+}
+
 /**
  * Check one candidate against the frozen W5HEvent contract and return a redacted
  * copy ready to serialise. Unknown extra keys are kept (the contract allows new
@@ -122,10 +189,9 @@ export function validate(input: unknown, opts: ValidateOptions = {}): Validation
   const id = isObj(input) && typeof input.id === 'string' ? input.id.slice(0, 128) : null;
   const fail = (reason: string): ValidationResult => ({ ok: false, id, reason });
   if (!isObj(input)) return fail('not-object');
-  for (const k of ['v', 'id', 'stream', ...W5H_KEYS]) if (!(k in input)) return fail(`missing:${k}`);
-  if (input.v !== 1) return fail('bad:v');
-  if (typeof input.id !== 'string' || !ID_RE.test(input.id)) return fail('bad:id');
-  if (!STREAMS.includes(input.stream as W5HStream)) return fail('bad:stream');
+
+  const envelopeFail = validateEnvelope(input);
+  if (envelopeFail) return fail(envelopeFail);
 
   let raw: string;
   try {
@@ -136,32 +202,17 @@ export function validate(input: unknown, opts: ValidateOptions = {}): Validation
   if (byteLength(raw) > W5H_LIMITS.maxEventBytes) return fail('oversize');
 
   const { when, where, what, why, how, who } = input as Record<(typeof W5H_KEYS)[number], unknown>;
-  if (!isObj(when) || !isNum(when.ts) || (when.ts as number) <= 0) return fail('bad:when.ts');
-  if (when.sinceLoadMs !== undefined && !(isNum(when.sinceLoadMs) && (when.sinceLoadMs as number) >= 0)) return fail('bad:when.sinceLoadMs');
-  if (!isObj(where) || !isStr(where.route, 2048) || !isStr(where.surface, 128)) return fail('bad:where');
-  if (where.element !== undefined && !isStr(where.element, 256, 0)) return fail('bad:where.element');
-  if (where.viewport !== undefined) {
-    const vp = where.viewport;
-    if (!isObj(vp) || !isNum(vp.w) || !isNum(vp.h) || !isNum(vp.dpr)) return fail('bad:where.viewport');
-  }
-  if (!isObj(what) || !isStr(what.action, 128)) return fail('bad:what.action');
-  if (what.detail !== undefined) {
-    if (!isObj(what.detail)) return fail('bad:what.detail');
-    if (Object.keys(what.detail).length > W5H_LIMITS.maxDetailKeys) return fail('too-many-detail-keys');
-  }
-  if (!isObj(why) || !isStr(why.intent, 128)) return fail('bad:why.intent');
-  if (why.step !== undefined && !isStr(why.step, 128, 0)) return fail('bad:why.step');
-  if (!isObj(how) || !OUTCOMES.has(how.outcome as string)) return fail('bad:how.outcome');
-  if (how.input !== undefined && !INPUTS.has(how.input as string)) return fail('bad:how.input');
-  if (how.durationMs !== undefined && !(isNum(how.durationMs) && (how.durationMs as number) >= 0)) return fail('bad:how.durationMs');
-  if (how.error !== undefined && typeof how.error !== 'string') return fail('bad:how.error');
-  if (!isObj(who) || !ACTORS.has(who.actor as string) || !isStr(who.session, 128)) return fail('bad:who');
-  if (who.name !== undefined && !isStr(who.name, 128, 0)) return fail('bad:who.name');
+  const fieldFail =
+    validateWhen(when) ||
+    validateWhere(where) ||
+    validateWhat(what) ||
+    validateWhy(why) ||
+    validateHow(how) ||
+    validateWho(who);
+  if (fieldFail) return fail(fieldFail);
 
-  const now = opts.now ?? Date.now();
-  const retentionMs = (opts.retentionDays ?? DEFAULT_RETENTION_DAYS) * DAY_MS;
-  const ts = when.ts as number;
-  if (ts < now - retentionMs || ts > now + MAX_FUTURE_MS) return fail('ts-out-of-range');
+  const tsFail = validateTsRange((when as Obj).ts as number, opts);
+  if (tsFail) return fail(tsFail);
 
   // Redact on a deep copy; structural ids (id, session, route) are left verbatim.
   const event = JSON.parse(raw) as W5HEvent;

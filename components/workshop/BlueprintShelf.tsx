@@ -50,10 +50,20 @@ function openBlueprintProject(bp: Blueprint, push: (href: string) => void) {
   push(`/project/${project.id}`);
 }
 
-export const BlueprintShelf: React.FC<{ variant: 'home' | 'workshop' }> = ({ variant }) => {
+export const BlueprintShelf: React.FC<{
+  variant: 'home' | 'workshop';
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}> = ({ variant, open: controlledOpen, onOpenChange }) => {
   const router = useRouter();
   const blueprints = useBlueprintList();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next;
+    if (controlledOpen === undefined) setUncontrolledOpen(resolved);
+    onOpenChange?.(resolved);
+  };
   const [warnings, setWarnings] = useState<string[]>([]);
   const nodeCount = usePipelineStore((s) => s.nodes.length);
 
@@ -112,12 +122,15 @@ export const BlueprintShelf: React.FC<{ variant: 'home' | 'workshop' }> = ({ var
       <div className={styles.block}>
         <button
           type="button"
-          className={homeStyles.quickAction}
+          className={`${homeStyles.quickAction} gn-menu-item`}
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
         >
           <GitBranch size={12} />
-          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Blueprints
+          Blueprints
+          <span className={homeStyles.chev} aria-hidden="true">
+            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </span>
         </button>
         {open && list}
       </div>

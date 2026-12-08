@@ -815,7 +815,7 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
 
       {rows.length === 0 ? (
         <div className={styles.empty}>
-          <p>No layers yet. Add one to draw, write or mark regions on the picture.</p>
+          <p>No overlay layers on this version yet. Add one to draw, write or mark regions on the picture.</p>
           <button type="button" className={styles.addBtn} onClick={() => { setRowMenu(null); setAddOpen(true); }}>
             <Plus size={14} aria-hidden="true" /> Add layer
           </button>

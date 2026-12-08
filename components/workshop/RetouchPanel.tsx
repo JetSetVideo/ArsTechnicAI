@@ -21,7 +21,7 @@ const OP_ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
  * stacks as a new version on the node.
  */
 export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ node, apiKey }) => {
-  const { retouchVariant } = usePipelineStore();
+  const { retouchVariant } = usePipelineStore.getState();
   const [op, setOp] = useState<RetouchOp | null>(null);
   const [values, setValues] = useState<Record<string, string | number>>({});
   const variant = activeVariantOf(node);

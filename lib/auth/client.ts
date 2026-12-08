@@ -31,7 +31,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   // Error bodies are not always JSON (proxy 502 pages, Next error HTML).
   const text = await res.text();
-  let data: any = null;
+  let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
@@ -39,7 +39,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new Error(data?.message || data?.error || `Request failed (${res.status})`);
+    const record = data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : undefined;
+    // Same precedence as the old `data?.message || data?.error` (objects stringify).
+    const message =
+      (typeof record?.message === 'string' && record.message) ||
+      (record?.error != null ? String(record.error) : '') ||
+      `Request failed (${res.status})`;
+    throw new Error(message);
   }
   return data as T;
 }

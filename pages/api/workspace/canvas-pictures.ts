@@ -47,21 +47,25 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const files = await fs.readdir(DATA_DIR).catch(() => [] as string[]);
     const projects = [];
     for (const file of files) {
-      const match = file.match(/^pipeline-(.+)-draft\.json$/);
-      if (!match || !isSafeId(match[1])) continue;
-      const raw = await fs.readFile(path.join(DATA_DIR, file), 'utf-8').catch(() => '');
-      if (!raw) continue;
-      const draft = JSON.parse(raw) as {
-        projectName?: string;
-        savedAt?: number;
-        nodes?: DraftNode[];
-      };
-      projects.push({
-        projectId: match[1],
-        projectName: draft.projectName || 'Untitled',
-        updatedAt: draft.savedAt || 0,
-        pictures: await withPreviews(picturesFromNodes(draft.nodes || [])),
-      });
+      try {
+        const match = file.match(/^pipeline-(.+)-draft\.json$/);
+        if (!match || !isSafeId(match[1])) continue;
+        const raw = await fs.readFile(path.join(DATA_DIR, file), 'utf-8').catch(() => '');
+        if (!raw) continue;
+        const draft = JSON.parse(raw) as {
+          projectName?: string;
+          savedAt?: number;
+          nodes?: DraftNode[];
+        };
+        projects.push({
+          projectId: match[1],
+          projectName: draft.projectName || 'Untitled',
+          updatedAt: draft.savedAt || 0,
+          pictures: await withPreviews(picturesFromNodes(draft.nodes || [])),
+        });
+      } catch {
+        // One unreadable draft must not hide every other project's pictures.
+      }
     }
     projects.sort((a, b) => b.updatedAt - a.updatedAt);
     return res.status(200).json({ projects });

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   Play, Loader2, Layers, FileText, ImageOff, Sun, Eraser, CloudRain, Clock, Plus, Moon,
   Palette, Scroll, Users, LayoutGrid, Image as ImageIcon, Clapperboard,
@@ -7,18 +7,30 @@ import {
   GalleryHorizontal, ImagePlus, Wand2, Maximize, SlidersHorizontal, FileVideo,
   Move, Gauge, Anchor, FileAudio, Mic, Waves, ClipboardCheck, Captions, Type,
   Heading, Proportions, Cog, GalleryThumbnails, Sliders, FlaskConical, Pencil, Boxes,
+  Maximize2,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES, portsCompatible } from '@/lib/pipeline/catalog';
+import {
+  computeOptimalNodeSize,
+  computeResizedRect,
+  minNodeSize,
+  nodeSize,
+  type ResizeHandle,
+} from '@/lib/pipeline/nodeSizing';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import { collapsedStack } from './laneFrames';
 import { insertionIndex, laneMembers, stageAtPoint } from '@/lib/pipeline/lanes';
 import { visibleLaneFrames } from './laneFrames';
 import { settleNode } from './settleNode';
+import { clearDragPreview, setDragPreview, useDragPreview } from './dragPreview';
 import { PORT_COLORS, PORT_TOP, PORT_SPACING } from './geometry';
-import { NodeDeck } from './NodeDeck';
 import { LayerOverlay } from './LayerSystem';
+import { ScriptTagEditor } from './ScriptTagEditor';
+import { useParentScripts } from './useParentScripts';
 import styles from './WorkshopFlow.module.css';
+import { isImportPictureNode, requestImport } from './import/ImportPictures';
+import importStyles from './import/ImportPictures.module.css';
 
 const ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
   palette: Palette, scroll: Scroll, users: Users, 'layout-grid': LayoutGrid,
@@ -101,6 +113,17 @@ interface Props {
   onLinkMenu?: (drop: WireDrop) => void;
 }
 
+const RESIZE_HANDLES: { id: ResizeHandle; corner?: boolean; label: string }[] = [
+  { id: 'n', label: 'Drag top edge to resize' },
+  { id: 's', label: 'Drag bottom edge to resize' },
+  { id: 'e', label: 'Drag right edge to resize' },
+  { id: 'w', label: 'Drag left edge to resize' },
+  { id: 'nw', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
+  { id: 'ne', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
+  { id: 'sw', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
+  { id: 'se', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
+];
+
 export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNodeCard({
   node, zoom, apiKey, shiftY = 0, marked = false, foldIndex, foldCount = 1,
   wire = null, panKeyRef, onWireMove, onLinkMenu,
@@ -110,24 +133,210 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   // Only `selectedId` needs to be a reactive subscription (it drives the
   // `isSelected` render below) — the rest are stable action functions and a
   // click-time-only flag, read live via getState() instead of subscribing.
-  // Previously this whole-store-destructured, so editing ANY node's params
-  // re-rendered EVERY node card on the canvas, not just the edited one.
   const selectedId = usePipelineStore((s) => s.selectedId);
   const edges = usePipelineStore((s) => s.edges);
 
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean; x: number; y: number } | null>(null);
+  const resizeRef = useRef<{
+    handle: ResizeHandle;
+    startX: number;
+    startY: number;
+    orig: { x: number; y: number; w: number; h: number };
+    rect: { x: number; y: number; w: number; h: number };
+    moved: boolean;
+  } | null>(null);
   const [dragging, setDragging] = React.useState(false);
+  const [resizing, setResizing] = React.useState(false);
+  const [hasOverflow, setHasOverflow] = React.useState(false);
 
-  const pos = nodePosition(node);
+  const isScriptNode = node.type === 'script-gen';
+  const { parents: scriptParents, rawText: scriptRawText } = useParentScripts(node.id);
+  // Transient drag / resize: only this card + EdgeLayer re-render per pointermove.
+  const dragX = useDragPreview((s) => (s.id === node.id ? s.x : null));
+  const dragY = useDragPreview((s) => (s.id === node.id ? s.y : null));
+  const dragW = useDragPreview((s) => (s.id === node.id ? s.w ?? null : null));
+  const dragH = useDragPreview((s) => (s.id === node.id ? s.h ?? null : null));
+
+  const stored = nodePosition(node);
+  const storedSize = nodeSize(node);
+  const pos = dragX !== null && dragY !== null ? { x: dragX, y: dragY } : stored;
+  const size = { w: dragW ?? storedSize.w, h: dragH ?? storedSize.h };
   const active = node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
   const isSelected = selectedId === node.id;
   const isRunning = node.status === 'running';
 
+  // Detect whether full content overflows the current container so the expand
+  // option only appears when content actually exceeds its card dimensions.
+  const measureOverflow = useCallback(() => {
+    const root = cardRef.current;
+    if (!root) { setHasOverflow(false); return; }
+    if (isScriptNode) {
+      const box = root.querySelector<HTMLElement>('[role="textbox"]');
+      if (!box) { setHasOverflow(false); return; }
+      setHasOverflow(box.scrollHeight > box.clientHeight + 2 || box.scrollWidth > box.clientWidth + 2);
+      return;
+    }
+    if (active?.image && imgRef.current) {
+      const img = imgRef.current;
+      const box = img.parentElement;
+      if (box && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const exceeds = img.naturalWidth > box.clientWidth + 24 || img.naturalHeight > box.clientHeight + 24;
+        setHasOverflow(exceeds && (size.w < 460 || size.h < 400));
+        return;
+      }
+    }
+    if (active?.text) {
+      const txt = root.querySelector<HTMLElement>(`.${styles.previewText}`);
+      if (txt) {
+        setHasOverflow(txt.scrollHeight > txt.clientHeight + 2 || txt.scrollWidth > txt.clientWidth + 2);
+        return;
+      }
+    }
+    setHasOverflow(false);
+  }, [isScriptNode, active?.image, active?.text, size.w, size.h]);
+
+  useEffect(() => {
+    measureOverflow();
+    const root = cardRef.current;
+    if (!root || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureOverflow());
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, [measureOverflow, scriptRawText, scriptParents.length]);
+
+  const fitRafRef = useRef<number>(0);
+  useEffect(() => () => { if (fitRafRef.current) cancelAnimationFrame(fitRafRef.current); }, []);
+
+  const fitToContent = useCallback(() => {
+    if (fitRafRef.current) {
+      cancelAnimationFrame(fitRafRef.current);
+      fitRafRef.current = 0;
+    }
+    const store = usePipelineStore.getState();
+    const root = cardRef.current;
+    const hasScriptContent = isScriptNode && (scriptRawText.trim().length > 0 || scriptParents.length > 0);
+    const hasImageContent = !isScriptNode && !!active?.image;
+    const hasTextContent = !isScriptNode && !active?.image && !!active?.text?.trim();
+    const hasContent = hasScriptContent || hasImageContent || hasTextContent;
+
+    if (!hasContent) {
+      store.resetNodeSize(node.id);
+      return;
+    }
+
+    if (hasImageContent && imgRef.current && imgRef.current.naturalWidth > 0) {
+      const opt = computeOptimalNodeSize(node, {
+        hasContent: true,
+        imageNaturalW: imgRef.current.naturalWidth,
+        imageNaturalH: imgRef.current.naturalHeight,
+      });
+      store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: opt.w, height: opt.h });
+      return;
+    }
+
+    const textSource = isScriptNode ? scriptRawText : (active?.text ?? '');
+    const lines = textSource.split('\n');
+    const longestChars = Math.max(
+      ...lines.map((l) => l.length),
+      ...scriptParents.map((p) => p.title.length + 10),
+      20,
+    );
+    const textMaxLinePx = Math.min(400, Math.ceil(longestChars * 7.0));
+    const el = isScriptNode
+      ? root?.querySelector<HTMLElement>('[role="textbox"]')
+      : root?.querySelector<HTMLElement>(`.${styles.previewText}`);
+    const opt = computeOptimalNodeSize(node, {
+      hasContent: true,
+      textMaxLinePx,
+      textScrollHeight: el ? el.scrollHeight : 180,
+    });
+    const min = minNodeSize(node);
+    const targetW = Math.min(440, opt.w);
+    // Frame 1: apply target width so browser reflows screenplay lines accurately.
+    store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: targetW, height: opt.h });
+
+    // Frame 2: measure true intrinsic post-reflow content height (without flex stretch bias)
+    // and settle exact snug card height (coalesces into 1 Undo step).
+    fitRafRef.current = requestAnimationFrame(() => {
+      fitRafRef.current = 0;
+      const liveRoot = cardRef.current;
+      const liveEl = isScriptNode
+        ? liveRoot?.querySelector<HTMLElement>('[role="textbox"]')
+        : liveRoot?.querySelector<HTMLElement>(`.${styles.previewText}`);
+      if (!liveRoot || !liveEl) return;
+      const chromeH = Math.max(36, Math.ceil(liveRoot.clientHeight - liveEl.clientHeight));
+      const prevFlex = liveEl.style.flex;
+      const prevHeight = liveEl.style.height;
+      liveEl.style.flex = '0 0 auto';
+      liveEl.style.height = 'auto';
+      const intrinsicH = liveEl.scrollHeight;
+      liveEl.style.flex = prevFlex;
+      liveEl.style.height = prevHeight;
+      const exactH = Math.min(820, Math.max(min.h, chromeH + intrinsicH + 8));
+      if (Math.abs(exactH - liveRoot.clientHeight) > 1) {
+        usePipelineStore.getState().setNodeRect(node.id, { x: pos.x, y: pos.y, width: targetW, height: exactH });
+      }
+      requestAnimationFrame(() => measureOverflow());
+    });
+  }, [isScriptNode, scriptRawText, scriptParents, active?.image, active?.text, node, pos.x, pos.y, measureOverflow]);
+
+  useEffect(() => {
+    const onFit = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ nodeId?: string }>).detail;
+      if (detail?.nodeId === node.id) fitToContent();
+    };
+    window.addEventListener('ars:fit-node-content', onFit);
+    return () => window.removeEventListener('ars:fit-node-content', onFit);
+  }, [node.id, fitToContent]);
+
+  const handleResizeDown = useCallback((e: React.PointerEvent, handle: ResizeHandle) => {
+    if (e.button !== 0 || panKeyRef?.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    usePipelineStore.getState().select(node.id);
+    const orig = { x: pos.x, y: pos.y, w: size.w, h: size.h };
+    resizeRef.current = { handle, startX: e.clientX, startY: e.clientY, orig, rect: orig, moved: false };
+    setResizing(true);
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }, [node.id, panKeyRef, pos.x, pos.y, size.w, size.h]);
+
+  const handleResizeMove = useCallback((e: React.PointerEvent) => {
+    const r = resizeRef.current;
+    if (!r) return;
+    e.stopPropagation();
+    const dx = (e.clientX - r.startX) / zoom;
+    const dy = (e.clientY - r.startY) / zoom;
+    if (!r.moved && Math.hypot(dx, dy) < 2) return;
+    r.moved = true;
+    const next = computeResizedRect(r.orig, r.handle, dx, dy, minNodeSize(node), e.shiftKey);
+    r.rect = next;
+    setDragPreview(node.id, next.x, next.y, next.w, next.h);
+  }, [node, zoom]);
+
+  const handleResizeUp = useCallback((e: React.PointerEvent) => {
+    const r = resizeRef.current;
+    if (!r) return;
+    e.stopPropagation();
+    resizeRef.current = null;
+    setResizing(false);
+    if (r.moved) {
+      usePipelineStore.getState().setNodeRect(node.id, {
+        x: r.rect.x,
+        y: r.rect.y,
+        width: r.rect.w,
+        height: r.rect.h,
+      });
+    }
+    clearDragPreview();
+  }, [node.id]);
+
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest('[data-port], [data-deck], button')) return;
+    if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-resize-handle], [data-script-editor], [data-node-title-input], button, input, textarea, [contenteditable="true"]')) return;
     e.stopPropagation();
     usePipelineStore.getState().select(node.id);
-    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
+    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false, x: pos.x, y: pos.y };
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
   }, [node.id, pos.x, pos.y]);
 
@@ -138,15 +347,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const dy = (e.clientY - d.startY) / zoom;
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
     if (!d.moved) usePipelineStore.getState().setDraggingNode(node.id);
+    if (!d.moved) setDragging(true);
     d.moved = true;
-    setDragging(true);
     const x = d.origX + dx;
     const y = d.origY + dy;
-    const store = usePipelineStore.getState();
-    store.setNodePosition(node.id, x, y);
+    d.x = x;
+    d.y = y;
+    // Transient update: the card and its wires follow; the store is written on pointerup.
+    setDragPreview(node.id, x, y);
     const fresh = usePipelineStore.getState();
-    const cx = x + NODE_W / 2;
-    const cy = y + NODE_H / 2;
+    const cx = x + size.w / 2;
+    const cy = y + size.h / 2;
     const frames = visibleLaneFrames(fresh.nodes, {
       collapsed: fresh.collapsedStages,
       pinned: fresh.openStages,
@@ -160,13 +371,19 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     }
     const count = laneMembers(fresh.nodes.filter((item) => item.id !== node.id), stage).length;
     fresh.setDragTarget(stage, insertionIndex(cy, count, LANE_HEADER, NODE_H, NODE_GAP));
-  }, [node.id, zoom]);
+  }, [node.id, zoom, size.w, size.h]);
 
+  /** The last press was a drag: its click must not open the picture chooser. */
+  const draggedRef = useRef(false);
   const handlePointerUp = useCallback(() => {
     const drag = dragRef.current;
     dragRef.current = null;
     setDragging(false);
+    draggedRef.current = !!drag?.moved;
     if (!drag?.moved) return;
+    // One store write per drag: commit the final position, then settle it.
+    usePipelineStore.getState().setNodePosition(node.id, drag.x, drag.y);
+    clearDragPreview();
     settleNode(node.id);
   }, [node.id]);
 
@@ -248,7 +465,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
   if (!def) return null;
 
-  const picture = node.type === 'image-import';
+  const picture = isImportPictureNode(node.type);
+  const emptyPicture = picture && !node.variants.some((v) => v.image);
   const folded = foldIndex != null;
   const fold = folded ? collapsedStack(foldCount)[foldIndex!] : null;
   const portConnected = (side: 'in' | 'out', portId: string) => edges.some((edge) => (
@@ -260,6 +478,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
   return (
     <div
+      ref={cardRef}
       data-node
       data-node-id={node.id}
       data-folded-card={folded ? '' : undefined}
@@ -270,21 +489,28 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         marked ? styles.nodePicked : '',
         isRunning ? styles.nodeRunning : '',
         node.status === 'error' ? styles.nodeError : '',
-        dragging ? styles.dragging : '',
+        dragging || resizing ? styles.dragging : '',
         folded ? styles.nodeFolded : '',
       ].join(' ')}
       style={{
         left: fold ? LANE_PAD_X + fold.shiftX : pos.x,
         top: fold ? fold.top : pos.y + shiftY,
-        width: NODE_W,
-        height: NODE_H,
-        zIndex: fold ? foldCount - foldIndex! : (isSelected || node.deckOpen ? 20 : 10),
+        width: folded ? NODE_W : size.w,
+        height: folded ? NODE_H : size.h,
+        zIndex: fold ? foldCount - foldIndex! : (resizing ? 50 : isSelected ? 20 : 10),
         ['--stage-color' as string]: stage.color,
         ['--fold-alpha' as string]: fold ? String(fold.alpha) : undefined,
       }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onClick={(e) => {
+        // An empty import node opens the picture chooser on a plain click (not after a drag).
+        if (!emptyPicture || draggedRef.current) return;
+        if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-resize-handle], button')) return;
+        requestImport(node.id, 'files');
+      }}
+      title={emptyPicture ? 'Click to choose pictures' : undefined}
     >
       {/* Variant stack ghosts (3D deck behind the card) */}
       {Array.from({ length: ghostCount }).map((_, i) => (
@@ -300,82 +526,188 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       ))}
 
       <div className={styles.node}>
-        <div className={styles.nodeHeader}>
-          <span className={styles.nodeIcon}>{nodeIcon(def.icon)}</span>
-          <div className={styles.nodeTitleBox}>
-            <div className={styles.nodeTitle}>{node.title}</div>
-            <div className={styles.nodeSubtitle}>{def.subtitle}</div>
-          </div>
-          <span className={styles.nodeStatus}>
-            {isRunning ? (
-              <Loader2 size={13} className={styles.spin} />
-            ) : (
-              <span
-                className={`${styles.statusDot} ${
-                  node.status === 'done' ? styles.statusDone
-                  : node.status === 'error' ? styles.statusError
-                  : styles.statusIdle
-                }`}
+        {isScriptNode ? (
+          <>
+            <div className={styles.scriptNodeHeader}>
+              <span className={styles.scriptNodeIcon}>{nodeIcon(def.icon, 11)}</span>
+              <input
+                type="text"
+                data-node-title-input
+                className={styles.scriptNodeTitleInput}
+                value={node.title}
+                aria-label="Script node title"
+                placeholder="Script title…"
+                onPointerDown={(e) => { e.stopPropagation(); usePipelineStore.getState().select(node.id); }}
+                onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().select(node.id); }}
+                onFocus={() => usePipelineStore.getState().select(node.id)}
+                onKeyDown={(e) => e.stopPropagation()}
+                onChange={(e) => usePipelineStore.getState().renameNode(node.id, e.target.value)}
               />
-            )}
-          </span>
-        </div>
-
-        <div className={styles.nodePreview}>
-          {active?.image ? (
-            <>
-              <img src={active.image} alt={node.title} draggable={false} />
-              <LayerOverlay variant={active} />
-            </>
-          ) : active?.text ? (
-            <div className={styles.previewText}>{active.text}</div>
-          ) : node.status === 'error' ? (
-            <div className={styles.errorText}>{friendlyNodeError(node.error)}</div>
-          ) : (
-            <div className={styles.previewEmpty}>
-              <ImageOff size={16} />
-              <span>
-                {def.execution === 'import' ? 'Import in inspector'
-                  : def.execution === 'manual' ? 'Author in inspector'
-                  : 'Not generated yet'}
-              </span>
+              {isRunning && <Loader2 size={12} className={styles.spin} aria-label="Generating" />}
+              {hasOverflow && (
+                <button
+                  type="button"
+                  className={styles.scriptHeaderBtn}
+                  title="Expand to fit content"
+                  aria-label="Expand to fit content"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); fitToContent(); }}
+                >
+                  <Maximize2 size={11} />
+                </button>
+              )}
+              <button
+                type="button"
+                data-deck
+                className={styles.scriptDeckBtn}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
+                title="Open Versions & @Tags in Inspector"
+              >
+                <Layers size={10} />
+                {node.variants.length > 0 ? node.variants.length : '+'}
+              </button>
             </div>
-          )}
-        </div>
 
-        {!picture && (
-          <div className={styles.nodeFooter}>
-            <button
-              className={`${styles.nodeBtn} ${styles.nodeBtnPrimary}`}
-              disabled={isRunning}
-              onClick={(e) => { e.stopPropagation(); void usePipelineStore.getState().runNode(node.id, apiKey); }}
-              title={def.execution.startsWith('banana') ? 'Generate with banana2' : 'Apply / snapshot'}
-            >
-              {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
-              {def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
-            </button>
-            <button
-              data-deck
-              className={styles.variantBadge}
-              onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().toggleDeck(node.id); }}
-              title="Layers · versions · info"
-            >
-              <Layers size={10} />
-              {node.variants.length > 0 ? node.variants.length : '+'}
-            </button>
-          </div>
+            <div className={styles.scriptNodeBody}>
+              {node.status === 'error' && (
+                <div className={styles.scriptErrorBanner}>{friendlyNodeError(node.error)}</div>
+              )}
+              <ScriptTagEditor
+                value={scriptRawText}
+                parents={scriptParents}
+                variant="node"
+                ariaLabel={`Write script directly in ${node.title}`}
+                onFocusNode={() => usePipelineStore.getState().select(node.id)}
+                onChange={(next) => usePipelineStore.getState().setNodeScriptText(node.id, next)}
+                onDisconnectParent={(parentId) => usePipelineStore.getState().disconnectScriptParent(node.id, parentId)}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className={styles.nodeHeader}>
+              <span className={styles.nodeIcon}>{nodeIcon(def.icon)}</span>
+              <div className={styles.nodeTitleBox}>
+                <div className={styles.nodeTitle}>{node.title}</div>
+                <div className={styles.nodeSubtitle}>{def.subtitle}</div>
+              </div>
+              {hasOverflow && !folded && (
+                <button
+                  type="button"
+                  className={styles.scriptHeaderBtn}
+                  title="Expand to fit content"
+                  aria-label="Expand to fit content"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); fitToContent(); }}
+                >
+                  <Maximize2 size={11} />
+                </button>
+              )}
+              {isRunning && (
+                <span className={styles.nodeStatus}>
+                  <Loader2 size={13} className={styles.spin} aria-label="Generating" />
+                </span>
+              )}
+            </div>
+
+            <div className={styles.nodePreview}>
+              {emptyPicture ? (
+                <div className={importStyles.cardEmpty} data-import-empty>
+                  <ImagePlus size={20} />
+                  <span>Click to choose pictures, or drop them here</span>
+                  <span className={importStyles.cardButtons}>
+                    <button type="button" className={styles.layerAddBtn} onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>
+                      Pictures…
+                    </button>
+                    <button type="button" className={styles.layerAddBtn} onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'folder'); }}>
+                      Folder…
+                    </button>
+                  </span>
+                </div>
+              ) : active?.image ? (
+                <>
+                  <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={measureOverflow} />
+                  <LayerOverlay variant={active} />
+                  {picture && (
+                    <button type="button" className={importStyles.cardAdd} title="Add more pictures or a folder (in the inspector)"
+                      onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>
+                      <Plus size={10} /> Add
+                    </button>
+                  )}
+                </>
+              ) : active?.text ? (
+                <div className={styles.previewText}>{active.text}</div>
+              ) : node.status === 'error' ? (
+                <div className={styles.errorText}>{friendlyNodeError(node.error)}</div>
+              ) : (
+                <div className={styles.previewEmpty}>
+                  <ImageOff size={16} />
+                  <span>
+                    {def.type === 'image-import' || def.type === 'moodboard-import' ? 'Drop a picture here, or import in inspector'
+                      : def.execution === 'import' ? 'Import in inspector'
+                      : def.execution === 'manual' ? 'Author in inspector'
+                      : def.execution === 'expand' ? 'Choose pictures in the inspector'
+                      : 'Not generated yet'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {!picture && (
+              <div className={styles.nodeFooter}>
+                <button
+                  className={`${styles.nodeBtn} ${styles.nodeBtnPrimary}`}
+                  disabled={isRunning}
+                  onClick={(e) => { e.stopPropagation(); void usePipelineStore.getState().runNode(node.id, apiKey); }}
+                  title={def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
+                >
+                  {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
+                  {def.execution === 'expand'
+                    ? (isRunning && typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : 'Expand')
+                    : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
+                </button>
+                <button
+                  data-deck
+                  className={styles.variantBadge}
+                  onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
+                  title="Open Layers & Versions in Inspector"
+                >
+                  <Layers size={10} />
+                  {node.variants.length > 0 ? node.variants.length : '+'}
+                </button>
+              </div>
+            )}
+          </>
         )}
         {picture && node.variants.length > 1 && (
           <button
             data-deck
             className={styles.pictureDeck}
-            onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().toggleDeck(node.id); }}
-            title="Versions"
+            onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
+            title="Open Versions in Inspector"
           >
             <Layers size={10} />
             {node.variants.length}
           </button>
         )}
+
+        {/* 8 edge & corner resize handles (corner double-click fits optimal content size) */}
+        {!folded && RESIZE_HANDLES.map((h) => (
+          <div
+            key={h.id}
+            data-resize-handle={h.id}
+            data-resize-corner={h.corner ? 'true' : undefined}
+            className={`${styles.resizeHandle} ${styles[`resize_${h.id}`]} ${wire?.picking ? styles.resizeHandleDisabled : ''}`}
+            title={h.label}
+            aria-label={h.label}
+            onPointerDown={(e) => handleResizeDown(e, h.id)}
+            onPointerMove={handleResizeMove}
+            onPointerUp={handleResizeUp}
+            onPointerCancel={handleResizeUp}
+            onDoubleClick={h.corner ? (e) => { e.stopPropagation(); e.preventDefault(); fitToContent(); } : undefined}
+          />
+        ))}
 
         {/* Ports */}
         {def.inputs.map((port, i) => {
@@ -431,14 +763,6 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           );
         })}
       </div>
-
-      {/* Tabbed dropdown: layers · versions · info — flips below when near the top */}
-      {node.deckOpen && (
-        <NodeDeck
-          node={node}
-          below={usePipelineStore.getState().viewport.y + pos.y * zoom < 480}
-        />
-      )}
     </div>
   );
 });

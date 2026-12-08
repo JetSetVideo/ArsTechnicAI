@@ -1,20 +1,11 @@
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
+import { readJsonSafe } from '@/lib/storage/readJsonSafe';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import fs from 'fs/promises';
 import path from 'path';
 
 const DATA_DIR = path.join(process.cwd(), '.ars-data');
 const SETTINGS_FILE = path.join(process.cwd(), '.ars-settings.json');
-
-async function readJsonSafe(filePath: string): Promise<unknown | null> {
-  try {
-    const raw = await fs.readFile(filePath, 'utf-8');
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
@@ -28,6 +19,28 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   try {
     const result: Record<string, unknown> = {};
+
+    // Names only. The draft itself can be many megabytes of picture data, and the
+    // home page only needs to know the project exists.
+    if (req.query.meta === '1') {
+      if (typeof projectId !== 'string' || !projectId) {
+        return res.status(400).json({ error: 'projectId is required' });
+      }
+      const pipeline = await readJsonSafe(resolveInside(DATA_DIR, `pipeline-${projectId}-draft.json`)) as {
+        projectName?: string; savedAt?: number;
+      } | null;
+      const canvas = pipeline ? null : await readJsonSafe(resolveInside(DATA_DIR, `canvas-${projectId}.json`)) as {
+        projectName?: string; savedAt?: number;
+      } | null;
+      const found = pipeline || canvas;
+      return res.status(200).json({
+        project: found ? {
+          id: projectId,
+          name: pipeline?.projectName || canvas?.projectName || 'Untitled Project',
+          modifiedAt: pipeline?.savedAt || canvas?.savedAt || 0,
+        } : null,
+      });
+    }
 
     // Load canvas for project
     if (projectId && typeof projectId === 'string') {

@@ -27,8 +27,12 @@ type RouteHandler = (
   res: NextApiResponse
 ) => Promise<void> | void;
 
-export function createApiHandler(config: HandlerConfig, handler: RouteHandler) {
-  return async (req: NextApiRequest, res: NextApiResponse) => {
+/** Wrap a route with method/auth/Zod checks and AppError → errorResponse mapping. */
+export function createApiHandler(
+  config: HandlerConfig,
+  handler: RouteHandler
+): (req: NextApiRequest, res: NextApiResponse) => Promise<void> {
+  return async (req: NextApiRequest, res: NextApiResponse): Promise<void> => {
     try {
       // Method check
       if (!config.methods.includes(req.method as HttpMethod)) {

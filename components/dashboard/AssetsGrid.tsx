@@ -15,20 +15,39 @@ import {
   FileType,
   Loader2,
   FolderOpen,
+  Folder,
   Copy,
   Download,
   Flame,
   MoreVertical,
   Trash2,
   FolderInput,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Layers,
+  LayoutGrid,
 } from 'lucide-react';
 import { useFileStore } from '../../stores/fileStore';
 import { useUserStore } from '../../stores/userStore';
 import { useProjectsStore } from '../../stores/projectsStore';
-import { buildLibrary, type PlacedAsset } from '@/lib/pipeline/canvasPictures';
-import { useCanvasPictures } from '@/hooks/useCanvasPictures';
+import { useDashboardStore } from '../../stores/dashboardStore';
+import { useLibraryAssets } from '@/hooks/useLibraryAssets';
+import type { PlacedAsset } from '@/lib/pipeline/canvasPictures';
 import { ancestorPaths } from '@/lib/search/fileSuggestions';
 import { slugifyProjectName } from '@/utils/project';
+import {
+  detectClientPlatform,
+  groupAssetsByProjectAndPath,
+  isDefaultProjectsRoot,
+  isGlobalOsPath,
+  normalizePathInput,
+  pathStartsWith,
+  projectMatchesPath,
+  type AssetProjectGroup,
+  type ClientPlatform,
+} from '@/lib/workspace/globalPath';
+import { WorkspacePathBar, type PathDiscoveryState } from './WorkspacePathBar';
 import styles from './AssetsGrid.module.css';
 import type { Asset, AssetType, FileNode } from '../../types';
 
@@ -80,22 +99,6 @@ const TYPE_COLORS: Record<string, string> = {
   prompt: '#ec4899',
   folder: '#6b7280',
 };
-
-const DISMISS_KEY = 'ars-library-dismissed';
-
-function readDismissed(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(DISMISS_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeDismissed(ids: string[]) {
-  localStorage.setItem(DISMISS_KEY, JSON.stringify(ids));
-}
 
 /** JPEG, PNG, and so on — the file format, separate from the asset category. */
 function fileKindLabel(asset: { name: string; type: string; thumbnail?: string; metadata?: { mimeType?: string } }): string {
@@ -159,10 +162,14 @@ interface PromptTemplate {
 }
 
 export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
-  const assets = useFileStore((s) => s.assets);
   const importLocalFiles = useFileStore((s) => s.importLocalFiles);
   const recentProjects = useUserStore((s) => s.recentProjects);
   const currentProject = useUserStore((s) => s.currentProject);
+  const globalPath = useDashboardStore((s) => s.globalPath);
+  const [clientOs, setClientOs] = useState<ClientPlatform>('unknown');
+  const [pathDiscovery, setPathDiscovery] = useState<PathDiscoveryState | null>(null);
+  const [groupByProject, setGroupByProject] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [filterType, setFilterType] = useState<AssetType | 'all' | 'templates'>('all');
   const [sortBy, setSortBy] = useState<'modifiedAt' | 'createdAt' | 'name' | 'size'>('modifiedAt');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -175,14 +182,13 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
   const router = useRouter();
   const rootNodes = useFileStore((s) => s.rootNodes);
   const findNodeByPath = useFileStore((s) => s.findNodeByPath);
-  const [dismissed, setDismissed] = useState<string[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [anchorIndex, setAnchorIndex] = useState<number | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
 
   useEffect(() => {
-    setDismissed(readDismissed());
+    setClientOs(detectClientPlatform());
   }, []);
 
   const allProjects = useMemo(() => {
@@ -192,21 +198,8 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
     return map;
   }, [currentProject, recentProjects]);
 
-  const canvasProjects = useCanvasPictures();
   const projectCards = useProjectsStore((s) => s.projects);
-  const folderAssets = useMemo(() => Array.from(assets.values()), [assets]);
-  const allAssets = useMemo(
-    () => buildLibrary(
-      folderAssets,
-      canvasProjects,
-      projectCards.map((project) => ({ id: project.id, name: project.name })),
-    ),
-    [folderAssets, canvasProjects, projectCards],
-  );
-  const listedAssets = useMemo(
-    () => allAssets.filter((asset) => !dismissed.includes(asset.id)),
-    [allAssets, dismissed],
-  );
+  const { listedAssets, hideFromLibrary } = useLibraryAssets();
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
   useEffect(() => {
@@ -218,17 +211,59 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       .finally(() => setTemplatesLoading(false));
   }, []);
 
+  const isCustomPath = useMemo(
+    () => !isDefaultProjectsRoot(globalPath, pathDiscovery?.workspaceRoot ?? undefined),
+    [globalPath, pathDiscovery?.workspaceRoot],
+  );
+
+  // Filter assets by the active global path when the user drilled into a specific project or OS path
+  const pathScopedAssets = useMemo(() => {
+    if (!isCustomPath) return listedAssets;
+    const norm = normalizePathInput(globalPath);
+    const discoveredIds = new Set((pathDiscovery?.discoveredProjects ?? []).map((p) => p.id));
+    const matchingProjectIds = new Set(
+      projectCards
+        .filter((project) =>
+          projectMatchesPath(project, norm, {
+            workspaceRoot: pathDiscovery?.workspaceRoot ?? undefined,
+            discoveredIds,
+          }),
+        )
+        .map((project) => project.id),
+    );
+    const matchingSlugs = new Set(
+      projectCards
+        .filter((project) => matchingProjectIds.has(project.id))
+        .map((project) => slugifyProjectName(project.name)),
+    );
+
+    return listedAssets.filter((asset) => {
+      const p = asset.path || '';
+      if (p.startsWith('/') && pathStartsWith(p, norm)) return true;
+      if (p.startsWith('canvas://')) {
+        const pid = p.slice('canvas://'.length).split('/')[0];
+        if (matchingProjectIds.has(pid)) return true;
+      }
+      if (asset.metadata?.projectIds?.some((id) => matchingProjectIds.has(id))) return true;
+      if (p.startsWith('/projects/')) {
+        const slug = p.split('/').filter(Boolean)[1];
+        if (slug && matchingSlugs.has(slug)) return true;
+      }
+      return false;
+    });
+  }, [isCustomPath, globalPath, listedAssets, projectCards, pathDiscovery?.discoveredProjects, pathDiscovery?.workspaceRoot]);
+
   const counts = useMemo(() => {
-    const c = { all: listedAssets.length, image: 0, video: 0, audio: 0, text: 0, templates: 0 };
-    listedAssets.forEach((a) => {
+    const c = { all: pathScopedAssets.length, image: 0, video: 0, audio: 0, text: 0, templates: 0 };
+    pathScopedAssets.forEach((a) => {
       if (a.type in c) c[a.type as keyof typeof c]++;
       if (a.type === 'prompt' && a.metadata?.templateId) c.templates++;
     });
     return c;
-  }, [listedAssets]);
+  }, [pathScopedAssets]);
 
   const filteredAssets = useMemo(() => {
-    let result = listedAssets;
+    let result = [...pathScopedAssets];
 
     if (filterType !== 'all' && filterType !== 'templates') {
       result = result.filter((a) => a.type === filterType);
@@ -245,6 +280,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
           (a.metadata?.prompt || '').toLowerCase().includes(query) ||
           (a.metadata?.mimeType || '').toLowerCase().includes(query) ||
           (a.metadata?.source || '').toLowerCase().includes(query) ||
+          (a.path || '').toLowerCase().includes(query) ||
           a.placeLabel.toLowerCase().includes(query) ||
           a.placeDetail.toLowerCase().includes(query)
       );
@@ -270,7 +306,45 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
     });
 
     return result;
-  }, [listedAssets, filterType, deferredSearchQuery, sortBy, sortOrder]);
+  }, [pathScopedAssets, filterType, deferredSearchQuery, sortBy, sortOrder]);
+
+  const groupedAssets: AssetProjectGroup[] = useMemo(() => {
+    const activeGlobalRoot = isGlobalOsPath(globalPath) ? globalPath : undefined;
+    return groupAssetsByProjectAndPath(filteredAssets, projectCards, {
+      activeGlobalRoot,
+      os: clientOs,
+    });
+  }, [filteredAssets, projectCards, globalPath, clientOs]);
+
+  // Flat list in visual order so Shift+Click range selection matches what is on screen.
+  const visualAssets = useMemo(() => {
+    if (!groupByProject) return filteredAssets;
+    const flat: PlacedAsset[] = [];
+    for (const group of groupedAssets) {
+      if (collapsedGroups.has(group.id)) continue;
+      if (group.subpaths.length > 1) {
+        for (const sub of group.subpaths) flat.push(...sub.assets);
+      } else {
+        flat.push(...group.assets);
+      }
+    }
+    return flat;
+  }, [groupByProject, filteredAssets, groupedAssets, collapsedGroups]);
+
+  const visualIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    visualAssets.forEach((asset, idx) => map.set(asset.id, idx));
+    return map;
+  }, [visualAssets]);
+
+  const toggleGroupCollapsed = useCallback((groupId: string) => {
+    setCollapsedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }, []);
 
   const templateMetrics = useMemo(() => {
     const templateAssets = listedAssets.filter((a) => a.type === 'prompt' && a.metadata?.templateId);
@@ -342,14 +416,6 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
     window.addEventListener('mousedown', close);
     return () => window.removeEventListener('mousedown', close);
   }, [menuId, transferOpen]);
-
-  const hideFromLibrary = useCallback((ids: string[]) => {
-    setDismissed((current) => {
-      const next = [...new Set([...current, ...ids])];
-      writeDismissed(next);
-      return next;
-    });
-  }, []);
 
   const openFolder = useCallback((asset: PlacedAsset) => {
     const folder = parentFolder(asset.path || '');
@@ -480,7 +546,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       if (shift && anchorIndex != null) {
         const [start, end] = anchorIndex < index ? [anchorIndex, index] : [index, anchorIndex];
         for (let i = start; i <= end; i += 1) {
-          const item = filteredAssets[i];
+          const item = visualAssets[i];
           if (item) next.add(item.id);
         }
         return next;
@@ -490,7 +556,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       return next;
     });
     if (!shift) setAnchorIndex(index);
-  }, [anchorIndex, filteredAssets]);
+  }, [anchorIndex, visualAssets]);
 
   const getIconForType = (type: AssetType) => {
     switch (type) {
@@ -500,6 +566,176 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       case 'text': return <FileType size={16} />;
       default: return <FileText size={16} />;
     }
+  };
+
+  const renderAssetCard = (asset: PlacedAsset) => {
+    const index = visualIndexById.get(asset.id) ?? 0;
+    const meta = asset.metadata;
+    const isTemplate = asset.type === 'prompt' && !!asset.metadata?.templateId;
+    const typeColor = isTemplate ? '#ec4899' : (TYPE_COLORS[asset.type] || '#6b7280');
+    const variationCount = meta?.variationIds?.length || 0;
+    const unassigned = asset.placeLabel === 'No project';
+    const projectIds = meta?.projectIds || [];
+    const fileSize = meta?.fileSize || asset.size || 0;
+    const folder = parentFolder(asset.path || '');
+    const folderReady = Boolean(folder && findNodeByPath(folder));
+    const projectNames = [...new Set([
+      ...projectIds.map((id) => allProjects.get(id) || projectCards.find((project) => project.id === id)?.name),
+      !unassigned && asset.placeDetail && asset.placeDetail !== 'Not on a current project' ? asset.placeDetail : undefined,
+    ].filter((name): name is string => Boolean(name)))];
+    const chipLabel = unassigned
+      ? 'No project'
+      : asset.placeLabel === 'Canvas'
+        ? 'Canvas'
+        : (asset.placeDetail || asset.placeLabel);
+    const placeButtonLabel = unassigned
+      ? 'Not on a current project'
+      : folderReady && folder
+        ? folderTitle(folder)
+        : (asset.placeDetail || asset.placeLabel);
+    const extraProjects = projectNames.filter((name) => name !== placeButtonLabel);
+    const isSelected = selected.has(asset.id);
+    const menuTargets = isSelected && selected.size > 1
+      ? visualAssets.filter((item) => selected.has(item.id))
+      : [asset];
+
+    return (
+      <div
+        key={asset.id}
+        className={styles.assetCard}
+        data-selected={isSelected ? 'true' : undefined}
+        onClick={(event) => toggleSelected(asset.id, index, event.shiftKey)}
+      >
+        <label className={styles.selectPlate} onClick={(event) => event.stopPropagation()}>
+          <input
+            type="checkbox"
+            className={styles.selectBox}
+            checked={isSelected}
+            aria-label={`Select ${asset.name}`}
+            onChange={(event) => toggleSelected(asset.id, index, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)}
+          />
+        </label>
+        <div className={styles.assetThumbnail}>
+          {asset.thumbnail ? (
+            <img src={asset.thumbnail} alt={asset.name} loading="lazy" />
+          ) : (
+            <div className={styles.assetPlaceholder}>
+              {getIconForType(asset.type)}
+            </div>
+          )}
+
+          {meta?.duration != null && meta.duration > 0 && (
+            <span className={styles.durationBadge}>
+              {formatDuration(meta.duration)}
+            </span>
+          )}
+
+          <div className={styles.badgeRow}>
+            <span className={styles.typeBadge} style={{ background: typeColor }}>
+              {isTemplate ? 'TEMPLATE' : asset.type.toUpperCase()}
+            </span>
+            <span
+              className={styles.sourceChip}
+              style={{
+                borderColor: unassigned ? '#f59e0b' : `${typeColor}99`,
+                color: unassigned ? '#f59e0b' : '#fff',
+                background: 'rgba(0, 0, 0, 0.62)',
+              }}
+              title={chipLabel}
+            >
+              {chipLabel}
+            </span>
+          </div>
+
+          <div className={styles.cornerTools}>
+            <span className={styles.fileKindBadge}>{fileKindLabel(asset)}</span>
+            <button
+              type="button"
+              className={styles.moreButton}
+              data-asset-menu=""
+              aria-label={`Actions for ${asset.name}`}
+              aria-expanded={menuId === asset.id}
+              onClick={(event) => {
+                event.stopPropagation();
+                setTransferOpen(false);
+                setMenuId((current) => current === asset.id ? null : asset.id);
+              }}
+            >
+              <MoreVertical size={14} />
+            </button>
+          </div>
+          {menuId === asset.id && (
+            <div className={styles.cardMenu} data-asset-menu="" role="menu">
+              <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setMenuId(null); openFolder(asset); }}>
+                <FolderOpen size={13} /> Open folder
+              </button>
+              <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setMenuId(null); setSelected(new Set(menuTargets.map((item) => item.id))); setTransferOpen(true); }}>
+                <FolderInput size={13} /> Transfer{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
+              </button>
+              <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); copyAssets(menuTargets); }}>
+                <Copy size={13} /> Copy{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
+              </button>
+              <button type="button" role="menuitem" className={styles.menuDanger} onClick={(event) => { event.stopPropagation(); deleteAssets(menuTargets); }}>
+                <Trash2 size={13} /> Delete{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className={styles.assetInfo}>
+          <h3 className={styles.assetName} title={asset.name}>
+            {asset.name}
+          </h3>
+
+          <div className={styles.assetMeta}>
+            {meta?.width && meta?.height ? (
+              <span className={styles.metaChip}>{meta.width}&times;{meta.height}</span>
+            ) : null}
+            {fileSize > 0 && (
+              <span className={styles.metaChip}>{formatFileSize(fileSize)}</span>
+            )}
+            {variationCount > 1 && (
+              <span className={styles.metaChip}>{variationCount} versions</span>
+            )}
+            {isTemplate && (
+              <>
+                <span className={styles.metaChip} title="Template popularity"><Flame size={10} /> {meta?.templateUsageCount || 0}</span>
+                <span className={styles.metaChip} title="Template downloads"><Download size={10} /> {meta?.templateDownloads || 0}</span>
+              </>
+            )}
+          </div>
+
+          <div className={styles.projectsRow}>
+            <button
+              type="button"
+              className={styles.folderButton}
+              title={folderReady && folder ? `Open ${folder}` : unassigned ? 'Open the files that are not on a project' : 'Open the project'}
+              onClick={(event) => {
+                event.stopPropagation();
+                openFolder(asset);
+              }}
+            >
+              <FolderOpen size={12} />
+              <span>{placeButtonLabel}</span>
+            </button>
+          </div>
+          {extraProjects.length > 0 && (
+            <div className={styles.projectTags}>
+              {extraProjects.map((name) => (
+                <span key={name} className={styles.projectTag}>{name}</span>
+              ))}
+            </div>
+          )}
+
+          <div className={styles.assetFooter}>
+            <span className={styles.timeAgo}>
+              <Clock size={11} />
+              {relativeTime(asset.modifiedAt)}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -513,11 +749,17 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
         style={{ display: 'none' }}
       />
 
+      <WorkspacePathBar
+        itemCount={filteredAssets.length}
+        itemNoun="asset"
+        onDiscovery={setPathDiscovery}
+      />
+
       {importError && (
         <div className={styles.errorBanner}>
           <AlertTriangle size={14} />
           <span>{importError}</span>
-          <button className={styles.bannerClose} onClick={() => setImportError(null)}>
+          <button type="button" className={styles.bannerClose} onClick={() => setImportError(null)}>
             <X size={12} />
           </button>
         </div>
@@ -526,7 +768,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       {importSuccess && (
         <div className={styles.successBanner}>
           <span>{importSuccess}</span>
-          <button className={styles.bannerClose} onClick={() => setImportSuccess(null)}>
+          <button type="button" className={styles.bannerClose} onClick={() => setImportSuccess(null)}>
             <X size={12} />
           </button>
         </div>
@@ -534,63 +776,98 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
 
       <div className={styles.filters}>
         <button
-          className={`${styles.filterButton} ${filterType === 'all' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'all'}
           onClick={() => setFilterType('all')}
         >
           All <span className={styles.filterCount}>{counts.all}</span>
         </button>
         <button
-          className={`${styles.filterButton} ${filterType === 'image' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'image'}
           onClick={() => setFilterType('image')}
         >
           <ImageIcon size={14} /> Images <span className={styles.filterCount}>{counts.image}</span>
         </button>
         <button
-          className={`${styles.filterButton} ${filterType === 'video' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'video'}
           onClick={() => setFilterType('video')}
         >
           <Video size={14} /> Videos <span className={styles.filterCount}>{counts.video}</span>
         </button>
         <button
-          className={`${styles.filterButton} ${filterType === 'audio' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'audio'}
           onClick={() => setFilterType('audio')}
         >
           <Music size={14} /> Audio <span className={styles.filterCount}>{counts.audio}</span>
         </button>
         <button
-          className={`${styles.filterButton} ${filterType === 'text' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'text'}
           onClick={() => setFilterType('text')}
         >
           <FileText size={14} /> Text <span className={styles.filterCount}>{counts.text}</span>
         </button>
         <button
-          className={`${styles.filterButton} ${filterType === 'templates' ? styles.filterActive : ''}`}
+          type="button"
+          className={styles.filterButton}
+          aria-pressed={filterType === 'templates'}
           onClick={() => setFilterType('templates')}
         >
           <FileText size={14} /> Templates <span className={styles.filterCount}>{counts.templates}</span>
         </button>
 
-        <label className={styles.filterSelectLabel}>
-          Sort
-          <select
-            className={styles.filterSelect}
-            value={`${sortBy}:${sortOrder}`}
-            onChange={(e) => {
-              const [newSortBy, newSortOrder] = e.target.value.split(':') as [string, string];
-              setSortBy(newSortBy as typeof sortBy);
-              setSortOrder(newSortOrder as typeof sortOrder);
-            }}
+        <div className={styles.filtersTrailing}>
+          <button
+            type="button"
+            className={styles.filterButton}
+            aria-pressed={groupByProject}
+            onClick={() => setGroupByProject((v) => !v)}
+            title={groupByProject ? 'Organized by project & path (click for flat grid)' : 'Flat grid (click to organize by project & path)'}
           >
-            <option value="modifiedAt:desc">Newest</option>
-            <option value="modifiedAt:asc">Oldest</option>
-            <option value="name:asc">Name (A-Z)</option>
-            <option value="name:desc">Name (Z-A)</option>
-            <option value="size:desc">Largest</option>
-            <option value="size:asc">Smallest</option>
-            <option value="createdAt:desc">Created (newest)</option>
-            <option value="createdAt:asc">Created (oldest)</option>
-          </select>
-        </label>
+            {groupByProject ? <Layers size={13} /> : <LayoutGrid size={13} />}
+            <span>{groupByProject ? 'By project & path' : 'Flat view'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.importToolbarBtn}
+            onClick={handleImportClick}
+            disabled={importing}
+          >
+            {importing ? <Loader2 size={13} className={styles.spinner} /> : <Plus size={13} />}
+            <span>{importing ? 'Importing…' : 'Import Asset'}</span>
+          </button>
+
+          <label className={styles.filterSelectLabel}>
+            Sort
+            <select
+              className={styles.filterSelect}
+              value={`${sortBy}:${sortOrder}`}
+              onChange={(e) => {
+                const [newSortBy, newSortOrder] = e.target.value.split(':') as [string, string];
+                setSortBy(newSortBy as typeof sortBy);
+                setSortOrder(newSortOrder as typeof sortOrder);
+              }}
+            >
+              <option value="modifiedAt:desc">Newest</option>
+              <option value="modifiedAt:asc">Oldest</option>
+              <option value="name:asc">Name (A-Z)</option>
+              <option value="name:desc">Name (Z-A)</option>
+              <option value="size:desc">Largest</option>
+              <option value="size:asc">Smallest</option>
+              <option value="createdAt:desc">Created (newest)</option>
+              <option value="createdAt:asc">Created (oldest)</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       <div className={styles.templateLeaderboard}>
@@ -618,190 +895,95 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
         )}
       </div>
 
-      <div className={styles.grid}>
-        <button
-          className={styles.importCard}
-          onClick={handleImportClick}
-          disabled={importing}
-        >
-          {importing ? (
-            <Loader2 size={28} className={styles.spinner} />
-          ) : (
-            <Plus size={28} />
-          )}
-          <span>{importing ? 'Importing...' : 'Import Asset'}</span>
-          <span className={styles.importHint}>Images, Videos, Audio, Text</span>
-        </button>
+      {groupByProject ? (
+        <div className={styles.groupsList}>
+          {groupedAssets.map((group) => {
+            const isCollapsed = collapsedGroups.has(group.id);
+            const singleSub = group.subpaths.length === 1 ? group.subpaths[0] : null;
+            const headerPath = singleSub && singleSub.path !== group.canonicalPath
+              ? singleSub.displayPath
+              : group.displayPath;
 
-        {filteredAssets.map((asset, index) => {
-          const meta = asset.metadata;
-          const isTemplate = asset.type === 'prompt' && !!asset.metadata?.templateId;
-          const typeColor = isTemplate ? '#ec4899' : (TYPE_COLORS[asset.type] || '#6b7280');
-          const variationCount = meta?.variationIds?.length || 0;
-          const unassigned = asset.placeLabel === 'No project';
-          const projectIds = meta?.projectIds || [];
-          const fileSize = meta?.fileSize || asset.size || 0;
-          const folder = parentFolder(asset.path || '');
-          const folderReady = Boolean(folder && findNodeByPath(folder));
-          const projectNames = [...new Set([
-            ...projectIds.map((id) => allProjects.get(id) || projectCards.find((project) => project.id === id)?.name),
-            !unassigned && asset.placeDetail && asset.placeDetail !== 'Not on a current project' ? asset.placeDetail : undefined,
-          ].filter((name): name is string => Boolean(name)))];
-          const chipLabel = unassigned
-            ? 'No project'
-            : asset.placeLabel === 'Canvas'
-              ? 'Canvas'
-              : (asset.placeDetail || asset.placeLabel);
-          const placeButtonLabel = unassigned
-            ? 'Not on a current project'
-            : folderReady && folder
-              ? folderTitle(folder)
-              : (asset.placeDetail || asset.placeLabel);
-          const extraProjects = projectNames.filter((name) => name !== placeButtonLabel);
-          const isSelected = selected.has(asset.id);
-          const menuTargets = isSelected && selected.size > 1
-            ? filteredAssets.filter((item) => selected.has(item.id))
-            : [asset];
-
-          return (
-            <div
-              key={asset.id}
-              className={`${styles.assetCard} ${isSelected ? styles.assetCardSelected : ''}`}
-              onClick={(event) => toggleSelected(asset.id, index, event.shiftKey)}
-            >
-              <label className={styles.selectPlate} onClick={(event) => event.stopPropagation()}>
-                <input
-                  type="checkbox"
-                  className={styles.selectBox}
-                  checked={isSelected}
-                  aria-label={`Select ${asset.name}`}
-                  onChange={(event) => toggleSelected(asset.id, index, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)}
-                />
-              </label>
-              <div className={styles.assetThumbnail}>
-                {asset.thumbnail ? (
-                  <img src={asset.thumbnail} alt={asset.name} loading="lazy" />
-                ) : (
-                  <div className={styles.assetPlaceholder}>
-                    {getIconForType(asset.type)}
-                  </div>
-                )}
-
-                {meta?.duration != null && meta.duration > 0 && (
-                  <span className={styles.durationBadge}>
-                    {formatDuration(meta.duration)}
-                  </span>
-                )}
-
-                <div className={styles.badgeRow}>
-                  <span className={styles.typeBadge} style={{ background: typeColor }}>
-                    {isTemplate ? 'TEMPLATE' : asset.type.toUpperCase()}
-                  </span>
-                  <span
-                    className={styles.sourceChip}
-                    style={{
-                      borderColor: unassigned ? '#f59e0b' : `${typeColor}99`,
-                      color: unassigned ? '#f59e0b' : '#fff',
-                      background: 'rgba(0, 0, 0, 0.62)',
-                    }}
-                    title={chipLabel}
-                  >
-                    {chipLabel}
-                  </span>
-                </div>
-
-                <div className={styles.cornerTools}>
-                  <span className={styles.fileKindBadge}>{fileKindLabel(asset)}</span>
+            return (
+              <section key={group.id} className={styles.groupSection} data-kind={group.kind}>
+                <div className={styles.groupHeader}>
                   <button
                     type="button"
-                    className={styles.moreButton}
-                    data-asset-menu=""
-                    aria-label={`Actions for ${asset.name}`}
-                    aria-expanded={menuId === asset.id}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setTransferOpen(false);
-                      setMenuId((current) => current === asset.id ? null : asset.id);
-                    }}
+                    className={styles.groupToggle}
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleGroupCollapsed(group.id)}
                   >
-                    <MoreVertical size={14} />
+                    <span className={styles.groupChev} aria-hidden="true">
+                      {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                    </span>
+                    <span className={styles.groupIcon} aria-hidden="true">
+                      {group.kind === 'project'
+                        ? <FolderOpen size={14} />
+                        : group.kind === 'workspace'
+                          ? <HardDrive size={14} />
+                          : <Folder size={14} />}
+                    </span>
+                    <span className={styles.groupTitle}>{group.title}</span>
+                    <code className={styles.groupPath} title={headerPath}>{headerPath}</code>
+                    <span className={styles.groupCount}>
+                      {group.assets.length} {group.assets.length === 1 ? 'asset' : 'assets'}
+                    </span>
                   </button>
+                  {group.projectId && (
+                    <button
+                      type="button"
+                      className={styles.groupOpenProject}
+                      onClick={() => void router.push(`/project/${group.projectId}`)}
+                      title={`Open project ${group.title}`}
+                    >
+                      <ExternalLink size={12} />
+                      <span>Open</span>
+                    </button>
+                  )}
                 </div>
-                {menuId === asset.id && (
-                  <div className={styles.cardMenu} data-asset-menu="" role="menu">
-                    <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setMenuId(null); openFolder(asset); }}>
-                      <FolderOpen size={13} /> Open folder
-                    </button>
-                    <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); setMenuId(null); setSelected(new Set(menuTargets.map((item) => item.id))); setTransferOpen(true); }}>
-                      <FolderInput size={13} /> Transfer{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
-                    </button>
-                    <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); copyAssets(menuTargets); }}>
-                      <Copy size={13} /> Copy{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
-                    </button>
-                    <button type="button" role="menuitem" className={styles.menuDanger} onClick={(event) => { event.stopPropagation(); deleteAssets(menuTargets); }}>
-                      <Trash2 size={13} /> Delete{menuTargets.length > 1 ? ` ${menuTargets.length}` : ''}
-                    </button>
-                  </div>
+
+                {!isCollapsed && (
+                  group.subpaths.length > 1 ? (
+                    <div className={styles.subpathList}>
+                      {group.subpaths.map((sub) => (
+                        <div key={sub.path} className={styles.subpathBlock}>
+                          <div className={styles.subpathHeader}>
+                            <Folder size={12} />
+                            <span className={styles.subpathLabel}>{sub.label}</span>
+                            <code className={styles.subpathPath}>{sub.displayPath}</code>
+                            <span className={styles.subpathCount}>{sub.assets.length}</span>
+                          </div>
+                          <div className={styles.grid}>
+                            {sub.assets.map((asset) => renderAssetCard(asset))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className={styles.grid}>
+                      {group.assets.map((asset) => renderAssetCard(asset))}
+                    </div>
+                  )
                 )}
-
-              </div>
-
-              <div className={styles.assetInfo}>
-                <h3 className={styles.assetName} title={asset.name}>
-                  {asset.name}
-                </h3>
-
-                <div className={styles.assetMeta}>
-                  {meta?.width && meta?.height ? (
-                    <span className={styles.metaChip}>{meta.width}&times;{meta.height}</span>
-                  ) : null}
-                  {fileSize > 0 && (
-                    <span className={styles.metaChip}>{formatFileSize(fileSize)}</span>
-                  )}
-                  {variationCount > 1 && (
-                    <span className={styles.metaChip}>{variationCount} versions</span>
-                  )}
-                  {isTemplate && (
-                    <>
-                      <span className={styles.metaChip} title="Template popularity"><Flame size={10} /> {meta?.templateUsageCount || 0}</span>
-                      <span className={styles.metaChip} title="Template downloads"><Download size={10} /> {meta?.templateDownloads || 0}</span>
-                    </>
-                  )}
-                </div>
-
-                <div className={styles.projectsRow}>
-                  <button
-                    type="button"
-                    className={styles.folderButton}
-                    title={folderReady && folder ? `Open ${folder}` : unassigned ? 'Open the files that are not on a project' : 'Open the project'}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openFolder(asset);
-                    }}
-                  >
-                    <FolderOpen size={12} />
-                    <span>{placeButtonLabel}</span>
-                  </button>
-                </div>
-                {extraProjects.length > 0 && (
-                  <div className={styles.projectTags}>
-                    {extraProjects.map((name) => (
-                      <span key={name} className={styles.projectTag}>{name}</span>
-                    ))}
-                  </div>
-                )}
-
-                <div className={styles.assetFooter}>
-                  <span className={styles.timeAgo}>
-                    <Clock size={11} />
-                    {relativeTime(asset.modifiedAt)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className={styles.grid}>
+          <button
+            type="button"
+            className={styles.importCard}
+            onClick={handleImportClick}
+            disabled={importing}
+          >
+            {importing ? <Loader2 size={28} className={styles.spinner} /> : <Plus size={28} />}
+            <span>{importing ? 'Importing...' : 'Import Asset'}</span>
+            <span className={styles.importHint}>Images, Videos, Audio, Text</span>
+          </button>
+          {filteredAssets.map((asset) => renderAssetCard(asset))}
+        </div>
+      )}
 
       {selected.size > 0 && (
         <div className={styles.selectionBar} data-transfer="">
@@ -809,10 +991,10 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
           <button type="button" onClick={() => setTransferOpen((open) => !open)}>
             <FolderInput size={13} /> Transfer
           </button>
-          <button type="button" onClick={() => copyAssets(filteredAssets.filter((asset) => selected.has(asset.id)))}>
+          <button type="button" onClick={() => copyAssets(visualAssets.filter((asset) => selected.has(asset.id)))}>
             <Copy size={13} /> Copy
           </button>
-          <button type="button" className={styles.menuDanger} onClick={() => deleteAssets(filteredAssets.filter((asset) => selected.has(asset.id)))}>
+          <button type="button" className={styles.menuDanger} onClick={() => deleteAssets(visualAssets.filter((asset) => selected.has(asset.id)))}>
             <Trash2 size={13} /> Delete
           </button>
           <button type="button" onClick={() => { setSelected(new Set()); setTransferOpen(false); }}>
@@ -826,7 +1008,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
                   key={folder.path}
                   type="button"
                   role="menuitem"
-                  onClick={() => transferAssets(filteredAssets.filter((asset) => selected.has(asset.id)), folder.path)}
+                  onClick={() => transferAssets(visualAssets.filter((asset) => selected.has(asset.id)), folder.path)}
                 >
                   {folder.label}
                 </button>
@@ -839,10 +1021,26 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       {filteredAssets.length === 0 && !importing && (
         <div className={styles.empty}>
           <HardDrive size={40} strokeWidth={1} />
-          <p>No assets yet</p>
+          <p>{isCustomPath ? 'No assets in this path' : 'No assets yet'}</p>
           <span className={styles.emptyHint}>
-            Click <strong>Import Asset</strong> to add images, videos, audio, or text files.
+            {isCustomPath
+              ? `No assets match ${normalizePathInput(globalPath)}. Return to /projects/ or import new assets.`
+              : <>Click <strong>Import Asset</strong> to add images, videos, audio, or text files.</>}
           </span>
+          <div className={styles.emptyActions}>
+            <button type="button" className={styles.importToolbarBtn} onClick={handleImportClick}>
+              <Plus size={14} /> Import Asset
+            </button>
+            {isCustomPath && (
+              <button
+                type="button"
+                className={styles.filterButton}
+                onClick={() => useDashboardStore.getState().resetGlobalPath()}
+              >
+                Return to /projects/
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

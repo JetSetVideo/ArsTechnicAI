@@ -31,7 +31,7 @@ export const ColorPanel: React.FC = () => {
           aria-label={t('color.primary')} onChange={(e) => engine.setColor(e.target.value)} />
         <label className={styles.fieldWide}>
           <span className={styles.fieldLabel}>{t('color.hex')}</span>
-          <input className={styles.input} value={hex} spellCheck={false} onChange={(e) => setHex(e.target.value)}
+          <input className={`gn-input ${styles.input}`} value={hex} spellCheck={false} onChange={(e) => setHex(e.target.value)}
             onBlur={(e) => commitHex(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitHex((e.target as HTMLInputElement).value); }} />
         </label>
       </section>

@@ -11,6 +11,7 @@ import { drawSwatch } from '@/lib/draw/ui/swatch';
 import { useStudio } from '@/lib/draw/ui/useStudio';
 import { pick } from '@/lib/draw/i18n';
 import { CurveEditor } from './CurveEditor';
+import { Slider } from '@/components/ui/primitives';
 import styles from './DrawingStudio.module.css';
 
 const ESSENTIALS = ['size', 'opacity', 'flow', 'hardness', 'smoothing.streamline'];
@@ -36,14 +37,12 @@ export const ParamControl: React.FC<{ spec: BrushParamSpec; brush: BrushParams }
     const toSlider = (x: number) => (isSize ? Math.round(Math.log(x) / Math.log(1000) * 1000) : x);
     const fromSlider = (x: number) => (isSize ? Math.max(1, Math.round(Math.exp((x / 1000) * Math.log(1000)))) : x);
     return (
-      <div className={styles.field} title={help}>
-        <label className={styles.fieldLabel} htmlFor={id}>{label}</label>
-        <input id={id} type="range" className={styles.range} min={isSize ? 0 : spec.min} max={isSize ? 1000 : spec.max} step={isSize ? 1 : spec.step}
-          value={toSlider(v)} aria-valuetext={fmt(v, spec)} aria-describedby={`${id}-h`} data-param={spec.path}
-          onChange={(e) => engine.setBrushParam(spec.path, fromSlider(Number(e.target.value)))} />
-        <span className={styles.fieldValue}>{fmt(v, spec)}</span>
+      <>
+        <Slider id={id} label={label} title={help} min={isSize ? 0 : spec.min} max={isSize ? 1000 : spec.max} step={isSize ? 1 : spec.step}
+          value={toSlider(v)} format={(x) => fmt(fromSlider(x), spec)} aria-describedby={`${id}-h`} data-param={spec.path} fieldClassName={styles.sliderField}
+          onChange={(x) => engine.setBrushParam(spec.path, fromSlider(x))} />
         <span id={`${id}-h`} className={styles.srOnly}>{help}</span>
-      </div>
+      </>
     );
   }
   if (spec.kind === 'toggle') {
@@ -51,7 +50,7 @@ export const ParamControl: React.FC<{ spec: BrushParamSpec; brush: BrushParams }
     return (
       <div className={styles.fieldWide} title={help}>
         <span className={styles.fieldLabel} id={`${id}-l`}>{label}</span>
-        <button type="button" className={styles.chip} aria-pressed={on} aria-labelledby={`${id}-l`} data-param={spec.path}
+        <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={on} aria-labelledby={`${id}-l`} data-param={spec.path}
           onClick={() => engine.setBrushParam(spec.path, !on)}>{on ? t('brush.on') : t('brush.off')}</button>
       </div>
     );
@@ -60,7 +59,7 @@ export const ParamControl: React.FC<{ spec: BrushParamSpec; brush: BrushParams }
     return (
       <div className={styles.fieldWide} title={help}>
         <label className={styles.fieldLabel} htmlFor={id}>{label}</label>
-        <select id={id} className={styles.select} value={String(value)} data-param={spec.path} onChange={(e) => engine.setBrushParam(spec.path, e.target.value)}>
+        <select id={id} className={`gn-input ${styles.input}`} value={String(value)} data-param={spec.path} onChange={(e) => engine.setBrushParam(spec.path, e.target.value)}>
           {(spec.options ?? []).map((o) => <option key={o.value} value={o.value}>{pick(o.label, locale)}</option>)}
         </select>
       </div>
@@ -99,7 +98,7 @@ export const BrushPanel: React.FC = () => {
   return (
     <div className={styles.panelBody} data-testid="brush-panel">
       <div className={styles.row2}>
-        <strong style={{ fontSize: 'var(--gn-size-md)' }} data-testid="brush-name">{brush!.name}</strong>
+        <strong className={styles.brushName} data-testid="brush-name">{brush!.name}</strong>
         {brush!.inspiredBy && <span className={styles.help}>{t('brush.inspired', { name: brush!.inspiredBy })}</span>}
       </div>
       <canvas ref={previewRef} className={styles.preview} aria-label={t('brush.preview')} role="img" data-testid="brush-preview" />
@@ -119,8 +118,8 @@ export const BrushPanel: React.FC = () => {
         );
       })}
       <div className={styles.row2}>
-        <button type="button" className={styles.btn} onClick={() => engine.resetBrush()}><RotateCcw size={14} /> {t('brush.reset')}</button>
-        <button type="button" className={styles.btn} onClick={saveAs}><Save size={14} /> {t('brush.saveAs')}</button>
+        <button type="button" className={`gn-btn ${styles.btn}`} onClick={() => engine.resetBrush()}><RotateCcw size={14} /> {t('brush.reset')}</button>
+        <button type="button" className={`gn-btn ${styles.btn}`} onClick={saveAs}><Save size={14} /> {t('brush.saveAs')}</button>
       </div>
     </div>
   );

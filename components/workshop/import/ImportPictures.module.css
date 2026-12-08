@@ -1,0 +1,127 @@
+/* Import chooser (portal over the app) + import node inspector panel. Workshop dark glass. */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: rgba(4, 4, 10, 0.62);
+  backdrop-filter: blur(4px);
+}
+.dialog {
+  width: min(920px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 16px;
+  background: rgba(13, 13, 25, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  color: #e8e8f5;
+}
+.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.title { font-size: 0.95rem; font-weight: 700; }
+.sub { font-size: 0.7rem; color: #9a9ab4; margin-top: 3px; }
+.sub b { color: #e8e8f5; font-weight: 600; }
+.close {
+  border: none; background: rgba(255, 255, 255, 0.06); color: #c9c9de; border-radius: 8px;
+  width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer;
+}
+.close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.bar { display: flex; align-items: center; gap: 6px; }
+.count { margin-left: auto; font-size: 0.66rem; color: #9a9ab4; }
+.count b { color: #fff; }
+
+.grid {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 8px;
+  padding: 2px;
+}
+.tile {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 10px;
+  overflow: hidden;
+  padding: 0;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.04);
+  border: 2px solid transparent;
+  opacity: 0.45;
+  transition: opacity 0.12s, border-color 0.12s;
+}
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tileOn { opacity: 1; border-color: #00d4aa; }
+.tile:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.check {
+  position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; border-radius: 5px;
+  display: grid; place-items: center; color: #04241e;
+  background: rgba(0, 0, 0, 0.45); border: 1.5px solid rgba(255, 255, 255, 0.8);
+}
+.tileOn .check { background: #00d4aa; border-color: #00d4aa; }
+.name {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 6px 4px;
+  font-size: 0.58rem; color: #fff; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+}
+.warn { font-size: 0.66rem; color: #fbbf24; line-height: 1.4; word-break: break-word; }
+.foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.progress {
+  position: relative; flex: 1; height: 22px; border-radius: 6px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+.progress > span { position: absolute; inset: 0 auto 0 0; background: rgba(0, 212, 170, 0.35); transition: width 0.2s; }
+.progress > em { position: relative; font-style: normal; font-size: 0.64rem; line-height: 22px; padding-left: 8px; color: #e8e8f5; }
+
+/* Inspector panel */
+.panel { display: flex; flex-direction: column; gap: 6px; }
+.row { display: flex; align-items: center; gap: 5px; }
+.dropHint {
+  display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 12px 8px;
+  border-radius: 8px; border: 1px dashed rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.03);
+  color: #9a9ab4; font-size: 0.62rem; cursor: pointer;
+}
+.dropHint:hover { color: #fff; border-color: rgba(255, 255, 255, 0.35); }
+.panelGrid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; max-height: 280px; overflow: auto; padding: 1px;
+}
+.thumb { position: relative; aspect-ratio: 1; border-radius: 7px; overflow: hidden; border: 2px solid transparent; }
+.thumbOn { border-color: var(--stage-color, #00d4aa); }
+.thumbPick { all: unset; display: block; width: 100%; height: 100%; cursor: pointer; }
+.thumbPick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumbDel {
+  position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; border-radius: 5px; border: none;
+  display: grid; place-items: center; cursor: pointer; color: #fff; background: rgba(0, 0, 0, 0.6); opacity: 0;
+}
+.thumb:hover .thumbDel, .thumbDel:focus-visible { opacity: 1; }
+.thumbName {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 7px 4px 2px; pointer-events: none;
+  font-size: 0.5rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
+}
+.next { font-size: 0.6rem; line-height: 1.45; color: #9a9ab4; padding: 6px 7px; border-radius: 7px; background: rgba(255, 255, 255, 0.04); }
+.next b { color: #e8e8f5; }
+.dot {
+  display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: -1px;
+  background: #a855f7; box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.3);
+}
+
+/* Card (empty import node) */
+.cardEmpty {
+  width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+  color: #8a8aa6; font-size: 0.62rem; cursor: pointer;
+}
+.cardEmpty:hover { color: #e8e8f5; }
+.cardButtons { display: flex; gap: 5px; }
+.cardAdd {
+  position: absolute; right: 8px; top: 8px; z-index: 3; display: inline-flex; align-items: center; gap: 3px;
+  padding: 3px 7px; border: none; border-radius: 999px; background: rgba(0, 0, 0, 0.55); color: #fff;
+  font-size: 0.58rem; cursor: pointer;
+}
+.cardAdd:hover { background: rgba(0, 0, 0, 0.8); }

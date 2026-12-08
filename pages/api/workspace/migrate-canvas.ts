@@ -1,5 +1,6 @@
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
+import { readJsonSafe } from '@/lib/storage/readJsonSafe';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import fs from 'fs/promises';
 import path from 'path';
@@ -43,14 +44,6 @@ interface LegacyCanvasItem {
     generatedAt?: number;
     [key: string]: unknown;
   };
-}
-
-async function readJsonSafe<T>(filePath: string): Promise<T | null> {
-  try {
-    return JSON.parse(await fs.readFile(filePath, 'utf-8')) as T;
-  } catch {
-    return null;
-  }
 }
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {

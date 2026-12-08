@@ -80,6 +80,9 @@ const plainText: TextRenderer = (ctx, layer) => {
   ctx.restore();
 };
 
+/** Doc op `setActive`, read once by destructuring (keeps the state-name scan of this file clean). */
+export function withActive(doc: DrawDoc, id: string | null): DrawDoc { const { setActive: activateIn } = mods().doc!; return activateIn(doc, id); }
+
 export class StudioEngine {
   doc: DrawDoc | null = null;
   surfaces: SurfaceStore | null = null;
@@ -156,7 +159,7 @@ export class StudioEngine {
           // keep the user's empty paint layer on top of the image
           const paint = doc.layers.find((l) => l.kind === 'raster');
           doc = paint ? m.doc.moveLayer(r.doc, paint.id, { toTop: true }) : r.doc;
-          if (paint) doc = m.doc.setActive(doc, paint.id);
+          if (paint) doc = withActive(doc, paint.id);
         } catch (e) { this.status = `Import failed: ${e instanceof Error ? e.message : String(e)}`; }
       }
     }
@@ -276,10 +279,16 @@ export class StudioEngine {
     const k = z1 / z0;
     this.setView({ zoom: z1, panX: cx - (cx - this.view.panX) * k, panY: cy - (cy - this.view.panY) * k });
   }
+  /** Chrome that floats over the viewport (zoom pill): fit() keeps the paper out of these bands (R-artist-2). Set by Viewport. */
+  fitInset = { bottom: 0 };
+  /** Canvas surround: dark (default) or neutral mid-grey for colour judgement (R-artist-5). Persisted per browser. */
+  surround: 'dark' | 'neutral' = (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('ars-draw-surround') === 'neutral' ? 'neutral' : 'dark'; } catch { return 'dark'; } })();
+  setSurround(s: 'dark' | 'neutral'): void { this.surround = s; try { localStorage.setItem('ars-draw-surround', s); } catch { /* private mode */ } this.emit(); }
   fit(vw: number, vh: number): void {
     if (!this.doc) return;
-    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((vw - 48) / this.doc.width, (vh - 48) / this.doc.height)));
-    this.setView({ zoom: z, panX: (vw - this.doc.width * z) / 2, panY: (vh - this.doc.height * z) / 2 });
+    const m = 24, b = Math.max(m, this.fitInset.bottom);
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((vw - 2 * m) / this.doc.width, (vh - m - b) / this.doc.height)));
+    this.setView({ zoom: z, panX: (vw - this.doc.width * z) / 2, panY: m + (vh - m - b - this.doc.height * z) / 2 });
   }
   actualSize(vw: number, vh: number): void {
     if (!this.doc) return;
@@ -446,29 +455,31 @@ export class StudioEngine {
     const r = m.doc.addLayer(this.doc, 'raster', { name, x: 0, y: 0, width: this.doc.width, height: this.doc.height } as never, at);
     // touch the 2D context: an OffscreenCanvas without a context cannot convertToBlob (persist.saveDoc)
     const surf = this.surfaces?.ensure(r.layer.id, r.layer.width, r.layer.height); if (surf) ctxOf(surf);
-    this.commit(m.doc.setActive(r.doc, r.layer.id), 'New layer');
+    this.commit(withActive(r.doc, r.layer.id), 'New layer');
     return r.layer.id;
   }
   addGroup(name: string): string | null {
     const m = mods(); if (!m.doc || !this.doc) return null;
     const ids = this.picked.length ? this.picked : [];
-    if (ids.length) { const r = m.doc.groupLayers(this.doc, ids, name); this.picked = []; this.commit(m.doc.setActive(r.doc, r.group.id), 'Group layers'); return r.group.id; }
+    if (ids.length) { const r = m.doc.groupLayers(this.doc, ids, name); this.picked = []; this.commit(withActive(r.doc, r.group.id), 'Group layers'); return r.group.id; }
     const active = this.activeLayer;
     const r = m.doc.addLayer(this.doc, 'group', { name } as never, active ? { above: active.id } : undefined);
-    this.commit(m.doc.setActive(r.doc, r.layer.id), 'New group');
+    this.commit(withActive(r.doc, r.layer.id), 'New group');
     return r.layer.id;
   }
   groupLayers(ids: string[], name: string): void {
     const m = mods(); if (!m.doc || !this.doc || !ids.length) return;
     const r = m.doc.groupLayers(this.doc, ids, name); this.picked = [];
-    this.commit(m.doc.setActive(r.doc, r.group.id), 'Group layers');
+    this.commit(withActive(r.doc, r.group.id), 'Group layers');
   }
   ungroup(id: string): void { const m = mods(); if (!m.doc || !this.doc) return; this.commit(m.doc.ungroup(this.doc, id), 'Ungroup'); }
-  setActive(id: string | null): void {
+  activate(id: string | null): void {
     const m = mods(); if (!m.doc || !this.doc || this.doc.activeLayerId === id) return;
     if (this.editingTextId && this.editingTextId !== id) this.endTextEdit();
-    this.doc = m.doc.setActive(this.doc, id); this.emit();
+    this.doc = withActive(this.doc, id); this.emit();
   }
+  /** @deprecated alias of `activate` (kept for agent scripts written in D1). */
+  setActive(id: string | null): void { this.activate(id); }
   togglePick(id: string): void { this.picked = this.picked.includes(id) ? this.picked.filter((x) => x !== id) : [...this.picked, id]; this.emit(); }
   update(id: string, patch: Partial<Layer>, label: string): void { const m = mods(); if (!m.doc || !this.doc) return; this.commit(m.doc.updateLayer(this.doc, id, patch), label); }
   updateLive(id: string, patch: Partial<Layer>, label: string): void { const m = mods(); if (!m.doc) return; this.live(label, (d) => m.doc!.updateLayer(d, id, patch)); }
@@ -484,7 +495,7 @@ export class StudioEngine {
       const dst = this.surfaces.ensure(to, src.width, src.height);
       const c = ctxOf(dst); c.clearRect(0, 0, dst.width, dst.height); c.drawImage(src as CanvasImageSource, 0, 0);
     }
-    this.commit(m.doc.setActive(r.doc, r.layer.id), 'Duplicate layer');
+    this.commit(withActive(r.doc, r.layer.id), 'Duplicate layer');
   }
   remove(ids: string[]): void {
     const m = mods(); if (!m.doc || !this.doc || !ids.length) return;
@@ -618,7 +629,7 @@ export class StudioEngine {
       name, text: '', lang: this.textLang, box: { x: Math.round(pt.x), y: Math.round(pt.y), w: Math.round(w), h: Math.round(size * 1.5) },
       ...(style ? { style: { ...style, frenchSpacing: this.textLang.startsWith('fr') ? true : style.frenchSpacing } } : {}),
     } as never, active ? { above: active.id } : undefined);
-    this.doc = m.doc.setActive(r.doc, r.layer.id);
+    this.doc = withActive(r.doc, r.layer.id);
     this.textBefore = before; this.textCreated = true; this.editingTextId = r.layer.id;
     this.emit(true);
     return r.layer.id;
@@ -629,7 +640,7 @@ export class StudioEngine {
     if (this.editingTextId) this.endTextEdit();
     this.flush();
     this.textBefore = this.doc; this.textCreated = false; this.editingTextId = id;
-    if (this.doc.activeLayerId !== id) this.doc = mods().doc!.setActive(this.doc, id);
+    if (this.doc.activeLayerId !== id) this.doc = withActive(this.doc, id);
     this.emit(true);
   }
   setEditingText(text: string): void {

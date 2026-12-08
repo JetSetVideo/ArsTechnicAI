@@ -1,5 +1,5 @@
-/** A bullseye stays readable at six slices. Anything past that opens from More. */
-export const WHEEL_MAX_SLICES = 6;
+/** One slice per workshop group. A tenth group would open from More. */
+export const WHEEL_MAX_SLICES = 9;
 
 export interface WheelOption {
   id: string;
@@ -231,14 +231,70 @@ function chooseArc(
   return boxes;
 }
 
-/** Choices follow a curve centered on the outer middle of the open slice. */
-export function optionBoxes(mid: number, count: number, space?: MenuSpace): OptionBox[] {
+function alongRadius(angle: number): number {
+  return (OPTION_W / 2) * Math.abs(Math.cos(angle)) + (OPTION_H / 2) * Math.abs(Math.sin(angle));
+}
+
+/** Stack chips outward along one ray, clear of the wheel and of chips already placed. */
+function stackOnRay(angle: number, count: number, obstacles: OptionBox[]): OptionBox[] {
+  const boxes: OptionBox[] = [];
+  let radius = hugRadius(angle);
+  for (let index = 0; index < count; index += 1) {
+    let extra = 0;
+    let box = boxAt(angle, radius);
+    while (extra < 220 && (hitsCircle(box) || obstacles.some((other) => overlaps(box, other)) || boxes.some((other) => overlaps(box, other)))) {
+      extra += 6;
+      box = boxAt(angle, radius + extra);
+    }
+    boxes.push(box);
+    radius = radius + extra + alongRadius(angle) + OPTION_GAP + alongRadius(angle);
+  }
+  return boxes;
+}
+
+/**
+ * Choices sit on the two sides of the open slice, split as evenly as the
+ * screen allows. A single choice stays on the nose of the slice.
+ */
+function boxesOnSides(mid: number, count: number, span: number, space?: MenuSpace): OptionBox[] {
+  const half = Math.max(0.22, span / 2);
+  let leftCount = Math.ceil(count / 2);
+  let rightCount = count - leftCount;
+  const dir = space ? freeDirection(mid, space) : 1;
+  // The longer column goes to the side that has more room.
+  if (dir > 0 && rightCount < leftCount) {
+    rightCount = leftCount;
+    leftCount = count - rightCount;
+  }
+  const build = (shift: number) => {
+    const left = stackOnRay(mid + shift - half, leftCount, []);
+    const right = stackOnRay(mid + shift + half, rightCount, left);
+    const boxes: OptionBox[] = [];
+    for (let index = 0; index < leftCount; index += 1) boxes[index] = left[index];
+    for (let index = 0; index < rightCount; index += 1) boxes[leftCount + index] = right[index];
+    return boxes;
+  };
+  let boxes = build(0);
+  if (!space || overflow(boxes, space) === 0) return boxes;
+  for (let bias = 0.08; bias <= 0.64; bias += 0.08) {
+    const shifted = build(dir * bias);
+    if (overflow(shifted, space) === 0 && !blocked(shifted, [])) return shifted;
+    boxes = shifted;
+  }
+  return boxes;
+}
+
+/** Choices sit on the two sides of the open slice. `span` is that slice's angle. */
+export function optionBoxes(mid: number, count: number, space?: MenuSpace, span = (Math.PI * 2) / WHEEL_MAX_SLICES): OptionBox[] {
   if (count <= 0) return [];
+  if (count === 1) return chooseArc(mid, 1, (angle, pad) => hugRadius(angle) + pad, space, []);
+  const sided = boxesOnSides(mid, count, span, space);
+  if (!space || overflow(sided, space) === 0) return sided;
   return chooseArc(mid, count, (angle, pad) => hugRadius(angle) + pad, space, []);
 }
 
-export function optionBox(mid: number, index: number, count: number, space?: MenuSpace): OptionBox {
-  return optionBoxes(mid, count, space)[index];
+export function optionBox(mid: number, index: number, count: number, space?: MenuSpace, span?: number): OptionBox {
+  return optionBoxes(mid, count, space, span)[index];
 }
 
 /** The bridge is larger than the wheel so the pointer can leave the pie without the menu closing. */

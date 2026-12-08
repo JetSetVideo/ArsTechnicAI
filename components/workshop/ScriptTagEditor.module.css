@@ -1,0 +1,152 @@
+/* ScriptTagEditor — inline writing canvas with draggable/deletable @Script parent tags.
+   Rules: named transitions only; :hover gated to (hover: hover) and (pointer: fine); no outline: none. */
+
+.editorWrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 7px;
+  background: rgba(7, 7, 14, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+/* On canvas nodes, the outer card frame already carries selection focus — avoid nested double borders. */
+.editorWrap[data-variant="node"] {
+  border-color: transparent;
+  border-radius: 0 0 11px 11px;
+  background: rgba(6, 6, 13, 0.42);
+}
+
+.editorWrap[data-variant="node"]:focus-within {
+  border-color: transparent;
+  background: rgba(6, 6, 14, 0.62);
+}
+
+.editorWrap[data-variant="inspector"]:focus-within {
+  border-color: color-mix(in srgb, var(--stage-color, #818cf8) 65%, #fff);
+  background: rgba(9, 9, 18, 0.72);
+}
+
+/* Soft bottom fade when text overflows so lines are never harshly bisected without a scroll cue. */
+.editorWrap[data-overflow-bottom="true"]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 22px;
+  border-radius: 0 0 11px 11px;
+  background: linear-gradient(to bottom, rgba(7, 7, 15, 0), rgba(7, 7, 15, 0.94));
+  pointer-events: none;
+}
+
+.editorWrap[data-drop-active="true"] {
+  border-color: #818cf8;
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.45);
+}
+
+.surface {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 14px 7px 16px;
+  color: #e6e6f4;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.6875rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: 2px solid transparent;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.surfaceExpanded {
+  font-size: 0.75rem;
+  line-height: 1.6;
+  padding: 10px 12px;
+  min-height: 160px;
+  max-height: 280px;
+}
+
+.surface:empty::before {
+  content: attr(data-placeholder);
+  color: rgba(162, 162, 192, 0.48);
+  pointer-events: none;
+  font-style: normal;
+}
+
+.scriptTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: baseline;
+  margin: 1px 2px;
+  padding: 1px 6px 1px 7px;
+  border-radius: 999px;
+  background: rgba(129, 140, 248, 0.2);
+  border: 1px solid rgba(129, 140, 248, 0.55);
+  color: #c7d2fe;
+  font-family: var(--font-ui, system-ui, sans-serif);
+  font-size: 0.65625rem;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.scriptTag:active {
+  cursor: grabbing;
+}
+
+.scriptTagWords {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.5625rem;
+  font-weight: 500;
+  color: rgba(199, 210, 254, 0.75);
+}
+
+.scriptTagRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 1px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e0e7ff;
+  font-size: 0.6875rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.scriptTagRemove:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .scriptTag:hover {
+    background: rgba(129, 140, 248, 0.3);
+    border-color: rgba(165, 180, 252, 0.85);
+  }
+  .scriptTagRemove:hover {
+    background: rgba(239, 68, 68, 0.75);
+    color: #fff;
+  }
+}

@@ -10,8 +10,10 @@ import path from 'path';
 import { Readable } from 'stream';
 import { sha256HexSync, digestHex } from '../../lib/sync/sha256';
 import { bundleDigestInput, canonicalJson, assetRefsOf } from '../../lib/sync/bundle';
+import { isSafeAssetKey } from '../../lib/security/safePath';
 import { putBlob, hasBlob, blobPath, BlobError } from '../../lib/storage/blobStore';
 import { chooseFileName, safeFileName, mirrorAsset, mirrorProjectBundle, type ManifestEntry } from '../../lib/storage/oneDriveMirror';
+import { readJsonSafe } from '../../lib/storage/readJsonSafe';
 
 const nodeSha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 
@@ -84,6 +86,48 @@ describe('asset references', () => {
   it('deduplicates by asset id', () => {
     const refs = assetRefsOf({ fileState: { projectAssets: [asset('a1', '/generated/x.png'), asset('a1', '/generated/x.png')] } });
     expect(refs).toHaveLength(1);
+  });
+
+  it('accept/reject matches isSafeAssetKey for generated file names', () => {
+    const cases = [
+      'gen_a.png',
+      'a'.repeat(201),
+      'a'.repeat(202),
+      '..png',
+      'foo..bar.png',
+      'sub/dir.png',
+      '.hidden.png',
+      'has space.png',
+      'ok-file_1.PNG',
+    ];
+    for (const file of cases) {
+      const refs = assetRefsOf({
+        fileState: { projectAssets: [asset('k', `/generated/${file}`)] },
+      });
+      if (isSafeAssetKey(file)) {
+        expect(refs).toEqual([
+          expect.objectContaining({ assetId: 'k', urlPath: `/generated/${file}` }),
+        ]);
+      } else {
+        expect(refs).toEqual([]);
+      }
+    }
+  });
+});
+
+describe('readJsonSafe', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ars-rjs-')); });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  it('parses valid JSON and returns null for missing or malformed files', async () => {
+    const ok = path.join(dir, 'ok.json');
+    await fs.writeFile(ok, '{"a":1}');
+    expect(await readJsonSafe<{ a: number }>(ok)).toEqual({ a: 1 });
+    expect(await readJsonSafe(path.join(dir, 'missing.json'))).toBeNull();
+    const bad = path.join(dir, 'bad.json');
+    await fs.writeFile(bad, '{not-json');
+    expect(await readJsonSafe(bad)).toBeNull();
   });
 });
 

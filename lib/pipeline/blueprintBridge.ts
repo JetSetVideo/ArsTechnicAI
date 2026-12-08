@@ -21,6 +21,7 @@ export const WORKFLOW_ICONS: Record<string, string> = {
   'bp-relight': 'sun',
   'bp-remove-object': 'eraser',
   'bp-outpaint': 'proportions',
+  'bp-expand-pictures': 'proportions',
   'bp-upscale': 'maximize',
   'bp-color-grade': 'sliders',
   'bp-repair-portrait': 'wand',
@@ -274,20 +275,32 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'retouch',
       summary: 'Continue the scene past the original edges.',
-      honesty: 'AI Edit outpaints from the imported picture. The model widens the scene in a new image; it does not change the file’s pixel dimensions by a set factor.',
+      honesty: 'Expand Image places the imported picture on a 16:9 canvas and Nano Banana Pro paints the new space; the original pixels are laid back on top. The imported copy is the workshop’s 2048 px version, so the file is saved in the library — use Expand pictures to work from your folders at full size.',
       image: '/workflow-cards/outpaint.jpg',
     },
     nodes: [
       { key: 'src', type: 'image-import' },
-      { key: 'edit', type: 'image-edit', parameters: {
-        operation: 'outpaint',
-        instruction: 'Extend the scene beyond the original edges, left and right. Continue architecture, light, and ground. Leave the original subject untouched.',
-        strength: 0.8,
-      } },
+      { key: 'expand', type: 'image-expand', parameters: { size: 'ratio-16-9', fillMode: 'continue', saveTo: 'library' } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'image', to: 'expand', toPort: 'image' },
     ],
+  },
+  {
+    id: 'bp-expand-pictures',
+    name: 'Expand pictures',
+    description: 'Grow every picture in a folder to a new size and save each one beside its original.',
+    category: 'image',
+    card: {
+      group: 'retouch',
+      summary: 'Pick a folder, pick a size, get new files next to the old ones.',
+      honesty: 'Each picture is read at full size from its folder, centered on the new canvas (move or resize it in the inspector), outpainted by Nano Banana Pro, and saved as name_expanded_WxH beside it. Existing files are never replaced.',
+      image: '/workflow-cards/outpaint.jpg',
+    },
+    nodes: [
+      { key: 'expand', type: 'image-expand', parameters: { size: 'ratio-16-9', saveTo: 'same' } },
+    ],
+    links: [],
   },
   {
     id: 'bp-upscale',

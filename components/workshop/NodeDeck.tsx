@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { FileText, Pin, Trash2, X, Layers, GitCommitVertical, Info, Maximize2, Wand2 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useSettingsStore } from '@/stores';
 import { LayersPanelBody, VariantInfoBody, activeVariantOf } from './LayerSystem';
@@ -17,9 +19,10 @@ export const NodeDeck: React.FC<{ node: PipelineNode; below?: boolean }> = ({ no
   // All five are stable action functions — read via getState() rather than
   // subscribing, so an open deck doesn't re-render on unrelated store changes.
   const { selectVariant, removeVariant, pinVariant, toggleDeck, openEditor, resetNodePosition } = usePipelineStore.getState();
-  const { settings } = useSettingsStore();
+  const settings = useSettingsStore((s) => s.settings);
   const apiKey = settings.aiProvider.apiKeys?.GOOGLE_IMAGEN || settings.aiProvider.apiKey || '';
-  const [tab, setTab] = useState<DeckTab>(node.variants.some((v) => v.image) ? 'retouch' : 'variants');
+  const textOnly = isTextOnlyNode(PIPELINE_NODE_DEFS[node.type]);
+  const [tab, setTab] = useState<DeckTab>(!textOnly && node.variants.some((v) => v.image) ? 'retouch' : 'variants');
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const variant = activeVariantOf(node);
 
@@ -31,9 +34,11 @@ export const NodeDeck: React.FC<{ node: PipelineNode; below?: boolean }> = ({ no
       onWheel={(e) => e.stopPropagation()}
     >
       <div className={styles.deckTabs}>
-        <button className={`${styles.deckTab} ${tab === 'retouch' ? styles.deckTabActive : ''}`} onClick={() => setTab('retouch')}>
-          <Wand2 size={11} /> Retouch
-        </button>
+        {!textOnly && (
+          <button className={`${styles.deckTab} ${tab === 'retouch' ? styles.deckTabActive : ''}`} onClick={() => setTab('retouch')}>
+            <Wand2 size={11} /> Retouch
+          </button>
+        )}
         <button className={`${styles.deckTab} ${tab === 'layers' ? styles.deckTabActive : ''}`} onClick={() => setTab('layers')}>
           <Layers size={11} /> Layers
         </button>

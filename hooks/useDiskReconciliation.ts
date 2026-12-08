@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useFileStore } from '@/stores/fileStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { useProjectStore } from '@/stores/projectStore';
+import { useUserStore } from '@/stores/userStore';
 import { useProjectsStore } from '@/stores/projectsStore';
+import { WORKSPACE_ROOT_PATHS } from '@/constants/workspace';
+import { createSessionGuard, planAdoption, projectsToAdopt } from '@/lib/storage/reconcileRules';
 import { saveProjectWorkspaceState } from './useProjectSync';
 import type { Asset } from '@/types';
 import type { Blueprint } from '@/types/blueprint';
@@ -30,6 +32,8 @@ interface DiskAsset {
   url: string;
   sizeBytes: number;
   modifiedAt: number;
+  /** Owner recorded at generation time (pages/api/workspace/scan.ts); null = legacy. */
+  ownerProjectId?: string | null;
   meta?: DiskAssetMeta;
 }
 
@@ -64,20 +68,36 @@ interface DiskLoadResult {
  *
  * This hook fills in anything localStorage is missing.
  */
+// Once per browser-tab session, not per mount (AppShell mounts on every
+// /project/[id] visit): the workspace-wide restores run once, and each project's
+// adoption pass runs once. sessionStorage survives remounts and reloads in the tab.
+const sessionGuard = createSessionGuard(
+  typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined' ? window.sessionStorage : null,
+  'ars:disk-reconciled',
+);
+
 export function useDiskReconciliation() {
-  const hasRun = useRef(false);
+  // The project AppShell shows (userStore.currentProject) is the one whose
+  // folder fileStore.getProjectGeneratedPath() points at — the same source, so
+  // ownership and destination folder can never disagree.
+  const projectId = useUserStore((s) => s.currentProject.id);
 
   useEffect(() => {
-    if (hasRun.current) return;
-    hasRun.current = true;
-
-    void reconcile();
-  }, []);
+    const workspace = sessionGuard.claim('workspace');
+    // The project pass is claimed in reconcile(), once the scan is back and the
+    // project is confirmed still open: AppShell can mount one render before
+    // pages/project/[id] switches currentProject, and that stale id must not
+    // use up the real project's pass.
+    const project = !!projectId && !sessionGuard.done(`project:${projectId}`);
+    if (!workspace && !project) return;
+    void reconcile({ workspace });
+  }, [projectId]);
 }
 
-async function reconcile() {
-  const projectId = useProjectStore.getState().projectId;
-  const projectName = useProjectStore.getState().projectName || 'Untitled Project';
+async function reconcile(run: { workspace: boolean }) {
+  const current = useUserStore.getState().currentProject;
+  const projectId = current.id || null;
+  const projectName = current.name || 'Untitled Project';
 
   try {
     // Run scan + load in parallel
@@ -88,11 +108,13 @@ async function reconcile() {
       ) as Promise<DiskLoadResult | null>,
     ]);
 
-    // --- Settings restoration ---
-    restoreSettings(scanRes, loadRes);
+    if (run.workspace) {
+      // --- Settings restoration ---
+      restoreSettings(scanRes, loadRes);
 
-    // --- Projects list restoration ---
-    restoreProjectsList(loadRes);
+      // --- Projects list restoration ---
+      restoreProjectsList(loadRes);
+    }
 
     // Canvas restoration is retired — stores/pipelineStore.ts's own
     // loadForProject (triggered by components/workshop/WorkshopFlow.tsx on
@@ -101,14 +123,22 @@ async function reconcile() {
     // read into the now-removed canvasStore.
 
     // --- Reconcile generated assets from disk scan ---
-    reconcileGeneratedAssets(scanRes, projectName);
+    // The project may have changed while the scan was in flight: adopt only
+    // into the project that is still open, and only its own files.
+    const stillOpen = !!projectId && useUserStore.getState().currentProject.id === projectId;
+    const ownPass = stillOpen && sessionGuard.claim(`project:${projectId}`);
+    const added = ownPass || run.workspace
+      ? reconcileGeneratedAssets(scanRes, ownPass ? projectId : null)
+      : 0;
 
-    // --- Blueprint + automation restoration ---
-    restoreBlueprintsFromDisk(loadRes);
-    restoreAutomationsFromDisk(loadRes);
+    if (run.workspace) {
+      // --- Blueprint + automation restoration ---
+      restoreBlueprintsFromDisk(loadRes);
+      restoreAutomationsFromDisk(loadRes);
+    }
 
     // Cache to localStorage now that we've reconciled
-    if (projectId) {
+    if (projectId && stillOpen && added > 0) {
       saveProjectWorkspaceState(projectId, projectName);
     }
   } catch (err) {
@@ -139,50 +169,83 @@ function restoreSettings(scan: ScanResult | null, load: DiskLoadResult | null) {
 }
 
 function restoreProjectsList(load: DiskLoadResult | null) {
-  const store = useProjectsStore.getState();
-  if (store.projects.length > 0) return; // already have projects from localStorage
-
   const diskProjects = load?.projects?.projects;
   if (!Array.isArray(diskProjects) || diskProjects.length === 0) return;
 
-  for (const dp of diskProjects) {
-    const existing = store.getProject(dp.id as string);
-    if (!existing) {
-      useProjectsStore.setState((state) => ({
-        projects: [
-          ...state.projects,
-          {
-            id: (dp.id as string) || `proj-${Date.now()}`,
-            name: (dp.name as string) || 'Untitled',
-            createdAt: (dp.createdAt as number) || Date.now(),
-            modifiedAt: (dp.modifiedAt as number) || Date.now(),
-            assetCount: (dp.assetCount as number) || 0,
-            tags: (dp.tags as string[]) || [],
-            isFavorite: (dp.isFavorite as boolean) || false,
-            thumbnail: dp.thumbnail as string | undefined,
-          },
-        ],
-      }));
-    }
-  }
-  console.log(`[DiskReconciliation] Restored ${diskProjects.length} projects from disk`);
+  const store = useProjectsStore.getState();
+  const adopted = projectsToAdopt(
+    store.projects.map((project) => project.id),
+    store.dismissedProjectIds ?? [],
+    diskProjects
+      .filter((project) => typeof project.id === 'string' && project.id.length > 0)
+      .map((project) => ({
+        id: project.id as string,
+        name: (project.name as string) || 'Untitled',
+        modifiedAt: (project.modifiedAt as number) || (project.createdAt as number) || 0,
+      })),
+  );
+  if (adopted.length === 0) return;
+
+  const byId = new Map(diskProjects.map((project) => [project.id as string, project]));
+  useProjectsStore.setState((state) => ({
+    projects: [
+      ...adopted.map((project) => {
+        const source = byId.get(project.id);
+        return {
+          id: project.id,
+          name: project.name,
+          createdAt: (source?.createdAt as number) || project.modifiedAt || Date.now(),
+          modifiedAt: project.modifiedAt || Date.now(),
+          assetCount: (source?.assetCount as number) || 0,
+          tags: (source?.tags as string[]) || [],
+          isFavorite: (source?.isFavorite as boolean) || false,
+          thumbnail: typeof source?.thumbnail === 'string' && !source.thumbnail.startsWith('data:')
+            ? source.thumbnail
+            : undefined,
+        };
+      }),
+      ...state.projects,
+    ],
+  }));
+  console.log(`[DiskReconciliation] Restored ${adopted.length} projects from disk`);
 }
 
-function reconcileGeneratedAssets(scan: ScanResult | null, projectName: string) {
-  if (!scan?.assets?.length) return;
+/**
+ * Lists scanned pictures in the file tree by the ownership rule
+ * (lib/storage/reconcileRules.ts `decideAdoption`): own files → the open
+ * project's Generated folder; legacy files (no owner) → Library root; other
+ * projects' files → nowhere. Never deletes, moves or un-lists anything, so a
+ * project that already lists a legacy file keeps it. Returns how many were added.
+ */
+function reconcileGeneratedAssets(scan: ScanResult | null, projectId: string | null): number {
+  if (!scan?.assets?.length) return 0;
 
   const fileStore = useFileStore.getState();
-  const generatedPath = fileStore.getProjectGeneratedPath();
-  const existingAssets = fileStore.assets;
+  const listedNames = new Set<string>();
+  for (const a of fileStore.assets.values()) {
+    if (a.name) listedNames.add(a.name);
+    const tail = a.path?.split('/').pop();
+    if (tail) listedNames.add(tail);
+  }
+
+  const plan = planAdoption(
+    scan.assets.map((d) => ({ filename: d.filename, ownerProjectId: d.ownerProjectId ?? null })),
+    {
+      projectId,
+      projectGeneratedPath: fileStore.getProjectGeneratedPath(),
+      libraryPath: WORKSPACE_ROOT_PATHS.library,
+      listedNames,
+    },
+  );
+  const byName = new Map(scan.assets.map((d) => [d.filename, d]));
 
   let added = 0;
 
-  for (const diskAsset of scan.assets) {
-    // Check if this asset is already in the file tree
-    const alreadyInTree = Array.from(existingAssets.values()).some(
-      (a) => a.name === diskAsset.filename || a.path?.endsWith(`/${diskAsset.filename}`),
-    );
-    if (alreadyInTree) continue;
+  for (const { filename, decision } of plan) {
+    if (decision.action === 'skip') continue;
+    const diskAsset = byName.get(filename);
+    if (!diskAsset) continue;
+    const folderPath = decision.folder;
 
     const meta = diskAsset.meta;
     const assetId = meta?.id || `disk-${diskAsset.filename}`;
@@ -191,7 +254,7 @@ function reconcileGeneratedAssets(scan: ScanResult | null, projectName: string) 
       id: assetId,
       name: diskAsset.filename,
       type: 'image',
-      path: `${generatedPath}/${diskAsset.filename}`,
+      path: `${folderPath}/${diskAsset.filename}`,
       createdAt: meta?.generatedAt || diskAsset.modifiedAt,
       modifiedAt: diskAsset.modifiedAt,
       thumbnail: diskAsset.url,
@@ -204,7 +267,7 @@ function reconcileGeneratedAssets(scan: ScanResult | null, projectName: string) 
       },
     };
 
-    fileStore.addAssetToFolder(asset, generatedPath);
+    fileStore.addAssetToFolder(asset, folderPath);
     // Adding orphaned disk assets straight into the Workshop pipeline is
     // deliberately NOT done here — pipelineStore.ts owns its own node list
     // authoritatively per project; auto-injecting a node on every app load
@@ -215,8 +278,9 @@ function reconcileGeneratedAssets(scan: ScanResult | null, projectName: string) 
   }
 
   if (added > 0) {
-    console.log(`[DiskReconciliation] Reconciled ${added} assets from disk into the file tree`);
+    console.log(`[DiskReconciliation] Listed ${added} disk assets by owner (project or Library)`);
   }
+  return added;
 }
 
 function restoreBlueprintsFromDisk(load: DiskLoadResult | null) {

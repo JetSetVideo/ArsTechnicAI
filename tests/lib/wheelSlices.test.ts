@@ -16,10 +16,16 @@ describe('packWheelSlices', () => {
     expect(packed.overflow).toEqual([]);
   });
 
-  it('leaves the sixth place for More when there are more groups', () => {
-    const packed = packWheelSlices(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(slice));
-    expect(packed.ring.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
-    expect(packed.overflow.map((item) => item.id)).toEqual(['f', 'g']);
+  it('keeps every workshop group on the ring', () => {
+    const packed = packWheelSlices(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map(slice));
+    expect(packed.ring).toHaveLength(9);
+    expect(packed.overflow).toEqual([]);
+  });
+
+  it('leaves the last place for More when there are more groups than slices', () => {
+    const packed = packWheelSlices(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map(slice));
+    expect(packed.ring.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+    expect(packed.overflow.map((item) => item.id)).toEqual(['i', 'j']);
   });
 
   it('draws a closed pie slice', () => {
@@ -28,9 +34,10 @@ describe('packWheelSlices', () => {
     expect(polygon.endsWith(')')).toBe(true);
   });
 
-  it('follows the rim as a curve centered on the slice', () => {
+  it('splits choices onto the two sides of the slice, outside the wheel', () => {
     const center = WHEEL_SIZE / 2;
     const rim = WHEEL_SIZE * 0.49;
+    const span = (Math.PI * 2) / 9;
     const angleOf = (box: { left: number; top: number; width: number; height: number }) => (
       Math.atan2(box.top + box.height / 2 - center, box.left + box.width / 2 - center)
     );
@@ -40,21 +47,17 @@ describe('packWheelSlices', () => {
       expect(Math.hypot(x - center, y - center)).toBeGreaterThan(rim - 1);
     };
     outside(optionBox(0, 0, 1));
-    const pair = [optionBox(0, 0, 2), optionBox(0, 1, 2)];
-    expect(pair[0].top).toBeLessThan(pair[1].top);
     for (const mid of [0, Math.PI / 3, Math.PI, -Math.PI / 2]) {
-      const boxes = [0, 1, 2, 3].map((index) => optionBox(mid, index, 4));
+      const boxes = [0, 1, 2, 3].map((index) => optionBox(mid, index, 4, undefined, span));
       boxes.forEach(outside);
-      const delta = boxes.map((box) => {
+      const turns = boxes.map((box) => {
         let turn = angleOf(box) - mid;
         while (turn > Math.PI) turn -= Math.PI * 2;
         while (turn < -Math.PI) turn += Math.PI * 2;
         return turn;
       });
-      for (let index = 1; index < delta.length; index += 1) {
-        expect(delta[index]).toBeGreaterThan(delta[index - 1]);
-      }
-      expect(Math.abs(delta[0] + delta[delta.length - 1])).toBeLessThan(0.2);
+      expect(turns.filter((turn) => turn < 0).length).toBe(2);
+      expect(turns.filter((turn) => turn > 0).length).toBe(2);
       for (let i = 0; i < boxes.length; i += 1) {
         for (let j = i + 1; j < boxes.length; j += 1) {
           const a = boxes[i];

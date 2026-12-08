@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { persist } from 'zustand/middleware';
 import type { DashboardProject } from '../types/dashboard';
 import { STORAGE_KEYS } from '@/constants/workspace';
+import { projectsToAdopt, type ListedProject } from '@/lib/storage/reconcileRules';
 
 // ============================================
 // STORE INTERFACE
@@ -23,6 +24,8 @@ interface ProjectsState {
   sortOrder: 'asc' | 'desc';
   filterTags: string[];
   showFavoritesOnly: boolean;
+  /** Ids removed from this browser. Disk must not put them back on the next load. */
+  dismissedProjectIds: string[];
 }
 
 interface ProjectsActions {
@@ -31,6 +34,10 @@ interface ProjectsActions {
   updateProject: (id: string, updates: Partial<DashboardProject>) => void;
   deleteProject: (id: string) => void;
   duplicateProject: (id: string) => DashboardProject | null;
+  /** Put a project the user just opened back on the list, even if it was dismissed. */
+  recallProject: (project: ListedProject & { createdAt?: number }) => void;
+  /** Add machine projects this browser has never listed and has not dismissed. */
+  adoptDiskProjects: (incoming: ListedProject[]) => void;
   deduplicateProjects: () => number;
   
   // Project selection
@@ -72,6 +79,7 @@ export const useProjectsStore = create<ProjectsStore>()(
       sortOrder: 'desc',
       filterTags: [],
       showFavoritesOnly: false,
+      dismissedProjectIds: [],
 
       // Project CRUD
       addProject: (projectData) => {
@@ -110,6 +118,56 @@ export const useProjectsStore = create<ProjectsStore>()(
           projects: state.projects.filter((p) => p.id !== id),
           recentProjectIds: state.recentProjectIds.filter((rid) => rid !== id),
           currentProjectId: state.currentProjectId === id ? null : state.currentProjectId,
+          dismissedProjectIds: (state.dismissedProjectIds ?? []).includes(id)
+            ? state.dismissedProjectIds
+            : [...(state.dismissedProjectIds ?? []), id],
+        }));
+      },
+
+      recallProject: (project) => {
+        const id = project.id?.trim();
+        if (!id) return;
+        const when = project.modifiedAt || project.createdAt || Date.now();
+        set((state) => {
+          const dismissedProjectIds = (state.dismissedProjectIds ?? []).filter((item) => item !== id);
+          if (state.projects.some((item) => item.id === id)) return { dismissedProjectIds };
+          return {
+            dismissedProjectIds,
+            projects: [{
+              id,
+              name: project.name?.trim() || 'Untitled Project',
+              createdAt: project.createdAt || when,
+              modifiedAt: when,
+              assetCount: 0,
+              tags: [],
+              isFavorite: false,
+            }, ...state.projects],
+          };
+        });
+      },
+
+      adoptDiskProjects: (incoming) => {
+        const state = get();
+        const additions = projectsToAdopt(
+          state.projects.map((project) => project.id),
+          state.dismissedProjectIds ?? [],
+          incoming,
+        );
+        if (additions.length === 0) return;
+        const now = Date.now();
+        set((current) => ({
+          projects: [
+            ...additions.map((project) => ({
+              id: project.id,
+              name: project.name,
+              createdAt: project.modifiedAt || now,
+              modifiedAt: project.modifiedAt || now,
+              assetCount: 0,
+              tags: [] as string[],
+              isFavorite: false,
+            })),
+            ...current.projects,
+          ],
         }));
       },
 

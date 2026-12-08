@@ -1,0 +1,427 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Expand Image — the server pipeline (Node only: sharp + fs).
+//
+//   source picture ─► canvas (size preset) ─► placement rect
+//        │                                         │
+//        └─► model frame (closest Gemini shape, grey where new) ─► Gemini
+//                                                   │
+//   result resized to the frame ─► cut to the canvas ─► original pixels laid
+//   back on top with a feathered seam ─► written beside the source, new name
+//
+// Laying the original back means the picture you started from is preserved
+// pixel for pixel; only the new area comes from the model.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import fs from 'fs/promises';
+import path from 'path';
+import sharp from 'sharp';
+import {
+  autoImageSize, coverage, modelFrame, normalizePlacement, outputExtension, placementRect,
+  renderName, resolveCanvas, sizePreset, uniqueName, visiblePart,
+  type ImageSizeTier, type OutputFormat, type Placement, type Rect, type Size,
+} from './geometry';
+import { buildExpandPrompt, NEUTRAL_FILL } from './prompt';
+import { assertReadableImagePath, cleanSubfolder, ExpandPathError, isSystemPath } from './paths';
+import type { ModelCaller } from './gemini';
+import { generatedDir } from '@/lib/storage/generatedFiles';
+import { alignmentHelps, channelStats, colourTransfer, findAlignment } from './align';
+
+export const UPLOAD_LONG_EDGE = 2048;
+export const MAX_SOURCE_PIXELS = 80_000_000;
+
+export interface ExpandRequest {
+  source: { path?: string; dataUrl?: string; name?: string };
+  size?: string;
+  customWidth?: number;
+  customHeight?: number;
+  placement?: Placement;
+  prompt?: string;
+  negative?: string;
+  fillMode?: string;
+  lighting?: string;
+  artStyle?: string;
+  model?: string;
+  resolution?: 'auto' | ImageSizeTier;
+  temperature?: number;
+  seed?: number;
+  keepOriginal?: boolean;
+  feather?: number;
+  nameTemplate?: string;
+  saveTo?: 'same' | 'subfolder' | 'library';
+  subfolder?: string;
+  format?: OutputFormat;
+  /** Alternative number for this source (fills {n}). */
+  n?: number;
+  /** Plan only: no model call, nothing written. */
+  dryRun?: boolean;
+}
+
+export interface ExpandPlan {
+  source: { path?: string; name: string; width: number; height: number };
+  canvas: Size;
+  rect: Rect;
+  pads: { top: number; right: number; bottom: number; left: number };
+  newArea: number;
+  frame: { ratio: string; width: number; height: number; offset: { x: number; y: number } };
+  imageSize: ImageSizeTier;
+  prompt: string;
+  folder: string;
+  fileName: string;
+  outputPath: string;
+}
+
+export interface ExpandResult extends ExpandPlan {
+  model?: string;
+  generated: boolean;
+  /** Browser URL for library saves. */
+  url?: string;
+  /** 640 px JPEG data URL for the node card. */
+  thumb: string;
+  /** How the model's redraw was lined up / colour-matched to the original (absent = untouched). */
+  correction?: { scale: number; dx: number; dy: number; colour: boolean };
+  bytes: number;
+  ms: number;
+}
+
+export class ExpandError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
+interface LoadedSource {
+  buffer: Buffer;        // auto-oriented, decoded once
+  width: number;
+  height: number;
+  name: string;          // stem
+  ext: string;           // without dot
+  absPath?: string;
+}
+
+const DATA_URL_RE = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/;
+
+async function loadSource(src: ExpandRequest['source']): Promise<LoadedSource> {
+  let raw: Buffer;
+  let name: string;
+  let ext: string;
+  let absPath: string | undefined;
+  if (src.path) {
+    absPath = assertReadableImagePath(src.path);
+    try {
+      const st = await fs.stat(absPath);
+      if (!st.isFile()) throw new ExpandPathError(`Not a file: ${absPath}`);
+    } catch (err) {
+      if (err instanceof ExpandPathError) throw err;
+      throw new ExpandError(`Picture not found: ${absPath}`, 404);
+    }
+    raw = await fs.readFile(absPath);
+    ext = path.extname(absPath).slice(1).toLowerCase();
+    name = path.basename(absPath, path.extname(absPath));
+  } else if (src.dataUrl) {
+    const m = DATA_URL_RE.exec(src.dataUrl);
+    if (!m) throw new ExpandError('source.dataUrl must be a base64 image data URL');
+    raw = Buffer.from(m[2], 'base64');
+    // Keep the picture's own format in the output name (a wired IMG_1.jpg → IMG_1_expanded….jpg),
+    // even though the canvas hands it over as WebP/PNG.
+    const named = src.name ? path.extname(src.name).slice(1).toLowerCase() : '';
+    ext = /^(jpe?g|png|webp|tiff?)$/.test(named) ? named : m[1].split('/')[1].replace('jpeg', 'jpg').replace('+xml', '');
+    name = (src.name && path.basename(src.name, path.extname(src.name))) || 'picture';
+  } else {
+    throw new ExpandError('source.path or source.dataUrl is required');
+  }
+  let oriented: { data: Buffer; info: sharp.OutputInfo };
+  try {
+    const meta = await sharp(raw, { limitInputPixels: MAX_SOURCE_PIXELS }).metadata();
+    if (!meta.width || !meta.height) throw new Error('no size');
+    oriented = await sharp(raw, { limitInputPixels: MAX_SOURCE_PIXELS }).rotate().png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
+  } catch (err) {
+    throw new ExpandError(`Could not decode the picture (${err instanceof Error ? err.message : String(err)})`, 422);
+  }
+  return { buffer: oriented.data, width: oriented.info.width, height: oriented.info.height, name, ext, absPath };
+}
+
+function outputFolder(req: ExpandRequest, source: LoadedSource): string {
+  const saveTo = req.saveTo ?? 'same';
+  if (saveTo === 'library' || !source.absPath) return generatedDir();
+  const dir = path.dirname(source.absPath);
+  if (saveTo === 'subfolder') return path.join(dir, cleanSubfolder(req.subfolder));
+  return dir;
+}
+
+/** public/generated only accepts plain ASCII names (sync + static serving). */
+function libraryStem(stem: string): string {
+  const s = stem.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 150);
+  return s || 'expanded';
+}
+
+async function existsIn(folder: string): Promise<Set<string>> {
+  try { return new Set(await fs.readdir(folder)); } catch { return new Set(); }
+}
+
+export async function planExpand(req: ExpandRequest, source: LoadedSource): Promise<ExpandPlan> {
+  const src = { w: source.width, h: source.height };
+  const preset = sizePreset(req.size);
+  const canvas = resolveCanvas(src, preset.id, { w: req.customWidth, h: req.customHeight });
+  const placement = normalizePlacement(req.placement);
+  const rect = placementRect(canvas, src, placement);
+  const cov = coverage(canvas, rect);
+  const mf = modelFrame(canvas);
+  const imageSize = req.resolution && req.resolution !== 'auto' ? req.resolution : autoImageSize(mf.frame);
+  const prompt = buildExpandPrompt({
+    prompt: req.prompt, negative: req.negative, fillMode: req.fillMode,
+    lighting: req.lighting, artStyle: req.artStyle, coverage: cov,
+  });
+  const folder = outputFolder(req, source);
+  const library = folder === generatedDir();
+  let stem = renderName(req.nameTemplate, {
+    name: source.name, w: canvas.w, h: canvas.h, preset: preset.id, model: req.model, n: req.n,
+  });
+  if (library) stem = libraryStem(stem);
+  const ext = outputExtension(req.format, source.ext);
+  const taken = await existsIn(folder);
+  const fileName = uniqueName(stem, ext, (f) => taken.has(f));
+  return {
+    source: { path: source.absPath, name: source.name, width: source.width, height: source.height },
+    canvas, rect, pads: cov.pads, newArea: cov.newArea,
+    frame: { ratio: mf.ratio, width: mf.frame.w, height: mf.frame.h, offset: mf.offset },
+    imageSize, prompt, folder, fileName, outputPath: path.join(folder, fileName),
+  };
+}
+
+/** Alpha ramp on the sides of the original that meet generated pixels. */
+export function featherAlpha(rgba: Buffer, w: number, h: number, feather: number, sides: { left: boolean; right: boolean; top: boolean; bottom: boolean }): void {
+  const f = Math.max(0, Math.min(feather, Math.floor(Math.min(w, h) / 2)));
+  if (f < 1) return;
+  const ramp = (d: number) => (d >= f ? 1 : (d + 0.5) / f);
+  const colAlpha = new Float32Array(w);
+  for (let x = 0; x < w; x += 1) {
+    colAlpha[x] = Math.min(sides.left ? ramp(x) : 1, sides.right ? ramp(w - 1 - x) : 1);
+  }
+  for (let y = 0; y < h; y += 1) {
+    const rowA = Math.min(sides.top ? ramp(y) : 1, sides.bottom ? ramp(h - 1 - y) : 1);
+    if (rowA >= 1 && y >= f && y < h - f && !sides.left && !sides.right) continue;
+    for (let x = 0; x < w; x += 1) {
+      const a = Math.min(rowA, colAlpha[x]);
+      if (a >= 1) continue;
+      const i = (y * w + x) * 4 + 3;
+      rgba[i] = Math.round(rgba[i] * a);
+    }
+  }
+}
+
+async function encode(img: sharp.Sharp, ext: string): Promise<Buffer> {
+  if (ext === 'jpg') return img.flatten({ background: '#ffffff' }).jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true }).toBuffer();
+  if (ext === 'webp') return img.webp({ quality: 95 }).toBuffer();
+  if (ext === 'tif') return img.tiff({ compression: 'lzw' }).toBuffer();
+  return img.png({ compressionLevel: 6 }).toBuffer();
+}
+
+async function writeExclusive(folder: string, fileName: string, data: Buffer): Promise<string> {
+  if (isSystemPath(folder)) throw new ExpandError('System folders are off limits', 400);
+  await fs.mkdir(folder, { recursive: true });
+  const ext = path.extname(fileName);
+  const stem = path.basename(fileName, ext);
+  for (let i = 0; i < 50; i += 1) {
+    const name = i === 0 ? fileName : `${stem}_${i + 1}${ext}`;
+    const target = path.join(folder, name);
+    try {
+      await fs.writeFile(target, data, { flag: 'wx' });
+      return name;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
+  throw new ExpandError('Could not find a free file name', 409);
+}
+
+const ALIGN_SIZE = 192;
+
+/**
+ * Model output → canvas-sized base layer. The model's redraw of the original is
+ * located (scale + shift search on small grey copies, lib/expand/align.ts) and the
+ * whole output is warped by the inverse, then given the original's exposure and
+ * colour, so lines and tones run straight through the seam.
+ */
+export async function fitModelOutput(
+  modelImage: Buffer,
+  sourceOriented: Buffer,
+  canvas: Size,
+  rect: Rect,
+  visible: Rect | null,
+  frame: Size,
+  offset: { x: number; y: number },
+): Promise<{ base: Buffer; correction?: { scale: number; dx: number; dy: number; colour: boolean } }> {
+  const full = await sharp(modelImage).removeAlpha().resize(frame.w, frame.h, { fit: 'fill', kernel: 'lanczos3' }).png({ compressionLevel: 1 }).toBuffer();
+  const plain = () => sharp(full).extract({ left: offset.x, top: offset.y, width: canvas.w, height: canvas.h });
+  if (!visible || visible.w < 16 || visible.h < 16) return { base: await plain().png({ compressionLevel: 1 }).toBuffer() };
+
+  // The original as it sits on the canvas (visible part), flattened like the upload.
+  const placed = await sharp(sourceOriented)
+    .flatten({ background: NEUTRAL_FILL })
+    .resize(rect.w, rect.h, { fit: 'fill' })
+    .extract({ left: visible.x - rect.x, top: visible.y - rect.y, width: visible.w, height: visible.h })
+    .png({ compressionLevel: 1 })
+    .toBuffer();
+
+  const q = Math.min(1, ALIGN_SIZE / Math.max(visible.w, visible.h));
+  const ow = Math.max(8, Math.round(visible.w * q));
+  const oh = Math.max(8, Math.round(visible.h * q));
+  const mw = Math.max(8, Math.round(frame.w * q));
+  const mh = Math.max(8, Math.round(frame.h * q));
+  const [origSmall, modelSmall] = await Promise.all([
+    sharp(placed).resize(ow, oh, { fit: 'fill' }).greyscale().raw().toBuffer(),
+    sharp(full).resize(mw, mh, { fit: 'fill' }).greyscale().raw().toBuffer(),
+  ]);
+  const smallRect = { x: (offset.x + visible.x) * (mw / frame.w), y: (offset.y + visible.y) * (mh / frame.h), w: ow * (mw / frame.w) / q, h: oh * (mh / frame.h) / q };
+  const al = findAlignment({ data: modelSmall, w: mw, h: mh }, { data: origSmall, w: ow, h: oh }, { ...smallRect, w: ow, h: oh });
+
+  let warped: sharp.Sharp = plain();
+  let geometry: { scale: number; dx: number; dy: number } | undefined;
+  if (alignmentHelps(al)) {
+    // B(p) = M(c + s·(p − c) + d)  →  M scaled by 1/s, read at p + c/s − c + d/s.
+    const s = al.scale;
+    const d = { x: al.dx * (frame.w / mw), y: al.dy * (frame.h / mh) };
+    const c = { x: offset.x + visible.x + visible.w / 2, y: offset.y + visible.y + visible.h / 2 };
+    const e = { x: c.x / s - c.x + d.x / s, y: c.y / s - c.y + d.y / s };
+    const sw = Math.max(1, Math.round(frame.w / s));
+    const sh = Math.max(1, Math.round(frame.h / s));
+    const left = Math.round(offset.x + e.x);
+    const top = Math.round(offset.y + e.y);
+    const pad = Math.ceil(Math.max(0, -left, -top, left + canvas.w - sw, top + canvas.h - sh)) + 2;
+    const scaled = await sharp(full).resize(sw, sh, { fit: 'fill', kernel: 'lanczos3' })
+      .extend({ top: pad, bottom: pad, left: pad, right: pad, extendWith: 'mirror' })
+      .png({ compressionLevel: 1 })
+      .toBuffer();
+    warped = sharp(scaled).extract({ left: left + pad, top: top + pad, width: canvas.w, height: canvas.h });
+    geometry = { scale: s, dx: Math.round(d.x * 10) / 10, dy: Math.round(d.y * 10) / 10 };
+  }
+  let base = await warped.png({ compressionLevel: 1 }).toBuffer();
+
+  // Colour: compare the redraw and the original over the original's area.
+  const [redrawPx, origPx] = await Promise.all([
+    sharp(base).extract({ left: visible.x, top: visible.y, width: visible.w, height: visible.h }).resize(96, 96, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true }),
+    sharp(placed).removeAlpha().resize(96, 96, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true }),
+  ]);
+  const t = colourTransfer(channelStats(redrawPx.data, redrawPx.info.channels), channelStats(origPx.data, origPx.info.channels));
+  if (t.needed) base = await sharp(base).linear(t.a, t.b).png({ compressionLevel: 1 }).toBuffer();
+
+  if (!geometry && !t.needed) return { base };
+  return { base, correction: { scale: geometry?.scale ?? 1, dx: geometry?.dx ?? 0, dy: geometry?.dy ?? 0, colour: t.needed } };
+}
+
+export interface ExpandDeps {
+  callModel: ModelCaller;
+  apiKey: string;
+}
+
+export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<ExpandResult | ExpandPlan> {
+  const started = Date.now();
+  const source = await loadSource(req.source);
+  const plan = await planExpand(req, source);
+  if (req.dryRun) return plan;
+
+  const { canvas, rect } = plan;
+  const visible = visiblePart(canvas, rect);
+  const covered = coverage(canvas, rect).covered;
+  const keepOriginal = req.keepOriginal !== false;
+  let base: Buffer;
+  let model: string | undefined;
+  let correction: ExpandResult['correction'];
+
+  if (!covered) {
+    if (!deps.apiKey) throw new ExpandError('Google API key required — add it in Settings → AI Provider.', 400);
+    // 1. The frame the model sees: grey everywhere new, the original where it sits.
+    const { frame, offset } = modelFrame(canvas);
+    const u = Math.min(1, UPLOAD_LONG_EDGE / Math.max(frame.w, frame.h));
+    const fw = Math.max(1, Math.round(frame.w * u));
+    const fh = Math.max(1, Math.round(frame.h * u));
+    const layers: sharp.OverlayOptions[] = [];
+    if (visible) {
+      const rw = Math.max(1, Math.round(rect.w * u));
+      const rh = Math.max(1, Math.round(rect.h * u));
+      const left = Math.round((offset.x + rect.x) * u);
+      const top = Math.round((offset.y + rect.y) * u);
+      const cx0 = Math.max(0, -left);
+      const cy0 = Math.max(0, -top);
+      const cw = Math.min(rw - cx0, fw - Math.max(0, left));
+      const ch = Math.min(rh - cy0, fh - Math.max(0, top));
+      if (cw > 0 && ch > 0) {
+        const piece = await sharp(source.buffer)
+          .flatten({ background: NEUTRAL_FILL })
+          .resize(rw, rh, { fit: 'fill' })
+          .extract({ left: cx0, top: cy0, width: cw, height: ch })
+          .png()
+          .toBuffer();
+        layers.push({ input: piece, left: Math.max(0, left), top: Math.max(0, top) });
+      }
+    }
+    const upload = await sharp({ create: { width: fw, height: fh, channels: 3, background: NEUTRAL_FILL } })
+      .composite(layers)
+      .jpeg({ quality: 92 })
+      .toBuffer();
+
+    // 2. Generate.
+    const result = await deps.callModel({
+      apiKey: deps.apiKey,
+      model: req.model,
+      prompt: plan.prompt,
+      image: { mime: 'image/jpeg', data: upload },
+      aspectRatio: plan.frame.ratio,
+      imageSize: plan.imageSize,
+      temperature: req.temperature,
+      seed: req.seed,
+    });
+    model = result.model;
+
+    // 3. Back to full size, lined up with the original, cut to the canvas, colour-matched.
+    const fitted = await fitModelOutput(result.image, source.buffer, canvas, rect, visible, frame, offset);
+    base = fitted.base;
+    correction = fitted.correction;
+  } else {
+    base = await sharp({ create: { width: canvas.w, height: canvas.h, channels: 3, background: NEUTRAL_FILL } }).png().toBuffer();
+  }
+
+  // 4. Lay the original back, feathered only where it meets new pixels.
+  let out = sharp(base);
+  if (visible && (keepOriginal || covered)) {
+    const piece = await sharp(source.buffer)
+      .ensureAlpha()
+      .resize(rect.w, rect.h, { fit: 'fill', kernel: 'lanczos3' })
+      .extract({ left: visible.x - rect.x, top: visible.y - rect.y, width: visible.w, height: visible.h })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const feather = covered ? 0 : Math.max(0, Math.min(256, Number(req.feather ?? 24)));
+    featherAlpha(piece.data, piece.info.width, piece.info.height, feather, {
+      left: visible.x > 0,
+      top: visible.y > 0,
+      right: visible.x + visible.w < canvas.w,
+      bottom: visible.y + visible.h < canvas.h,
+    });
+    out = sharp(base).composite([{
+      input: piece.data,
+      raw: { width: piece.info.width, height: piece.info.height, channels: 4 },
+      left: visible.x,
+      top: visible.y,
+    }]);
+  }
+  // composite() is applied at output time; materialise before encoding so encoders see one image.
+  const flat = await out.png({ compressionLevel: 1 }).toBuffer();
+  const ext = path.extname(plan.fileName).slice(1);
+  const encoded = await encode(sharp(flat), ext);
+  const fileName = await writeExclusive(plan.folder, plan.fileName, encoded);
+  const outputPath = path.join(plan.folder, fileName);
+  const thumbBuf = await sharp(flat).resize(640, 640, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
+  const library = plan.folder === generatedDir();
+
+  return {
+    ...plan,
+    fileName,
+    outputPath,
+    model,
+    correction,
+    generated: !covered,
+    url: library ? `/generated/${encodeURIComponent(fileName)}` : undefined,
+    thumb: `data:image/jpeg;base64,${thumbBuf.toString('base64')}`,
+    bytes: encoded.length,
+    ms: Date.now() - started,
+  };
+}
+

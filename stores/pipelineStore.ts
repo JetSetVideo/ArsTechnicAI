@@ -15,6 +15,18 @@ import {
 } from '@/lib/pipeline/catalog';
 import { applyGroup, applyUngroup, createLayer, compositeVariant, layerDirectives, pictureForGenerator, transformImage, type ImageTransformOptions } from '@/lib/pipeline/layers';
 import { useLogStore } from '@/stores/logStore';
+import { freeSpot } from '@/lib/pipeline/placement';
+import { clearExpandStop, consumeExpandStop, expandParamsFrom, listExpandSources, parseSourceLines, runExpandOne } from '@/lib/expand/client';
+import {
+  buildScriptGenerationPrompt,
+  expandScriptReferences,
+  removeScriptTag,
+  syncScriptTagsWithParents,
+} from '@/lib/pipeline/scriptComposition';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
+
+export { nodeSize };
+export type InspectorTabId = 'params' | 'retouch' | 'layers' | 'info';
 
 // ── Auto-layout constants (stage lanes → horizontal; slots → vertical) ──────
 export const LANE_WIDTH = 324;
@@ -22,6 +34,8 @@ export const LANE_GAP = 62;
 export const LANE_HEADER = 68;
 export const NODE_W = 292;
 export const NODE_H = 200;
+/** Card top → first port: a card spawned from a wire puts its port at the drop point. */
+const PORT_TOP_OFFSET = 52;
 export const NODE_GAP = 30;
 export const LANE_PAD_X = (LANE_WIDTH - NODE_W) / 2;
 
@@ -86,6 +100,7 @@ interface PipelineState {
   edges: PipelineEdge[];
   viewport: PipelineViewport;
   selectedId: string | null;
+  inspectorTab: InspectorTabId;
   pendingEdge: PendingEdge | null;
   isRunning: boolean;
   runningNodeIds: string[];
@@ -96,6 +111,8 @@ interface PipelineState {
   currentProjectId: string | null;
   currentProjectName: string;
   isLoadingProject: boolean;
+  /** False while the open graph is the blank placeholder, before disk or local storage has been applied. */
+  hasLoadedProject: boolean;
   loadForProject: (projectId: string, projectName?: string) => Promise<void>;
   /** Forces an immediate (non-debounced) save — use for unmount/beforeunload. */
   saveForProject: (projectId: string, projectName: string) => void;
@@ -109,13 +126,18 @@ interface PipelineState {
   deleteSnapshot: (projectId: string, snapshotId: string) => Promise<void>;
 
   // node ops
-  addNode: (type: string) => PipelineNode | null;
+  /** `at` = a free card at that scene position (the Add node menu); without it the node joins its stage lane. */
+  addNode: (type: string, opts?: { at?: { x: number; y: number } }) => PipelineNode | null;
   removeNode: (id: string) => void;
   removeNodes: (ids: string[]) => void;
   renameNode: (id: string, title: string) => void;
   setParam: (id: string, key: string, value: unknown) => void;
   moveNodeToSlot: (id: string, stage: PipelineStageId, slot: number) => void;
   setNodePosition: (id: string, x: number, y: number) => void;
+  /** Resize/reposition a node cleanly in one undo step. */
+  setNodeRect: (id: string, rect: { x?: number; y?: number; width?: number; height?: number }) => void;
+  /** Clear custom width/height overrides back to default node dimensions. */
+  resetNodeSize: (id: string) => void;
   /** Leaves the node on the open canvas, outside every stage lane. */
   placeFree: (id: string, x: number, y: number) => void;
   /** Stage lane currently under a dragged node, for the highlight. Not saved. */
@@ -168,6 +190,10 @@ interface PipelineState {
   duplicateVariant: (nodeId: string, variantId: string) => void;
   /** Edits the text content of a version (script, shot list…). */
   setVariantText: (nodeId: string, variantId: string, text: string) => void;
+  /** Edits a Write Script node's text inline, creating an initial draft version if empty. */
+  setNodeScriptText: (nodeId: string, text: string) => void;
+  /** Removes a @ParentScript tag from a child Write Script and disconnects the parent wire. */
+  disconnectScriptParent: (childNodeId: string, parentNodeId: string) => void;
   /** Applies a retouch operation (banana2 image-edit) to a version → new version. */
   retouchVariant: (nodeId: string, variantId: string, opLabel: string, instruction: string, apiKey: string) => Promise<void>;
 
@@ -181,12 +207,16 @@ interface PipelineState {
     sourceId: string;
     sourcePortId: string;
     sourceSide: 'in' | 'out';
+    /** Scene point where the wire was dropped: the new card is placed there. */
+    at?: { x: number; y: number };
   }) => string | null;
   cancelEdge: () => void;
   removeEdge: (id: string) => void;
 
-  // selection / viewport
+  // selection / viewport / inspector
   select: (id: string | null) => void;
+  setInspectorTab: (tab: InspectorTabId) => void;
+  openInspectorTab: (id: string, tab: InspectorTabId) => void;
   setViewport: (v: PipelineViewport) => void;
 
   // layer editor modal
@@ -201,6 +231,8 @@ interface PipelineState {
   addSceneFromNode: (nodeId: string) => void;
   removeScene: (sceneId: string) => void;
   moveScene: (sceneId: string, dir: 1 | -1) => void;
+  /** Absolute reorder for film-strip drag-and-drop (insert before `toIndex`). */
+  reorderScene: (sceneId: string, toIndex: number) => void;
   updateScene: (sceneId: string, patch: Partial<SceneRef>) => void;
 
   // prompt templates — reproducible parameter recipes per node type
@@ -273,8 +305,42 @@ function normalizeLoadedNode(node: PipelineNode): PipelineNode {
   return withoutRetiredModelError(safe);
 }
 
+/** Generated results keep the 24 newest; an import node holds a whole folder. */
+export const IMPORT_VARIANT_CAP = 300;
+function variantCap(node: PipelineNode): number {
+  return PIPELINE_NODE_DEFS[node.type]?.execution === 'import' ? IMPORT_VARIANT_CAP : 24;
+}
+
 function activeVariant(node: PipelineNode): NodeVariant | undefined {
   return node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
+}
+
+function scriptParentIdsOf(nodeId: string, nodes: PipelineNode[], edges: PipelineEdge[]): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const e of edges) {
+    if (e.to !== nodeId) continue;
+    const src = nodes.find((n) => n.id === e.from);
+    if (!src) continue;
+    const isScriptEdge =
+      e.toPort === 'scripts' ||
+      (e.toPort === 'logline' && (src.type === 'script-gen' || src.type === 'script-import'));
+    if (isScriptEdge && !seen.has(src.id)) {
+      seen.add(src.id);
+      ids.push(src.id);
+    }
+  }
+  return ids;
+}
+
+function resolveExpandedScriptText(node: PipelineNode, nodes: PipelineNode[]): string {
+  const raw = activeVariant(node)?.text ?? '';
+  if (!raw) return '';
+  return expandScriptReferences(raw, (refId) => {
+    const src = nodes.find((n) => n.id === refId);
+    if (!src) return undefined;
+    return { title: src.title, text: activeVariant(src)?.text ?? '' };
+  });
 }
 
 async function callBanana(req: BananaRequest): Promise<BananaResponse> {
@@ -333,7 +399,7 @@ function schedulePipelinePersist() {
   _pipelinePersistTimer = setTimeout(() => {
     _pipelinePersistTimer = null;
     const s = usePipelineStore.getState();
-    if (s.isLoadingProject || !s.currentProjectId) return;
+    if (s.isLoadingProject || !s.hasLoadedProject || !s.currentProjectId) return;
     persistNow(s.currentProjectId, s.currentProjectName, buildPersistPayload(s));
   }, PERSIST_DEBOUNCE_MS);
 }
@@ -395,6 +461,7 @@ function describeEdit(before: UndoEntry, after: PipelineState): string {
     }
     if (prev.clusterTitle !== node.clusterTitle) return `Renamed group ${prev.clusterTitle || ''} to ${node.clusterTitle || ''}`.replace(/\s+/g, ' ').trim();
     if (prev.title !== node.title) return `Renamed ${prev.title}`;
+    if (prev.width !== node.width || prev.height !== node.height) return `Resized ${node.title}`;
     if (prev.x !== node.x || prev.y !== node.y || prev.slot !== node.slot) return `Moved ${node.title}`;
     if (prev.params !== node.params) return `Edited ${node.title}`;
     if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) return `Updated ${node.title}`;
@@ -428,6 +495,8 @@ function nodeEdited(before: PipelineNode, after: PipelineNode): boolean {
     || before.slot !== after.slot
     || before.x !== after.x
     || before.y !== after.y
+    || before.width !== after.width
+    || before.height !== after.height
     || before.inLane !== after.inLane
     || before.params !== after.params
     || before.variants !== after.variants
@@ -513,6 +582,7 @@ export const usePipelineStore = create<PipelineState>()(
       edges: [],
       viewport: { x: 60, y: 40, zoom: 0.85 },
       selectedId: null,
+      inspectorTab: 'params',
       pendingEdge: null,
       dragOverStage: null,
       dragInsertIndex: null,
@@ -527,33 +597,47 @@ export const usePipelineStore = create<PipelineState>()(
       currentProjectId: null,
       currentProjectName: '',
       isLoadingProject: false,
+      hasLoadedProject: false,
 
       loadForProject: async (projectId, projectName) => {
         if (!projectId || get().currentProjectId === projectId) return;
         // Reset first so a project switch never bleeds the previous project's
         // nodes/scenes into the new one while the async load is in flight.
+        // hasLoadedProject stays false until a real graph is applied, so the
+        // blank reset cannot be saved over the draft.
         set({
           nodes: [], edges: [], viewport: EMPTY_VIEWPORT, collapsedStages: [], openStages: [],
           dragOverStage: null, dragInsertIndex: null, draggingId: null,
           scenes: [], paramTemplates: [], selectedId: null, lastCookedNodeId: null,
           currentProjectId: projectId, currentProjectName: projectName ?? '',
           isLoadingProject: true,
+          hasLoadedProject: false,
         });
         try {
           if (typeof window !== 'undefined') {
             const raw = localStorage.getItem(pipelineStorageKey(projectId));
             if (raw) {
-              const data = JSON.parse(raw);
-              set({
-                nodes: (data.nodes ?? []).map(normalizeLoadedNode), edges: data.edges ?? [],
-                viewport: data.viewport ?? EMPTY_VIEWPORT,
-                collapsedStages: data.collapsedStages ?? [],
-                openStages: data.openStages ?? [],
-                scenes: data.scenes ?? [], paramTemplates: data.paramTemplates ?? [],
-                lastCookedNodeId: data.lastCookedNodeId ?? null,
-                isLoadingProject: false,
-              });
-              return;
+              try {
+                const data = JSON.parse(raw);
+                const localNodes = Array.isArray(data.nodes) ? data.nodes : [];
+                // An empty cache is this browser's placeholder, not the draft.
+                // The other launch may have saved the picture to disk.
+                if (localNodes.length > 0) {
+                  set({
+                    nodes: localNodes.map(normalizeLoadedNode), edges: data.edges ?? [],
+                    viewport: data.viewport ?? EMPTY_VIEWPORT,
+                    collapsedStages: data.collapsedStages ?? [],
+                    openStages: data.openStages ?? [],
+                    scenes: data.scenes ?? [], paramTemplates: data.paramTemplates ?? [],
+                    lastCookedNodeId: data.lastCookedNodeId ?? null,
+                    isLoadingProject: false,
+                    hasLoadedProject: true,
+                  });
+                  return;
+                }
+              } catch {
+                // Unreadable cache — load the draft from disk instead.
+              }
             }
           }
           const res = await fetch(`/api/workspace/load?projectId=${encodeURIComponent(projectId)}`);
@@ -568,13 +652,20 @@ export const usePipelineStore = create<PipelineState>()(
                 openStages: p.openStages ?? [],
                 scenes: p.scenes ?? [], paramTemplates: p.paramTemplates ?? [],
                 lastCookedNodeId: p.lastCookedNodeId ?? null,
+                hasLoadedProject: true,
               });
             }
           }
         } catch {
           // Non-fatal — project simply opens with an empty Workshop.
         } finally {
-          if (get().currentProjectId === projectId) set({ isLoadingProject: false });
+          // Loaded, missing, or failed: the blank reset is over, so later edits
+          // (including a genuinely empty new project) are allowed to save.
+          // An empty save still cannot erase a draft that already has nodes;
+          // pages/api/workspace/save.ts refuses that.
+          if (get().currentProjectId === projectId) {
+            set({ isLoadingProject: false, hasLoadedProject: true });
+          }
         }
       },
 
@@ -583,6 +674,7 @@ export const usePipelineStore = create<PipelineState>()(
         // Guard against writing another project's in-memory state under this
         // key if loadForProject(projectId) hasn't completed/run yet.
         if (get().currentProjectId !== projectId) return;
+        if (get().isLoadingProject || !get().hasLoadedProject) return;
         // Flush immediately (unmount/beforeunload path) — cancel any pending
         // debounced write since this supersedes it.
         if (_pipelinePersistTimer) { clearTimeout(_pipelinePersistTimer); _pipelinePersistTimer = null; }
@@ -648,7 +740,7 @@ export const usePipelineStore = create<PipelineState>()(
         }).catch(() => {});
       },
 
-      addNode: (type) => {
+      addNode: (type, opts) => {
         const def = PIPELINE_NODE_DEFS[type];
         if (!def) return null;
         const siblings = get().nodes.filter((n) => n.stage === def.stage);
@@ -661,6 +753,7 @@ export const usePipelineStore = create<PipelineState>()(
           params: defaultParams(def),
           status: 'idle',
           variants: [],
+          ...(opts?.at ? { inLane: false, x: Math.round(opts.at.x), y: Math.round(opts.at.y) } : {}),
         };
         set((s) => ({ nodes: [...s.nodes, node], selectedId: node.id }));
         return node;
@@ -747,6 +840,32 @@ export const usePipelineStore = create<PipelineState>()(
       setNodePosition: (id, x, y) =>
         set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)) })),
 
+      setNodeRect: (id, rect) =>
+        set((s) => ({
+          nodes: compactInLane(s.nodes.map((n) => {
+            if (n.id !== id) return n;
+            const currentPos = nodePosition(n);
+            const nextX = rect.x !== undefined ? Math.round(rect.x) : currentPos.x;
+            const nextY = rect.y !== undefined ? Math.round(rect.y) : currentPos.y;
+            const nextW = rect.width !== undefined ? Math.round(rect.width) : n.width;
+            const nextH = rect.height !== undefined ? Math.round(rect.height) : n.height;
+            const customSized = nextW !== undefined || nextH !== undefined;
+            return {
+              ...n,
+              x: customSized ? nextX : n.x,
+              y: customSized ? nextY : n.y,
+              inLane: customSized ? false : n.inLane,
+              width: nextW,
+              height: nextH,
+            };
+          })),
+        })),
+
+      resetNodeSize: (id) =>
+        set((s) => ({
+          nodes: s.nodes.map((n) => (n.id === id ? { ...n, width: undefined, height: undefined } : n)),
+        })),
+
       placeFree: (id, x, y) =>
         set((s) => ({
           nodes: compactInLane(s.nodes.map((n) => {
@@ -808,7 +927,9 @@ export const usePipelineStore = create<PipelineState>()(
 
       toggleDeck: (id) =>
         set((s) => ({
-          nodes: s.nodes.map((n) => (n.id === id ? { ...n, deckOpen: !n.deckOpen } : n)),
+          selectedId: id,
+          inspectorTab: s.selectedId === id && s.inspectorTab === 'layers' ? 'params' : 'layers',
+          nodes: s.nodes.map((n) => (n.deckOpen ? { ...n, deckOpen: false } : n)),
         })),
 
       setCollapsed: (id, collapsed) =>
@@ -829,7 +950,7 @@ export const usePipelineStore = create<PipelineState>()(
         set((s) => ({
           nodes: s.nodes.map((n) =>
             n.id === nodeId
-              ? { ...n, variants: [v, ...n.variants].slice(0, 24), activeVariantId: v.id }
+              ? { ...n, variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
               : n
           ),
         }));
@@ -1138,6 +1259,31 @@ export const usePipelineStore = create<PipelineState>()(
       setVariantText: (nodeId, variantId, text) =>
         get().updateVariant(nodeId, variantId, { text }),
 
+      setNodeScriptText: (nodeId, text) => {
+        const node = get().nodes.find((n) => n.id === nodeId);
+        if (!node) return;
+        const current = activeVariant(node);
+        if (current) {
+          get().updateVariant(nodeId, current.id, { text });
+        } else {
+          get().addVariant(nodeId, { label: 'Manual draft', text });
+        }
+      },
+
+      disconnectScriptParent: (childNodeId, parentNodeId) => {
+        const state = get();
+        const remainingEdges = state.edges.filter(
+          (e) => !(e.to === childNodeId && e.from === parentNodeId),
+        );
+        const child = state.nodes.find((n) => n.id === childNodeId);
+        const current = child ? activeVariant(child) : undefined;
+        set({ edges: remainingEdges });
+        if (child && current && typeof current.text === 'string') {
+          const nextText = removeScriptTag(current.text, parentNodeId);
+          get().updateVariant(childNodeId, current.id, { text: nextText });
+        }
+      },
+
       retouchVariant: async (nodeId, variantId, opLabel, instruction, apiKey) => {
         const node = get().nodes.find((n) => n.id === nodeId);
         const variant = node?.variants.find((v) => v.id === variantId);
@@ -1240,11 +1386,21 @@ export const usePipelineStore = create<PipelineState>()(
           toPort,
           type: edgeType as PipelineEdge['type'],
         };
-        set({ edges: [...filtered, edge], pendingEdge: null });
+        const nextEdges = [...filtered, edge];
+        set({ edges: nextEdges, pendingEdge: null });
+        const targetNode = get().nodes.find((n) => n.id === toId);
+        if (targetNode?.type === 'script-gen') {
+          const parentIds = scriptParentIdsOf(toId, get().nodes, nextEdges);
+          if (parentIds.length > 0) {
+            const currentText = activeVariant(targetNode)?.text ?? '';
+            const synced = syncScriptTagsWithParents(currentText, parentIds);
+            if (synced !== currentText) get().setNodeScriptText(toId, synced);
+          }
+        }
         return true;
       },
 
-      spawnLinkedNode: ({ type, newPortId, sourceId, sourcePortId, sourceSide }) => {
+      spawnLinkedNode: ({ type, newPortId, sourceId, sourcePortId, sourceSide, at: dropAt }) => {
         const def = PIPELINE_NODE_DEFS[type];
         const state = get();
         const source = state.nodes.find((node) => node.id === sourceId);
@@ -1282,7 +1438,7 @@ export const usePipelineStore = create<PipelineState>()(
         };
 
         let nodes = state.nodes;
-        let openStages = state.openStages;
+        const openStages = state.openStages;
         if (source.clusterId) {
           const frame = source.clusterFrame
             ?? nodes.find((item) => item.clusterId === source.clusterId)?.clusterFrame;
@@ -1321,46 +1477,18 @@ export const usePipelineStore = create<PipelineState>()(
             }),
             node,
           ];
-        } else if (source.inLane !== false && def.stage === source.stage) {
-          const lane = nodes
-            .filter((item) => item.stage === source.stage && item.inLane !== false)
-            .sort((a, b) => a.slot - b.slot || a.id.localeCompare(b.id));
-          const sourceIndex = Math.max(0, lane.findIndex((item) => item.id === source.id));
-          const insert = sourceSide === 'out' ? sourceIndex + 1 : sourceIndex;
-          const ordered = [...lane.slice(0, insert), node, ...lane.slice(insert)];
-          const slotOf = new Map(ordered.map((item, index) => [item.id, index]));
-          node.inLane = true;
-          node.slot = slotOf.get(id) ?? 0;
-          node.x = undefined;
-          node.y = undefined;
-          nodes = [
-            ...nodes.map((item) => (
-              slotOf.has(item.id)
-                ? { ...item, slot: slotOf.get(item.id)!, inLane: true as const, x: undefined, y: undefined }
-                : item
-            )),
-            node,
-          ];
-        } else if (source.inLane !== false) {
-          node.inLane = true;
-          node.stage = def.stage;
-          node.slot = nodes.filter((item) => item.stage === def.stage && item.inLane !== false).length;
-          if (!openStages.includes(def.stage)) openStages = [...openStages, def.stage];
-          nodes = [...nodes, node];
         } else {
-          const at = nodePosition(source);
-          let x = sourceSide === 'out' ? at.x + NODE_W + 72 : at.x - (NODE_W + 72);
-          let y = at.y;
-          const occupied = nodes.map((item) => {
-            const pos = nodePosition(item);
-            return { x: pos.x, y: pos.y, w: NODE_W, h: NODE_H };
-          });
-          for (let step = 0; step < 12 && occupied.some((box) => rectsOverlap({ x, y, w: NODE_W, h: NODE_H }, box)); step += 1) {
-            y += NODE_H + 24;
-          }
+          // A free card where the wire was dropped (else beside the source), never on another card
+          // and never pulled into a stage lane: lanes only take what the user drags into them.
+          const from = nodePosition(source);
+          const preferred = dropAt
+            ? { x: sourceSide === 'out' ? dropAt.x : dropAt.x - NODE_W, y: dropAt.y - PORT_TOP_OFFSET }
+            : { x: sourceSide === 'out' ? from.x + NODE_W + 72 : from.x - (NODE_W + 72), y: from.y };
+          const taken = nodes.map((item) => ({ ...nodePosition(item), w: NODE_W, h: NODE_H }));
+          const spot = freeSpot(preferred, { w: NODE_W, h: NODE_H }, taken, sourceSide === 'out' ? 1 : -1);
           node.inLane = false;
-          node.x = x;
-          node.y = y;
+          node.x = Math.round(spot.x);
+          node.y = Math.round(spot.y);
           nodes = [...nodes, node];
         }
 
@@ -1369,22 +1497,54 @@ export const usePipelineStore = create<PipelineState>()(
         const edges = input?.multi
           ? state.edges
           : state.edges.filter((item) => !(item.to === toId && item.toPort === toPort));
+        const nextEdges = [...edges, edge];
         set({
           nodes,
-          edges: [...edges, edge],
+          edges: nextEdges,
           openStages,
           selectedId: id,
           pendingEdge: null,
           collapsedStages: state.collapsedStages.filter((stage) => stage !== node.stage),
         });
+        const targetNode = get().nodes.find((n) => n.id === toId);
+        if (targetNode?.type === 'script-gen') {
+          const parentIds = scriptParentIdsOf(toId, get().nodes, nextEdges);
+          if (parentIds.length > 0) {
+            const currentText = activeVariant(targetNode)?.text ?? '';
+            const synced = syncScriptTagsWithParents(currentText, parentIds);
+            if (synced !== currentText) get().setNodeScriptText(toId, synced);
+          }
+        }
         return id;
       },
 
       cancelEdge: () => set({ pendingEdge: null }),
 
-      removeEdge: (id) => set((s) => ({ edges: s.edges.filter((e) => e.id !== id) })),
+      removeEdge: (id) => {
+        const edge = get().edges.find((e) => e.id === id);
+        const nextEdges = get().edges.filter((e) => e.id !== id);
+        set({ edges: nextEdges });
+        if (edge) {
+          const targetNode = get().nodes.find((n) => n.id === edge.to);
+          if (targetNode?.type === 'script-gen') {
+            const current = activeVariant(targetNode);
+            if (current && typeof current.text === 'string') {
+              const parentIds = scriptParentIdsOf(edge.to, get().nodes, nextEdges);
+              const synced = syncScriptTagsWithParents(current.text, parentIds);
+              if (synced !== current.text) get().updateVariant(edge.to, current.id, { text: synced });
+            }
+          }
+        }
+      },
 
       select: (id) => set({ selectedId: id }),
+      setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+      openInspectorTab: (id, inspectorTab) =>
+        set((s) => ({
+          selectedId: id,
+          inspectorTab,
+          nodes: s.nodes.some((n) => n.deckOpen) ? s.nodes.map((n) => (n.deckOpen ? { ...n, deckOpen: false } : n)) : s.nodes,
+        })),
       setViewport: (viewport) => set({ viewport }),
 
       editorNodeId: null,
@@ -1420,6 +1580,18 @@ export const usePipelineStore = create<PipelineState>()(
           if (idx < 0 || target < 0 || target >= s.scenes.length) return s;
           const scenes = [...s.scenes];
           [scenes[idx], scenes[target]] = [scenes[target], scenes[idx]];
+          return { scenes };
+        }),
+
+      reorderScene: (sceneId, toIndex) =>
+        set((s) => {
+          const from = s.scenes.findIndex((sc) => sc.id === sceneId);
+          if (from < 0) return s;
+          const clamped = Math.max(0, Math.min(s.scenes.length - 1, Math.floor(toIndex)));
+          if (from === clamped) return s;
+          const scenes = [...s.scenes];
+          const [item] = scenes.splice(from, 1);
+          scenes.splice(clamped, 0, item);
           return { scenes };
         }),
 
@@ -1510,7 +1682,8 @@ export const usePipelineStore = create<PipelineState>()(
             nodes: s.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
           }));
 
-        if (node.type === 'image-import') {
+        if (node.type === 'image-import' || node.type === 'moodboard-import') {
+          // Pictures arrive by import, not by running: nothing to compute, and no duplicate version.
           if (node.status === 'done') mark({ status: 'idle', error: undefined });
           return;
         }
@@ -1589,6 +1762,96 @@ export const usePipelineStore = create<PipelineState>()(
           return;
         }
 
+        // ── Expand Image: outpaint local pictures (or the wired picture) to a new size ──
+        if (def.execution === 'expand') {
+          mark({ status: 'running', error: undefined, progress: 0 });
+          set((s) => ({ runningNodeIds: [...s.runningNodeIds, id] }));
+          clearExpandStop(id);
+          try {
+            // Wired pictures: an import node sends ALL its pictures (a folder → a batch), others their active result.
+            const wired: { variant: NodeVariant; name: string }[] = [];
+            let upstreamPrompt = '';
+            for (const e of state.edges.filter((edge) => edge.to === id)) {
+              const src = state.nodes.find((n) => n.id === e.from);
+              if (!src) continue;
+              const v = activeVariant(src);
+              if (e.toPort === 'prompt' && v?.text) upstreamPrompt += ` ${v.text}`;
+              if (e.toPort === 'image' && wired.length === 0) {
+                const all = PIPELINE_NODE_DEFS[src.type]?.execution === 'import'
+                  ? src.variants.filter((item) => item.image)
+                  : v ? [v] : [];
+                for (const item of all) {
+                  wired.push({ variant: item, name: (typeof item.meta?.name === 'string' ? item.meta.name : undefined) ?? src.title });
+                }
+              }
+            }
+            const params = expandParamsFrom(node.params, upstreamPrompt);
+            const lines = parseSourceLines(node.params.sources);
+            const jobs: { source: { path?: string; dataUrl?: string; name?: string }; label: string }[] = [];
+            const problems: string[] = [];
+            if (lines.length > 0) {
+              const listed = await listExpandSources(lines, { recursive: node.params.recursive === true, nameTemplate: params.nameTemplate });
+              for (const f of listed.files) jobs.push({ source: { path: f.path }, label: f.name });
+              for (const e of listed.errors) problems.push(`${e.path}: ${e.error}`);
+              if (listed.truncated) problems.push('Listing stopped at 500 pictures.');
+            } else {
+              for (const w of wired) {
+                const dataUrl = await pictureForGenerator(w.variant);
+                if (dataUrl) jobs.push({ source: { dataUrl, name: w.name }, label: w.name });
+              }
+            }
+            if (jobs.length === 0) {
+              throw new Error(problems[0] ?? 'Nothing to expand. Paste a picture or folder path in Source, or wire a picture into the Image input.');
+            }
+            const perPicture = Math.max(1, Math.min(4, Number(node.params.variantCount ?? 1)));
+            const total = jobs.length * perPicture;
+            const seedParam = Number(node.params.seed ?? -1);
+            let done = 0;
+            let saved = 0;
+            outer: for (const job of jobs) {
+              for (let i = 0; i < perPicture; i += 1) {
+                if (consumeExpandStop(id)) { problems.push(`Stopped after ${done} of ${total}.`); break outer; }
+                const seed = seedParam >= 0 ? seedParam + i : undefined;
+                try {
+                  const r = await runExpandOne({ ...params, source: job.source, seed, n: i + 1, apiKey });
+                  get().addVariant(id, {
+                    label: r.fileName,
+                    image: r.thumb,
+                    seed,
+                    paramsSnapshot: { ...node.params },
+                    meta: {
+                      name: r.fileName, outputPath: r.outputPath, folder: r.folder, url: r.url,
+                      source: r.source.path ?? job.label, width: r.canvas.w, height: r.canvas.h,
+                      model: r.model, generated: r.generated,
+                    },
+                  });
+                  saved += 1;
+                  set({ lastCookedNodeId: id });
+                } catch (err) {
+                  const message = err instanceof Error ? err.message : String(err);
+                  problems.push(`${job.label}: ${message}`);
+                  // A bad key or an exhausted quota fails every picture the same way.
+                  if (/api key|quota|rate limit|permission/i.test(message)) break outer;
+                }
+                done += 1;
+                mark({ progress: done / total });
+              }
+            }
+            if (saved === 0) mark({ status: 'error', error: problems.join('\n') || 'Nothing was expanded', progress: undefined });
+            else mark({
+              status: 'done',
+              progress: undefined,
+              error: problems.length ? `${saved} saved, ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n${problems.join('\n')}` : undefined,
+            });
+          } catch (err) {
+            mark({ status: 'error', error: err instanceof Error ? err.message : String(err), progress: undefined });
+          } finally {
+            clearExpandStop(id);
+            set((s) => ({ runningNodeIds: s.runningNodeIds.filter((r) => r !== id) }));
+          }
+          return;
+        }
+
         mark({ status: 'running', error: undefined });
         set((s) => ({ runningNodeIds: [...s.runningNodeIds, id] }));
 
@@ -1602,7 +1865,12 @@ export const usePipelineStore = create<PipelineState>()(
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
             const v = activeVariant(src);
-            if (v?.text) upstreamText[e.toPort] = (upstreamText[e.toPort] ? upstreamText[e.toPort] + '\n' : '') + v.text;
+            const resolvedText = src.type === 'script-gen'
+              ? resolveExpandedScriptText(src, state.nodes)
+              : (v?.text ?? '');
+            if (resolvedText) {
+              upstreamText[e.toPort] = (upstreamText[e.toPort] ? upstreamText[e.toPort] + '\n' : '') + resolvedText;
+            }
             const picture = await pictureForGenerator(v);
             if (picture) upstreamImages.push(picture);
             // Drawings, notes, and masks on the upstream picture travel with it.
@@ -1610,7 +1878,32 @@ export const usePipelineStore = create<PipelineState>()(
             if (directives) maskDirectives.push(directives);
           }
 
-          let prompt = buildPrompt(def, node.params, upstreamText);
+          let prompt: string;
+          if (node.type === 'script-gen') {
+            const parentIds = scriptParentIdsOf(id, state.nodes, state.edges);
+            const currentRawText = syncScriptTagsWithParents(activeVariant(node)?.text ?? '', parentIds);
+            const linkedParents = parentIds.map((pid) => {
+              const p = state.nodes.find((n) => n.id === pid);
+              return {
+                title: p?.title ?? 'Script',
+                text: p ? resolveExpandedScriptText(p, state.nodes) : '',
+              };
+            });
+            const expandedCurrentText = expandScriptReferences(currentRawText, (refId) => {
+              const src = state.nodes.find((n) => n.id === refId);
+              if (!src) return undefined;
+              return { title: src.title, text: resolveExpandedScriptText(src, state.nodes) };
+            });
+            prompt = buildScriptGenerationPrompt({
+              params: node.params,
+              currentRawText,
+              expandedCurrentText,
+              upstreamLogline: upstreamText.logline,
+              linkedParents,
+            });
+          } else {
+            prompt = buildPrompt(def, node.params, upstreamText);
+          }
           if ((def.execution === 'banana-image-edit' || def.execution === 'banana-image') && maskDirectives.length > 0) {
             prompt = `${prompt} The source picture includes these layer notes: ${maskDirectives.join(' ')}`.trim();
           }
@@ -1619,13 +1912,17 @@ export const usePipelineStore = create<PipelineState>()(
             def.execution === 'banana-text' ? 'text'
             : def.execution === 'banana-image-edit' ? 'image-edit'
             : 'image';
+          const requestedModel = typeof node.params.model === 'string' && node.params.model.trim()
+            ? node.params.model.trim()
+            : undefined;
 
           for (let i = 0; i < count; i++) {
             const seedParam = Number(node.params.seed ?? -1);
             const seed = seedParam >= 0 ? seedParam + i : Math.floor(Math.random() * 1e9);
             const result = await callBanana({
               kind,
-              prompt: count > 1 && kind === 'text' ? prompt : prompt,
+              prompt,
+              model: requestedModel,
               images: kind === 'image-edit' ? upstreamImages : upstreamImages.slice(0, 3),
               aspectRatio: typeof node.params.aspectRatio === 'string' ? node.params.aspectRatio : undefined,
               temperature: typeof node.params.temperature === 'number' ? node.params.temperature : undefined,

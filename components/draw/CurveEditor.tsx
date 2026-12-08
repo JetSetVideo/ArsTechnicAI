@@ -73,8 +73,8 @@ export const CurveEditor: React.FC<{ curve: Curve; label: string; onChange(c: Cu
         ))}
       </svg>
       <div className={styles.row2}>
-        <span className={styles.help} style={{ flex: 1 }}>{t('brush.curveHelp')}</span>
-        <button type="button" className={styles.chip} onClick={() => onChange({ points: [[0, 0], [1, 1]] })}>{t('brush.curveReset')}</button>
+        <span className={`${styles.help} ${styles.grow}`}>{t('brush.curveHelp')}</span>
+        <button type="button" className={`gn-chip ${styles.chip}`} onClick={() => onChange({ points: [[0, 0], [1, 1]] })}>{t('brush.curveReset')}</button>
       </div>
     </div>
   );

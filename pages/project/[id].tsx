@@ -93,6 +93,22 @@ const ProjectLoader = dynamic(
           }
         };
 
+        const openListed = (name: string, createdAt: number, modifiedAt: number) => {
+          useProjectsStore.getState().recallProject({ id: projectId, name, createdAt, modifiedAt });
+          useProjectStore.getState().setProject(projectId, name);
+          useUserStore.setState({
+            currentProject: {
+              id: projectId,
+              name,
+              createdAt,
+              modifiedAt,
+              path: projectPathFromName(name),
+            },
+          });
+          useFileStore.getState().switchToProject(name, projectId);
+          return loadProjectWorkspaceState(projectId, name).then(afterLoad);
+        };
+
         if (dashProject) {
           const userState = useUserStore.getState();
           if (userState.currentProject.id !== projectId) {
@@ -109,34 +125,33 @@ const ProjectLoader = dynamic(
           }
           loadProjectWorkspaceState(projectId, dashProject.name).then(afterLoad);
         } else {
-          // Project not in local store — fetch from DB
+          // Not in this browser's list. The database is optional on this machine;
+          // a project created by the other running app still has its draft on disk.
           (async () => {
             try {
               const res = await fetch(`/api/projects/${projectId}`);
-              if (!res.ok) {
-                router.replace('/');
+              if (res.ok) {
+                const { data: project } = await res.json();
+                const name = project.name ?? 'Untitled';
+                const createdAt = typeof project.createdAt === 'number' ? project.createdAt : Date.now();
+                const modifiedAt = typeof project.updatedAt === 'number' ? project.updatedAt : createdAt;
+                await openListed(name, createdAt, modifiedAt);
                 return;
               }
-              const { data: project } = await res.json();
-              const name = project.name ?? 'Untitled';
+            } catch { /* database is not configured — try the draft on disk */ }
 
-              useProjectStore.getState().setProject(projectId, name);
-              useUserStore.setState({
-                currentProject: {
-                  id: projectId,
-                  name,
-                  createdAt: project.createdAt ?? new Date().toISOString(),
-                  modifiedAt: project.updatedAt ?? new Date().toISOString(),
-                  path: projectPathFromName(name),
-                },
-              });
-              useFileStore.getState().switchToProject(name, projectId);
-
-              await loadProjectWorkspaceState(projectId, name);
-              afterLoad();
-            } catch {
-              router.replace('/');
-            }
+            try {
+              const diskRes = await fetch(`/api/workspace/load?projectId=${encodeURIComponent(projectId)}&meta=1`);
+              if (diskRes.ok) {
+                const disk = await diskRes.json() as { project?: { id?: string; name?: string; modifiedAt?: number } | null };
+                if (disk.project?.id === projectId) {
+                  const when = disk.project.modifiedAt || Date.now();
+                  await openListed(disk.project.name || 'Untitled Project', when, when);
+                  return;
+                }
+              }
+            } catch { /* no draft either */ }
+            router.replace('/');
           })();
         }
       }, [projectId, loaded, router, isQuickCreate]);

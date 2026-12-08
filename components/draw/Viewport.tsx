@@ -3,7 +3,7 @@
  * live stroke preview, selection tools with marching ants, text boxes with inline editing.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut, Maximize, Scan } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize, Contrast } from 'lucide-react';
 import type { Point, Selection, StrokeInput, TextLayer } from '@/lib/draw/types';
 import { mods } from '@/lib/draw/ui/modules';
 import { useStudio } from '@/lib/draw/ui/useStudio';
@@ -47,6 +47,7 @@ export const Viewport: React.FC<{ onPromptSelection(): void }> = ({ onPromptSele
   const { engine, t } = useStudio();
   const doc = engine.doc;
   const vpRef = useRef<HTMLDivElement>(null);
+  const hudRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -76,10 +77,12 @@ export const Viewport: React.FC<{ onPromptSelection(): void }> = ({ onPromptSele
   // Fit once when the doc is ready, and on viewport resize until the user zooms.
   useEffect(() => {
     const el = vpRef.current; if (!el || !doc) return;
-    const doFit = () => { if (!fittedRef.current) { engine.fit(el.clientWidth, el.clientHeight); } };
+    // The zoom pill floats in the bottom band: fit() keeps the paper above it (R-artist-2 / R-director-15).
+    const syncInset = () => { const h = hudRef.current; engine.fitInset.bottom = h ? h.offsetHeight + 16 : 0; };
+    const doFit = () => { if (!fittedRef.current) { syncInset(); engine.fit(el.clientWidth, el.clientHeight); } };
     doFit(); fittedRef.current = true;
-    const ro = new ResizeObserver(() => { if (engine.view.zoom && !el.dataset.userZoom) engine.fit(el.clientWidth, el.clientHeight); });
-    ro.observe(el);
+    const ro = new ResizeObserver(() => { syncInset(); if (engine.view.zoom && !el.dataset.userZoom) engine.fit(el.clientWidth, el.clientHeight); });
+    ro.observe(el); if (hudRef.current) ro.observe(hudRef.current);
     return () => ro.disconnect();
   }, [engine, !!doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -227,6 +230,7 @@ export const Viewport: React.FC<{ onPromptSelection(): void }> = ({ onPromptSele
   const vpSize = () => ({ w: vpRef.current?.clientWidth ?? 800, h: vpRef.current?.clientHeight ?? 600 });
   const markZoom = () => { if (vpRef.current) vpRef.current.dataset.userZoom = '1'; };
   const statusKey = engine.status;
+  const pct = (z: number) => t('view.pct', { pct: Math.round(z * 100) });
 
   return (
     <div className={styles.viewportWrap}>
@@ -298,12 +302,15 @@ export const Viewport: React.FC<{ onPromptSelection(): void }> = ({ onPromptSele
           <div className={styles.cursorBrush} style={{ left: hover.x, top: hover.y, width: Math.max(4, brush!.size * zoom), height: Math.max(4, brush!.size * zoom) }} />
         )}
         {statusKey && <div className={styles.toast} role="status">{t(statusKey)}</div>}
-        <div className={styles.hud} data-hud onPointerDown={(e) => e.stopPropagation()}>
-          <button type="button" className={styles.iconBtn} aria-label={t('view.zoomOut')} title={`${t('view.zoomOut')} (⌘−)`} onClick={() => { markZoom(); const s = vpSize(); engine.zoomAt(1 / 1.25, s.w / 2, s.h / 2); }}><ZoomOut /></button>
-          <span className={styles.zoomLabel} aria-live="polite" data-testid="zoom-label">{Math.round(zoom * 100)} %</span>
-          <button type="button" className={styles.iconBtn} aria-label={t('view.zoomIn')} title={`${t('view.zoomIn')} (⌘+)`} onClick={() => { markZoom(); const s = vpSize(); engine.zoomAt(1.25, s.w / 2, s.h / 2); }}><ZoomIn /></button>
-          <button type="button" className={styles.iconBtn} aria-label={t('view.fit')} title={`${t('view.fit')} (⌘0)`} onClick={() => { const s = vpSize(); engine.fit(s.w, s.h); }}><Maximize /></button>
-          <button type="button" className={styles.iconBtn} aria-label={t('view.actual')} title={`${t('view.actual')} (⌘1)`} onClick={() => { markZoom(); const s = vpSize(); engine.actualSize(s.w, s.h); }}><Scan /></button>
+        <div ref={hudRef} className={styles.hud} data-hud data-size="sm" role="toolbar" aria-label={t('view.zoom', { pct: pct(zoom) })} onPointerDown={(e) => e.stopPropagation()}>
+          <button type="button" className="gn-icon-btn" aria-label={t('view.zoomOut')} title={`${t('view.zoomOut')} (⌘−)`} onClick={() => { markZoom(); const s = vpSize(); engine.zoomAt(1 / 1.25, s.w / 2, s.h / 2); }}><ZoomOut /></button>
+          <span className={styles.zoomLabel} aria-live="polite" data-testid="zoom-label">{pct(zoom)}</span>
+          <button type="button" className="gn-icon-btn" aria-label={t('view.zoomIn')} title={`${t('view.zoomIn')} (⌘+)`} onClick={() => { markZoom(); const s = vpSize(); engine.zoomAt(1.25, s.w / 2, s.h / 2); }}><ZoomIn /></button>
+          <button type="button" className="gn-icon-btn" aria-label={t('view.fit')} title={`${t('view.fit')} (⌘0)`} onClick={() => { const s = vpSize(); engine.fit(s.w, s.h); }}><Maximize /></button>
+          <button type="button" className="gn-icon-btn" aria-label={t('view.actual')} title={`${t('view.actual')} (⌘1)`} onClick={() => { markZoom(); const s = vpSize(); engine.actualSize(s.w, s.h); }}><span className={styles.actualLabel} aria-hidden="true">{t('view.actualShort')}</span></button>
+          <span className={styles.hudSep} aria-hidden="true" />
+          <button type="button" className="gn-icon-btn" aria-pressed={engine.surround === 'neutral'} aria-label={t('view.surround')} title={t('view.surround')} data-testid="surround-toggle"
+            onClick={() => engine.setSurround(engine.surround === 'neutral' ? 'dark' : 'neutral')}><Contrast /></button>
         </div>
         {doc.selection && (() => {
           // Anchor the contextual bar under the selection (above it when there is no room), clamped to the viewport.

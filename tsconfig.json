@@ -22,6 +22,7 @@
   "exclude": [
     "node_modules",
     "tools",
+    "artifacts",
     "lib/studio/server.ts",
     "lib/studio/check_runtime.ts",
     "lib/studio/tests",

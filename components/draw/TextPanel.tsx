@@ -9,6 +9,7 @@ import type { BalloonStyle, TextLayer, TextStyle } from '@/lib/draw/types';
 import { mods } from '@/lib/draw/ui/modules';
 import { useStudio } from '@/lib/draw/ui/useStudio';
 import { pick } from '@/lib/draw/i18n';
+import { Slider } from '@/components/ui/primitives';
 import styles from './DrawingStudio.module.css';
 
 const SHAPES: BalloonStyle['shape'][] = ['none', 'speech', 'thought', 'shout', 'whisper', 'caption'];
@@ -35,7 +36,7 @@ export const TextPanel: React.FC = () => {
       <div className={styles.panelBody} data-testid="text-panel">
         <p className={styles.help}>{t('text.none')}</p>
         {!m.textRender && <p className={styles.notice} role="status">{t('text.missing')}</p>}
-        <button type="button" className={styles.btn} onClick={() => engine.setTool('text')}>{t('tool.text')} (T)</button>
+        <button type="button" className={`gn-btn ${styles.btn}`} onClick={() => engine.setTool('text')}>{t('tool.text')} (T)</button>
       </div>
     );
   }
@@ -65,14 +66,11 @@ export const TextPanel: React.FC = () => {
     }
   };
   const num = (key: string, label: string, v: number, min: number, max: number, step: number, set: (n: number) => void, unit = '') => (
-    <div className={styles.field}>
-      <label className={styles.fieldLabel} htmlFor={key}>{label}</label>
-      <input id={key} type="range" className={styles.range} min={min} max={max} step={step} value={v} onChange={(e) => set(Number(e.target.value))} onPointerUp={() => engine.flush()} />
-      <span className={styles.fieldValue}>{Math.round(v * 100) / 100}{unit}</span>
-    </div>
+    <Slider id={key} label={label} min={min} max={max} step={step} value={v} fieldClassName={styles.sliderField}
+      format={(x) => `${Math.round(x * 100) / 100}${unit}`} onChange={set} onCommit={() => engine.flush()} />
   );
   const toggle = (on: boolean, label: string, icon: React.ReactNode, fn: () => void) => (
-    <button type="button" className={styles.iconBtn} aria-pressed={on} aria-label={label} title={label} onClick={fn}>{icon}</button>
+    <button type="button" className="gn-icon-btn" aria-pressed={on} aria-label={label} title={label} onClick={fn}>{icon}</button>
   );
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -85,7 +83,7 @@ export const TextPanel: React.FC = () => {
           <h3 className={styles.groupLabel}>{t('text.presets')}</h3>
           <div className={styles.cats}>
             {presets.map((p) => (
-              <button key={p.id} type="button" className={styles.chip} data-text-preset={p.id}
+              <button key={p.id} type="button" className={`gn-chip ${styles.chip}`} data-text-preset={p.id}
                 onClick={() => engine.patchText(l.id, { style: { ...s, ...p.style }, balloon: p.balloon ? { ...p.balloon, tail: p.balloon.shape === 'caption' ? null : (l.balloon?.tail ?? defaultTail(l)) } : undefined }, 'Text preset')}>
                 {pick(p.label, locale)}
               </button>
@@ -100,7 +98,7 @@ export const TextPanel: React.FC = () => {
           {fonts.map((f) => {
             const avail = m.fonts?.isFontAvailable(f.id) ?? true;
             return (
-              <button key={f.id} type="button" role="option" aria-selected={f.id === s.fontId} className={styles.fontItem} style={{ fontFamily: f.stack }}
+              <button key={f.id} type="button" role="option" aria-selected={f.id === s.fontId} className={`gn-menu-item ${styles.fontItem} ${styles.selMark}`} style={{ fontFamily: f.stack }}
                 onClick={() => setStyle({ fontId: f.id, weight: f.weights.includes(s.weight) ? s.weight : (f.weights.includes(400) ? 400 : f.weights[0]) }, 'Typeface')}>
                 <span>{f.label}</span>
                 <span className={styles.fontCat}>{t(`font.cat.${f.category}`)}{avail ? '' : ` ${t('text.fontUnavailable')}`}</span>
@@ -110,7 +108,7 @@ export const TextPanel: React.FC = () => {
         </div>
         <div className={styles.fieldWide}>
           <label className={styles.fieldLabel} htmlFor="tp-weight">{t('text.weight')}</label>
-          <select id="tp-weight" className={styles.select} value={s.weight} onChange={(e) => setStyle({ weight: Number(e.target.value) }, 'Weight')}>
+          <select id="tp-weight" className={`gn-input ${styles.input}`} value={s.weight} onChange={(e) => setStyle({ weight: Number(e.target.value) }, 'Weight')}>
             {weights.map((w) => <option key={w} value={w}>{w}</option>)}
           </select>
         </div>
@@ -119,9 +117,9 @@ export const TextPanel: React.FC = () => {
           {toggle(s.italic, t('text.italic'), <Italic size={15} />, () => setStyle({ italic: !s.italic }, 'Italic'))}
           {toggle(s.underline, t('text.underline'), <Underline size={15} />, () => setStyle({ underline: !s.underline }, 'Underline'))}
           {toggle(s.strike, t('text.strike'), <Strikethrough size={15} />, () => setStyle({ strike: !s.strike }, 'Strikethrough'))}
-          <label className={styles.row2} style={{ marginLeft: 'auto' }}>
+          <label className={`${styles.row2} ${styles.rowEnd}`}>
             <span className={styles.fieldLabel}>{t('text.color')}</span>
-            <input type="color" aria-label={t('text.color')} value={/^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#000000'} onChange={(e) => setStyle({ color: e.target.value })} style={{ width: 36, height: 28, border: 'none', background: 'transparent' }} />
+            <input type="color" aria-label={t('text.color')} value={/^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#000000'} onChange={(e) => setStyle({ color: e.target.value })} className={styles.colorInput} />
           </label>
         </div>
         {num('tp-size', t('text.size'), s.size, 6, 400, 1, (v) => setStyle({ size: v }), 'px')}
@@ -133,14 +131,13 @@ export const TextPanel: React.FC = () => {
         {num('tp-lead', t('text.leading'), s.lineHeight, 0.7, 3, 0.05, (v) => setStyle({ lineHeight: v }), '×')}
         <div className={styles.row2} role="radiogroup" aria-label={t('text.align')}>
           {ALIGNS.map((a) => (
-            <button key={a.v} type="button" role="radio" aria-checked={s.align === a.v} className={styles.iconBtn} aria-label={t(`text.align.${a.v}`)} title={t(`text.align.${a.v}`)}
-              style={s.align === a.v ? { color: 'var(--gn-on-text)', background: 'var(--gn-on-fill)', borderColor: 'var(--cat)' } : undefined}
+            <button key={a.v} type="button" role="radio" aria-checked={s.align === a.v} className="gn-icon-btn" aria-label={t(`text.align.${a.v}`)} title={t(`text.align.${a.v}`)}
               onClick={() => setStyle({ align: a.v }, 'Alignment')}>{a.icon}</button>
           ))}
         </div>
         <div className={styles.fieldWide}>
           <label className={styles.fieldLabel} htmlFor="tp-case">{t('text.transform')}</label>
-          <select id="tp-case" className={styles.select} value={s.transform} onChange={(e) => setStyle({ transform: e.target.value as TextStyle['transform'] }, 'Case')}>
+          <select id="tp-case" className={`gn-input ${styles.input}`} value={s.transform} onChange={(e) => setStyle({ transform: e.target.value as TextStyle['transform'] }, 'Case')}>
             {TRANSFORMS.map((x) => <option key={x} value={x}>{t(`text.transform.${x}`)}</option>)}
           </select>
         </div>
@@ -150,15 +147,15 @@ export const TextPanel: React.FC = () => {
         <summary className={styles.groupSummary}>{t('text.group.effects')}</summary>
         <div className={styles.groupBody}>
           <div className={styles.row2}>
-            <button type="button" className={styles.chip} aria-pressed={!!s.stroke} onClick={() => setStyle({ stroke: s.stroke ? null : { color: '#111111', width: 4 } }, 'Outline')}>{t('text.outline')}</button>
+            <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={!!s.stroke} onClick={() => setStyle({ stroke: s.stroke ? null : { color: '#111111', width: 4 } }, 'Outline')}>{t('text.outline')}</button>
             {s.stroke && <input type="color" aria-label={`${t('text.outline')} ${t('text.color')}`} value={s.stroke.color.slice(0, 7)} onChange={(e) => setStyle({ stroke: { ...s.stroke!, color: e.target.value } })} />}
           </div>
           {s.stroke && num('tp-sw', t('text.outlineWidth'), s.stroke.width, 0.5, 24, 0.5, (v) => setStyle({ stroke: { ...s.stroke!, width: v } }), 'px')}
           <div className={styles.row2}>
-            <button type="button" className={styles.chip} aria-pressed={!!s.shadow} onClick={() => setStyle({ shadow: s.shadow ? null : { color: '#000000', blur: 6, dx: 3, dy: 3 } }, 'Shadow')}>{t('text.shadow')}</button>
-            <button type="button" className={styles.chip} aria-pressed={!!s.glow} onClick={() => setStyle({ glow: s.glow ? null : { color: '#ff2bd6', blur: 24 } }, 'Neon glow')}>{t('text.glow')}</button>
+            <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={!!s.shadow} onClick={() => setStyle({ shadow: s.shadow ? null : { color: '#000000', blur: 6, dx: 3, dy: 3 } }, 'Shadow')}>{t('text.shadow')}</button>
+            <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={!!s.glow} onClick={() => setStyle({ glow: s.glow ? null : { color: '#ff2bd6', blur: 24 } }, 'Neon glow')}>{t('text.glow')}</button>
             {s.glow && <input type="color" aria-label={`${t('text.glow')} ${t('text.color')}`} value={s.glow.color.slice(0, 7)} onChange={(e) => setStyle({ glow: { ...s.glow!, color: e.target.value } })} />}
-            <button type="button" className={styles.chip} aria-pressed={!!s.background} onClick={() => setStyle({ background: s.background ? null : { color: '#f3ecd8', padding: 12, radius: 4 } }, 'Background plate')}>{t('text.background')}</button>
+            <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={!!s.background} onClick={() => setStyle({ background: s.background ? null : { color: '#f3ecd8', padding: 12, radius: 4 } }, 'Background plate')}>{t('text.background')}</button>
           </div>
           {s.glow && num('tp-glow', t('text.glow'), s.glow.blur, 0, 80, 1, (v) => setStyle({ glow: { ...s.glow!, blur: v } }), 'px')}
         </div>
@@ -170,7 +167,7 @@ export const TextPanel: React.FC = () => {
           {SHAPES.map((sh) => {
             const on = (l.balloon?.shape ?? 'none') === sh;
             return (
-              <button key={sh} type="button" role="radio" aria-checked={on} className={styles.chip} data-balloon={sh}
+              <button key={sh} type="button" role="radio" aria-checked={on} className={`gn-chip ${styles.chip}`} data-balloon={sh}
                 onClick={() => setBalloon(sh === 'none' ? undefined : balloonTpl(sh))}>{t(`text.balloon.${sh}`)}</button>
             );
           })}
@@ -178,7 +175,7 @@ export const TextPanel: React.FC = () => {
         {l.balloon && l.balloon.shape !== 'none' && (
           <>
             <div className={styles.row2}>
-              <button type="button" className={styles.chip} aria-pressed={!!l.balloon.tail} onClick={() => setBalloon({ ...l.balloon!, tail: l.balloon!.tail ? null : defaultTail(l) })}>{t('text.tail')}</button>
+              <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={!!l.balloon.tail} onClick={() => setBalloon({ ...l.balloon!, tail: l.balloon!.tail ? null : defaultTail(l) })}>{t('text.tail')}</button>
               <label className={styles.row2}><span className={styles.fieldLabel}>{t('text.fill')}</span><input type="color" aria-label={`${t('text.balloon')} fill`} value={l.balloon.fill.slice(0, 7)} onChange={(e) => setBalloon({ ...l.balloon!, fill: e.target.value })} /></label>
               <label className={styles.row2}><span className={styles.fieldLabel}>{t('text.outline')}</span><input type="color" aria-label={`${t('text.balloon')} ${t('text.outline')}`} value={l.balloon.stroke.slice(0, 7)} onChange={(e) => setBalloon({ ...l.balloon!, stroke: e.target.value })} /></label>
             </div>
@@ -191,7 +188,7 @@ export const TextPanel: React.FC = () => {
         <h3 className={styles.groupLabel}>{t('text.group.language')}</h3>
         <div className={styles.cats} role="radiogroup" aria-label={t('text.language')}>
           {(['en', 'fr', 'other'] as const).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={langMode === k} className={styles.chip}
+            <button key={k} type="button" role="radio" aria-checked={langMode === k} className={`gn-chip ${styles.chip}`}
               onClick={() => { const lang = k === 'other' ? (langMode === 'other' ? l.lang : 'de') : k; engine.textLang = lang; engine.patchText(l.id, { lang, style: { ...s, frenchSpacing: k === 'fr' ? true : s.frenchSpacing } }, 'Language'); }}
               lang={k === 'other' ? undefined : k}>{t(`text.lang.${k}`)}</button>
           ))}
@@ -199,10 +196,10 @@ export const TextPanel: React.FC = () => {
         {langMode === 'other' && (
           <label className={styles.fieldWide}>
             <span className={styles.fieldLabel}>BCP-47</span>
-            <input className={styles.input} defaultValue={l.lang} spellCheck={false} onBlur={(e) => { const v = e.target.value.trim(); if (/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(v)) engine.patchText(l.id, { lang: v }, 'Language'); }} />
+            <input className={`gn-input ${styles.input}`} defaultValue={l.lang} spellCheck={false} onBlur={(e) => { const v = e.target.value.trim(); if (/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(v)) engine.patchText(l.id, { lang: v }, 'Language'); }} />
           </label>
         )}
-        <button type="button" className={styles.chip} aria-pressed={s.frenchSpacing} onClick={() => setStyle({ frenchSpacing: !s.frenchSpacing }, 'French spacing')} disabled={langMode !== 'fr'}>{t('text.frenchSpacing')}</button>
+        <button type="button" className={`gn-chip ${styles.chip}`} aria-pressed={s.frenchSpacing} onClick={() => setStyle({ frenchSpacing: !s.frenchSpacing }, 'French spacing')} disabled={langMode !== 'fr'}>{t('text.frenchSpacing')}</button>
       </section>
 
       {special && (
@@ -213,7 +210,7 @@ export const TextPanel: React.FC = () => {
               {special[k].map((ch, i) => {
                 const shown = ch === '\u202F' ? '⍽fine' : ch === '\u00A0' ? '⍽' : ch;
                 const name = ch === '\u202F' ? 'U+202F narrow no-break space' : ch === '\u00A0' ? 'U+00A0 no-break space' : ch;
-                return <button key={`${k}${i}`} type="button" className={styles.charBtn} aria-label={t('text.insert', { ch: name })} title={name} onMouseDown={keepFocus} onClick={() => insert(ch)} data-char={ch}>{shown}</button>;
+                return <button key={`${k}${i}`} type="button" className={`gn-chip ${styles.charBtn}`} aria-label={t('text.insert', { ch: name })} title={name} onMouseDown={keepFocus} onClick={() => insert(ch)} data-char={ch}>{shown}</button>;
               })}
             </div>
           ))}
@@ -222,7 +219,7 @@ export const TextPanel: React.FC = () => {
 
       <section className={styles.group}>
         <h3 className={styles.groupLabel}>{t('text.content')}</h3>
-        <textarea className={styles.textarea} lang={l.lang} value={l.text} aria-label={t('text.content')} data-testid="text-content"
+        <textarea className={`gn-input ${styles.textarea}`} lang={l.lang} value={l.text} aria-label={t('text.content')} data-testid="text-content"
           onChange={(e) => engine.patchText(l.id, { text: e.target.value }, 'Edit text')} onBlur={() => engine.flush()} />
       </section>
     </div>

@@ -21,7 +21,7 @@ export const BrushLibrary: React.FC = () => {
     <div className={styles.panelBody} data-testid="brush-library">
       <div className={styles.cats} role="group" aria-label={t('library.title')}>
         {(['all', ...cats, 'custom'] as const).map((c) => (
-          <button key={c} type="button" className={styles.chip} aria-pressed={cat === c} onClick={() => setCat(c as typeof cat)}>
+          <button key={c} type="button" className={`gn-chip ${styles.chip}`} aria-pressed={cat === c} onClick={() => setCat(c as typeof cat)}>
             {c === 'all' ? t('library.all') : c === 'custom' ? `${t('library.custom')} (${engine.customBrushes.length})` : t(`library.cat.${c}`)}
           </button>
         ))}
@@ -30,19 +30,19 @@ export const BrushLibrary: React.FC = () => {
         {list.map((b) => {
           const thumb = presetThumb(b, '#f2f2f7', 72, 72);
           return (
-            <div key={b.id} style={{ position: 'relative' }}>
-              <button type="button" className={styles.preset} aria-pressed={current?.id === b.id} data-preset={b.id}
+            <div key={b.id} className={styles.presetCell}>
+              <button type="button" className={`gn-card ${styles.preset} ${styles.selMark}`} aria-pressed={current?.id === b.id} data-preset={b.id}
                 onClick={() => { if (b.category === 'eraser' && engine.tool !== 'eraser') engine.setTool('eraser'); else if (b.category === 'smudge' && engine.tool !== 'smudge') engine.setTool('smudge'); else if (!engine.paintTool()) engine.setTool('brush'); engine.setBrush(b, true); }}
-                title={b.inspiredBy ? t('brush.inspired', { name: b.inspiredBy }) : b.name} style={{ width: '100%' }}>
+                title={b.inspiredBy ? t('brush.inspired', { name: b.inspiredBy }) : b.name}>
                 {thumb ? <img className={styles.presetThumb} src={thumb} alt="" /> : <span className={styles.presetThumb} />}
                 <span className={styles.presetName}>{b.name}</span>
                 <span className={styles.presetMeta}>{t(`library.cat.${b.category}`)}{b.inspiredBy ? ` · ${b.inspiredBy}` : ''}</span>
               </button>
               <div className={styles.presetActions}>
-                <button type="button" className={styles.rowBtn} aria-label={`${t('library.duplicate')} ${b.name}`} title={t('library.duplicate')}
+                <button type="button" className="gn-icon-btn" data-size="sm" aria-label={`${t('library.duplicate')} ${b.name}`} title={t('library.duplicate')}
                   onClick={() => engine.saveCustomBrush(b, t('library.copyOf', { name: b.name }))}><Copy /></button>
                 {isCustom(b) && (
-                  <button type="button" className={styles.rowBtn} aria-label={`${t('library.delete')} ${b.name}`} title={t('library.delete')}
+                  <button type="button" className="gn-icon-btn" data-size="sm" aria-label={`${t('library.delete')} ${b.name}`} title={t('library.delete')}
                     onClick={() => engine.deleteCustomBrush(b.id)}><Trash2 /></button>
                 )}
               </div>
@@ -51,7 +51,7 @@ export const BrushLibrary: React.FC = () => {
         })}
       </div>
       <div className={styles.row2}>
-        <button type="button" className={styles.btn} onClick={() => engine.resetLibrary()}><RotateCcw size={14} /> {t('library.reset')}</button>
+        <button type="button" className={`gn-btn ${styles.btn}`} onClick={() => engine.resetLibrary()}><RotateCcw size={14} /> {t('library.reset')}</button>
       </div>
     </div>
   );

@@ -48,6 +48,10 @@ export interface DashboardProject {
   createdBy?: string;
   /** Machine the project was created on. */
   createdOn?: string;
+  /** Virtual workspace folder path (defaults to `/projects/<slug>`). */
+  folderPath?: string;
+  /** Optional global OS directory where this project resides (Windows/macOS/Linux/mobile). */
+  globalPath?: string;
 }
 
 // ============================================

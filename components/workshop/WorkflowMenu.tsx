@@ -26,6 +26,9 @@ interface WorkflowMenuProps {
   inline?: boolean;
   projectId?: string;
   projectName?: string;
+  /** Optional controlled open state (falls back to internal state when omitted). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /**
    * Renders a caller-supplied trigger element instead of the default pill
    * button — used to make this fit visually into a different toolbar (e.g.
@@ -44,10 +47,18 @@ function timeAgo(ts: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({ scope, projectId, projectName, renderTrigger, inline }) => {
+export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
+  scope, projectId, projectName, renderTrigger, inline, open: controlledOpen, onOpenChange,
+}) => {
   const router = useRouter();
   const triggerRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next;
+    if (controlledOpen === undefined) setUncontrolledOpen(resolved);
+    onOpenChange?.(resolved);
+  }, [controlledOpen, onOpenChange, open]);
   const [panelPos, setPanelPos] = useState<{ top: number; left: number } | null>(null);
   const [snapshots, setSnapshots] = useState<PipelineSnapshotMeta[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -59,16 +70,14 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({ scope, projectId, pr
   const PANEL_WIDTH = 340;
 
   const toggle = useCallback(() => {
-    setOpen((v) => {
-      const next = !v;
-      if (next && triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        const left = Math.min(rect.left, window.innerWidth - PANEL_WIDTH - 12);
-        setPanelPos({ top: rect.bottom + 6, left: Math.max(8, left) });
-      }
-      return next;
-    });
-  }, []);
+    const next = !open;
+    if (next && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      const left = Math.min(rect.left, window.innerWidth - PANEL_WIDTH - 12);
+      setPanelPos({ top: rect.bottom + 6, left: Math.max(8, left) });
+    }
+    setOpen(next);
+  }, [open, setOpen]);
 
   const refresh = useCallback(async () => {
     setLoading(true);

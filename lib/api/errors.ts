@@ -1,3 +1,4 @@
+/** Base API error with an HTTP status and optional machine-readable `code`. */
 export class AppError extends Error {
   constructor(
     message: string,
@@ -9,6 +10,7 @@ export class AppError extends Error {
   }
 }
 
+/** 404 — named resource is missing. */
 export class NotFoundError extends AppError {
   constructor(resource = 'Resource') {
     super(`${resource} not found`, 404, 'NOT_FOUND');
@@ -16,6 +18,7 @@ export class NotFoundError extends AppError {
   }
 }
 
+/** 403 — authenticated but not allowed. */
 export class ForbiddenError extends AppError {
   constructor(message = 'Forbidden') {
     super(message, 403, 'FORBIDDEN');
@@ -23,6 +26,7 @@ export class ForbiddenError extends AppError {
   }
 }
 
+/** 401 — missing or invalid credentials. */
 export class UnauthorizedError extends AppError {
   constructor(message = 'Unauthorized') {
     super(message, 401, 'UNAUTHORIZED');
@@ -30,6 +34,7 @@ export class UnauthorizedError extends AppError {
   }
 }
 
+/** 400 — request failed schema/business validation; optional field map. */
 export class ValidationError extends AppError {
   constructor(
     message = 'Validation failed',
@@ -40,6 +45,7 @@ export class ValidationError extends AppError {
   }
 }
 
+/** 409 — create/update collided with an existing resource. */
 export class ConflictError extends AppError {
   constructor(message = 'Resource already exists') {
     super(message, 409, 'CONFLICT');
@@ -47,6 +53,7 @@ export class ConflictError extends AppError {
   }
 }
 
+/** 429 — caller exceeded a rate limit; may attach `retryAfter` seconds. */
 export class RateLimitError extends AppError {
   constructor(retryAfterMs?: number) {
     super('Too many requests', 429, 'RATE_LIMIT');
