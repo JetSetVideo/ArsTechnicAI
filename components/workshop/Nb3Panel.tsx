@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Wand2, Layers, Scissors, Maximize, PenTool, Eye, Play, Loader2, ChevronLeft, Brush, X, Plus, Download,
+  Wand2, Layers, Scissors, Maximize, PenTool, Eye, Play, Loader2, ChevronLeft, Brush, X, Plus, Download, GitBranchPlus,
   type LucideIcon,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { buildBaseAndMask, pictureSize, type Nb3Request } from '@/lib/nb3/client';
+import { buildBaseAndMask, pictureSize, saveMaskCanvas, type Nb3Request } from '@/lib/nb3/client';
+import { MASK_PARAMS } from '@/lib/nb3/nodeOps';
+import { PIPELINE_NODE_DEFS, portsCompatible } from '@/lib/pipeline/catalog';
 import { closestAspectRatio, type Nb3Background, type Nb3Kind, type Nb3Size, type Nb3Thinking, type PerceiveMode } from '@/lib/nb3/ops';
-import { NB3_IMAGE_TOKENS, MODEL_PRICES, formatUsd, formatTokens } from '@/lib/usage/pricing';
+import { formatUsd, formatTokens } from '@/lib/usage/pricing';
+import { estimateUsd } from '@/lib/nb3/estimate';
+import { EDIT_PRESETS } from '@/lib/nb3/presets';
 import { activeVariantOf } from './LayerSystem';
 import { Nb3MaskPainter } from './Nb3MaskPainter';
 import wf from './WorkshopFlow.module.css';
@@ -22,33 +26,19 @@ const TOOLS: { id: Nb3Kind; label: string; hint: string; Icon: LucideIcon }[] = 
   { id: 'perceive', label: 'Depth & maps', hint: 'Metric depth, surface normals, segmentation', Icon: Eye },
 ];
 
-/** Prompt starters for the interactive edits the model page shows. */
-const EDIT_PRESETS: { label: string; text: string }[] = [
-  { label: 'Move light', text: 'Move the main light source to the upper right; let shadows, highlights and reflections follow naturally.' },
-  { label: 'Fix shadows', text: 'Elements were moved: re-cast every shadow, reflection and contact shadow so they match the new positions. Change nothing else.' },
-  { label: 'Swap text', text: 'Change the text "OLD" to "NEW", keeping the same layout, typography, size, colour and perspective.' },
-  { label: 'Wrap graphic', text: 'Wrap the graphic naturally around the surface of the object, following its curvature, folds and lighting.' },
-  { label: 'Reflective', text: 'Make the selected object glass-like and reflective, with physically correct refraction of what is behind it.' },
-  { label: 'Remove', text: 'Remove the painted object completely and rebuild the background seamlessly.' },
-];
-
 const SIZES: Nb3Size[] = ['1K', '2K', '4K', '8K'];
 
-/** Typical thinking tokens per level (measured: a medium masked edit used ~2,000). Upscale does not think. */
-const THINKING_TOKENS: Record<Nb3Thinking, number> = { minimal: 0, medium: 2000, high: 4500 };
-
-function estimateUsd(kind: Nb3Kind, size: Nb3Size, outputs: number, thinking: Nb3Thinking, masked: boolean): number {
-  const p = MODEL_PRICES['gemini-nano-banana-3'];
-  // A mask is a second input picture; masked outputs bill at the base picture's tier (2K in practice).
-  const input = kind === 'svg' ? 400 : 1120 * (masked ? 2 : 1) + 200;
-  const tier: Nb3Size = masked && size === '1K' ? '2K' : size;
-  const think = kind === 'upscale' ? 0 : THINKING_TOKENS[thinking];
-  return (input * p.input + think * p.outputText + outputs * NB3_IMAGE_TOKENS[tier] * (p.outputImage ?? 0)) / 1e6;
-}
+/** "Make a node" (W7 D4): the node type that runs the same tool on a wire. */
+const NODE_TYPE_OF: Record<Nb3Kind, string> = {
+  edit: 'nb3-edit', layers: 'nb3-layers', cutout: 'nb3-cutout', upscale: 'upscale', svg: 'nb3-svg', perceive: 'nb3-depth',
+};
 
 /** Nano Banana 3 tab of the node inspector: interactive editing on the active picture. */
 export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ node, apiKey }) => {
   const nb3Run = usePipelineStore((s) => s.nb3Run);
+  const spawnLinkedNode = usePipelineStore((s) => s.spawnLinkedNode);
+  const setParam = usePipelineStore((s) => s.setParam);
+  const selectNode = usePipelineStore((s) => s.select);
   const variant = activeVariantOf(node);
   const isRunning = node.status === 'running';
   const [tool, setTool] = useState<Nb3Kind | null>(null);
@@ -173,6 +163,33 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
         + `${result.estimated ? ' (estimated)' : ''}`);
       setTool(null);
     }
+  };
+
+  /** Spawn the matching NB3 node wired to this one, carrying the current form values (one engine, two doors). */
+  const makeNode = async () => {
+    setLocalError(null);
+    const type = NODE_TYPE_OF[tool];
+    const out = PIPELINE_NODE_DEFS[node.type]?.outputs.find((o) => portsCompatible(o.type, 'image'));
+    const id = out ? spawnLinkedNode({ type, newPortId: 'image', sourceId: node.id, sourcePortId: out.id, sourceSide: 'out' }) : null;
+    if (!id) { setLocalError('This node has no picture output to wire from.'); return; }
+    const values: Record<string, unknown> = { size: tool === 'upscale' ? undefined : size, thinking };
+    if (tool === 'upscale') values.target = size === '1K' ? '2K' : size;
+    if (tool === 'edit') Object.assign(values, { prompt, onlyMasked: useMask, background, brandColors: colors.join(' '), fontStyle });
+    if (tool === 'svg') Object.assign(values, { prompt, usePicture: svgFromPicture, brandColors: colors.join(' '), fontStyle });
+    if (tool === 'layers') Object.assign(values, { layerCount: String(layerCount), names: targets });
+    if (tool === 'cutout') Object.assign(values, { objects: targets, placement });
+    if (tool === 'perceive') Object.assign(values, perceive === 'instances' ? { maps: ['instances'], segmentWhat: prompt } : { maps: [perceive], prompt });
+    for (const [k, v] of Object.entries(values)) if (v !== undefined) setParam(id, k, v);
+    if (tool === 'edit' && maskRef.current && variant?.image) {
+      const saved = await saveMaskCanvas(maskRef.current).catch(() => null);
+      const d = await pictureSize(variant.image).catch(() => null);
+      if (saved && d) {
+        setParam(id, MASK_PARAMS.url, saved.url);
+        setParam(id, MASK_PARAMS.size, `${d.w}x${d.h}`);
+        setParam(id, MASK_PARAMS.for, variant.id);
+      }
+    }
+    selectNode(id);
   };
 
   const addColor = () => {
@@ -347,6 +364,10 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
       >
         {isRunning ? <Loader2 size={12} className={wf.spin} /> : <Play size={12} />}
         {isRunning ? 'Nano Banana 3 is working… (layer splits can take minutes)' : `Run ${meta.label}${apiKey ? '' : ' (needs API key)'}`}
+      </button>
+      <button className={styles.chip} onClick={() => void makeNode()} data-nb3-make-node
+        title="Add the matching Banana 3 node wired to this one, with these settings (runs again on every new upstream picture)">
+        <GitBranchPlus size={12} /> Make a node
       </button>
       {localError && <div className={wf.errorText}>{localError}</div>}
       {node.status === 'error' && node.error && <div className={wf.errorText}>{node.error}</div>}

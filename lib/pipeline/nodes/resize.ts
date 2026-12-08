@@ -1,63 +1,96 @@
-// Resize node (formerly "Expand Image") — OWNER: W7 lane `resize`.
-// Type id stays 'image-expand' so saved projects keep opening.
+// Resize node (formerly "Expand Image") — OWNER: W7 lane `resize` (D1 D2 D3).
+// Type id stays 'image-expand' so saved projects keep opening; tags keep `expand outpaint uncrop`.
+// Old projects have no `outputSize` param → lib/expand/resize.ts runs the legacy `size` + placement geometry
+// (their `size` / `resolution` / `keepOriginal` params stay in the saved draft and are still honoured).
+// The inspector form is components/workshop/nodePanels/ResizePanel.tsx (replaceForm); these params are
+// the source of truth for defaults, labels and option lists.
 import type { NodeDefBuilder } from './kit';
-import { DEFAULT_NAME_TEMPLATE, DEFAULT_PLACEMENT, DEFAULT_SIZE_ID, SIZE_GROUP_LABELS, SIZE_PRESETS } from '@/lib/expand/geometry';
-import { DEFAULT_EXPAND_MODEL, EXPAND_FILL_MODES, EXPAND_MODELS } from '@/lib/expand/prompt';
+import { DEFAULT_PLACEMENT, RESIZE_NAME_TEMPLATE } from '@/lib/expand/geometry';
+import { DEFAULT_EXPAND_MODEL, DEFAULT_FILL_MODE, EXPAND_FILL_MODES, EXPAND_MODELS, FRAMINGS } from '@/lib/expand/prompt';
+import { ANCHORS, FIT_MODES, ORIGINAL_PIXELS, OUTPUT_SIZES, SHAPE_RATIOS } from '@/lib/expand/resize';
+
+const pick = <T extends { value: string; label: string }>(list: readonly T[]) => list.map((o) => ({ value: o.value, label: o.label }));
 
 export const resizeNodeDefs: NodeDefBuilder = (kit) => ({
   'image-expand': {
     type: 'image-expand', stage: 'visual',
-    title: 'Expand Image', subtitle: 'Outpaint to a new size · saved beside the original', icon: 'proportions',
+    title: 'Resize', subtitle: 'Reframe, extend and set output size · saves a new version', icon: 'proportions',
     execution: 'expand',
-    tags: ['outpaint', 'extend', 'uncrop', 'resize', 'reframe', 'batch', 'folder'],
+    tags: ['expand', 'outpaint', 'extend', 'uncrop', 'resize', 'reframe', 'upscale', 'crop', 'batch', 'folder'],
     inputs: [
       { id: 'image', label: 'Image', type: 'image', optional: true },
       { id: 'prompt', label: 'Prompt', type: 'text', optional: true },
     ],
-    outputs: [{ id: 'image', label: 'Expanded', type: 'image' }],
+    outputs: [{ id: 'image', label: 'Resized', type: 'image' }],
     params: [
+      // 1. Source
       { id: 'sources', label: 'Pictures or folders', widget: 'paths', section: 'Source',
         placeholder: '~/Pictures/Trip\n/Volumes/EVERDRIVE/covers/hero.jpg',
-        help: 'Choose folders or pictures, or paste paths — one per line (⌥⌘C in Finder copies a path). Leave empty to expand the picture wired into the Image input.' },
+        help: 'Choose folders or pictures, or paste paths — one per line (⌥⌘C in Finder copies a path). Leave empty to resize the picture wired into the Image input.' },
       { id: 'recursive', label: 'Include sub-folders', widget: 'toggle', section: 'Source', default: false },
-      { id: 'size', label: 'Output size', widget: 'select', section: 'Size', default: DEFAULT_SIZE_ID,
-        options: SIZE_PRESETS.map((p) => ({ value: p.id, label: p.label, group: SIZE_GROUP_LABELS[p.group] })) },
-      { id: 'customWidth', label: 'Width (px)', widget: 'number', section: 'Size', default: 1920, min: 64, max: 8192, step: 1,
-        visibleWhen: { param: 'size', in: ['custom'] } },
-      { id: 'customHeight', label: 'Height (px)', widget: 'number', section: 'Size', default: 1080, min: 64, max: 8192, step: 1,
-        visibleWhen: { param: 'size', in: ['custom'] } },
-      { id: 'placement', label: 'Original — position and size', widget: 'placement', section: 'Size', default: { ...DEFAULT_PLACEMENT },
-        help: 'Centered by default. Drag the picture to move it, drag a corner to resize (Alt turns snapping off); arrows nudge, ⇧ ×10.' },
-      { id: 'prompt', label: 'Prompt', widget: 'textarea', section: 'Prompt', promptable: true,
-        placeholder: 'What the new space should show. Empty = continue the scene.' },
-      { id: 'fillMode', label: 'New area', widget: 'select', section: 'Prompt', default: 'continue', promptable: true,
-        options: EXPAND_FILL_MODES.map((m) => ({ value: m.value, label: m.label })) },
-      { id: 'lighting', label: 'Lighting', widget: 'select', section: 'Prompt', default: 'match', promptable: true,
+      // 2. Shape
+      { id: 'ratio', label: 'Shape', widget: 'select', section: 'Shape', default: '16:9', options: pick(SHAPE_RATIOS) },
+      { id: 'customRatioW', label: 'Ratio width', widget: 'number', section: 'Shape', default: 3, min: 1, max: 100, step: 0.01,
+        visibleWhen: { param: 'ratio', in: ['custom'] } },
+      { id: 'customRatioH', label: 'Ratio height', widget: 'number', section: 'Shape', default: 4, min: 1, max: 100, step: 0.01,
+        visibleWhen: { param: 'ratio', in: ['custom'] } },
+      { id: 'fit', label: 'Fit', widget: 'select', section: 'Shape', default: 'extend', options: pick(FIT_MODES),
+        help: 'Only Extend calls the model. Crop and Fit are free.' },
+      { id: 'anchor', label: 'Original sits at', widget: 'select', section: 'Shape', default: 'auto', options: pick(ANCHORS),
+        help: 'Auto = top centre for a portrait with new space below (head → body), centre otherwise.' },
+      { id: 'extendTop', label: 'Add above (%)', widget: 'number', section: 'Shape', default: 0, min: 0, max: 400, step: 5, visibleWhen: { param: 'ratio', in: ['keep'] } },
+      { id: 'extendRight', label: 'Add right (%)', widget: 'number', section: 'Shape', default: 0, min: 0, max: 400, step: 5, visibleWhen: { param: 'ratio', in: ['keep'] } },
+      { id: 'extendBottom', label: 'Add below (%)', widget: 'number', section: 'Shape', default: 0, min: 0, max: 400, step: 5, visibleWhen: { param: 'ratio', in: ['keep'] } },
+      { id: 'extendLeft', label: 'Add left (%)', widget: 'number', section: 'Shape', default: 0, min: 0, max: 400, step: 5, visibleWhen: { param: 'ratio', in: ['keep'] } },
+      { id: 'fitColour', label: 'Letterbox colour', widget: 'color', section: 'Shape', default: '#000000', visibleWhen: { param: 'fit', in: ['fit'] } },
+      { id: 'placement', label: 'Original — position and size', widget: 'placement', section: 'Shape', default: { ...DEFAULT_PLACEMENT },
+        help: 'Drag to move (sets “Original sits at” to Free), drag a corner to resize; arrows nudge, ⇧ ×10.' },
+      // 3. Output size
+      { id: 'outputSize', label: 'Output size', widget: 'select', section: 'Output size', default: '2K', options: pick(OUTPUT_SIZES),
+        help: 'Long edge of the result. Your picture is enlarged into it, never shrunk to make room.' },
+      { id: 'exactWidth', label: 'Width (px)', widget: 'number', section: 'Output size', default: 2048, min: 64, max: 8192, step: 1,
+        visibleWhen: { param: 'outputSize', in: ['exact'] } },
+      { id: 'exactHeight', label: 'Height (px)', widget: 'number', section: 'Output size', default: 2048, min: 64, max: 8192, step: 1,
+        visibleWhen: { param: 'outputSize', in: ['exact'] } },
+      { id: 'originalPixels', label: 'Original pixels', widget: 'select', section: 'Output size', default: 'auto', options: pick(ORIGINAL_PIXELS) },
+      // 4. Content
+      { id: 'fillMode', label: 'New area', widget: 'select', section: 'Content', default: DEFAULT_FILL_MODE, promptable: true,
+        options: pick(EXPAND_FILL_MODES) },
+      { id: 'framing', label: 'Framing', widget: 'select', section: 'Content', default: 'auto', promptable: true,
+        options: pick(FRAMINGS), visibleWhen: { param: 'fillMode', in: ['subject'] } },
+      { id: 'subjectNote', label: 'What the subject is wearing / doing', widget: 'text', section: 'Content', promptable: true,
+        placeholder: 'man in a dark wool suit, white shirt, purple tie', visibleWhen: { param: 'fillMode', in: ['subject'] },
+        help: 'Naming the clothes is the biggest help for continuing a cropped person.' },
+      { id: 'prompt', label: 'Prompt', widget: 'textarea', section: 'Content', promptable: true,
+        placeholder: 'What the new space should show. Empty = continue what is there.' },
+      { id: 'lighting', label: 'Lighting', widget: 'select', section: 'Content', default: 'match', promptable: true,
         options: [{ value: 'match', label: 'Match the original' }, ...kit.LIGHTING] },
-      { id: 'artStyle', label: 'Style', widget: 'select', section: 'Prompt', default: 'match', promptable: true,
+      { id: 'artStyle', label: 'Style', widget: 'select', section: 'Content', default: 'match', promptable: true,
         options: [{ value: 'match', label: 'Match the original' }, ...kit.ART_STYLES] },
-      { id: 'negative', label: 'Avoid', widget: 'text', section: 'Prompt', placeholder: 'people, text, frames, extra limbs…', promptable: true },
+      { id: 'negative', label: 'Avoid', widget: 'text', section: 'Content', placeholder: 'text, frames, extra limbs…', promptable: true },
+      // 5. Model
       { id: 'model', label: 'Model', widget: 'select', section: 'Model', default: DEFAULT_EXPAND_MODEL,
         options: EXPAND_MODELS.map((m) => ({ value: m.value, label: m.label })),
         help: 'Falls back to the next model if your key cannot use this one.' },
-      { id: 'resolution', label: 'Model resolution', widget: 'select', section: 'Model', default: 'auto',
-        options: kit.opts(['auto', 'Auto — matches the output size'], ['1K', '1K — quick drafts'], ['2K', '2K'], ['4K', '4K — finest detail (Pro / Flash)']) },
       { id: 'temperature', label: 'Creativity', widget: 'slider', section: 'Model', default: 1, min: 0, max: 2, step: 0.1,
         help: 'Lower stays closer to what the edges suggest.' },
       { ...kit.seedParam, section: 'Model' },
       { ...kit.variantCountParam, section: 'Model', label: 'Alternatives per picture', max: 4,
         help: 'Each alternative is saved as its own file ({n} in the name).' },
-      { id: 'saveTo', label: 'Save to', widget: 'select', section: 'Output', default: 'same',
-        options: kit.opts(['same', 'Same folder as the original'], ['subfolder', 'A sub-folder beside the original'], ['library', 'ArsTechnicAI library (public/generated)']) },
-      { id: 'subfolder', label: 'Sub-folder name', widget: 'text', section: 'Output', default: 'expanded',
+      { id: 'feather', label: 'Seam blend (px)', widget: 'slider', section: 'Model', default: 24, min: 0, max: 128, step: 4 },
+      // 6. Save
+      { id: 'saveTo', label: 'Save to', widget: 'select', section: 'Save', default: 'library',
+        options: kit.opts(['library', 'Project library'], ['same', 'Same folder as the original'], ['subfolder', 'Sub-folder beside the original'], ['folder', 'Choose folder…']) },
+      { id: 'subfolder', label: 'Sub-folder name', widget: 'text', section: 'Save', default: 'resized',
         visibleWhen: { param: 'saveTo', in: ['subfolder'] } },
-      { id: 'nameTemplate', label: 'File name', widget: 'text', section: 'Output', default: DEFAULT_NAME_TEMPLATE,
-        help: 'Tokens: {name} {w} {h} {ratio} {preset} {date} {time} {model} {n}. Never overwrites — adds _2, _3…' },
-      { id: 'format', label: 'Format', widget: 'select', section: 'Output', default: 'same',
-        options: kit.opts(['same', 'Same as the original'], ['png', 'PNG (lossless)'], ['jpg', 'JPEG (quality 95)'], ['webp', 'WebP (quality 95)']) },
-      { id: 'keepOriginal', label: 'Keep the original pixels exactly', widget: 'toggle', section: 'Output', default: true,
-        help: 'Off = keep the model\u2019s redraw of the original area too.' },
-      { id: 'feather', label: 'Seam blend (px)', widget: 'slider', section: 'Output', default: 24, min: 0, max: 128, step: 4 },
+      { id: 'folder', label: 'Folder', widget: 'text', section: 'Save', placeholder: '~/Pictures/Resized',
+        visibleWhen: { param: 'saveTo', in: ['folder'] } },
+      { id: 'nameTemplate', label: 'File name', widget: 'text', section: 'Save', default: RESIZE_NAME_TEMPLATE,
+        help: 'Tokens: {name} {node} {v} {w} {h} {ratio} {q} {date} {time} {model} {n}. Never overwrites — adds _2, _3…' },
+      { id: 'format', label: 'Format', widget: 'select', section: 'Save', default: 'same',
+        options: kit.opts(['same', 'Same as the original'], ['png', 'PNG (lossless)'], ['jpg', 'JPEG'], ['webp', 'WebP'], ['tif', 'TIFF']) },
+      { id: 'quality', label: 'Quality', widget: 'slider', section: 'Save', default: 92, min: 60, max: 100, step: 1,
+        visibleWhen: { param: 'format', in: ['jpg', 'webp', 'same'] } },
     ],
   },
 

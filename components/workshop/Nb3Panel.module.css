@@ -56,3 +56,14 @@
   cursor: crosshair; touch-action: none;
   opacity: 0.5;
 }
+
+/* ── NB3 node panels (W7 D4, nodePanels/Nb3NodePanels.tsx) ─────────────── */
+.nodePanel { display: flex; flex-direction: column; gap: 6px; }
+.nodeSource { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); }
+.nodeThumb { position: relative; width: 96px; height: 72px; flex: 0 0 96px; border-radius: 6px; overflow: hidden; background: #0d0d12; }
+.nodeThumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.maskOverlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; mix-blend-mode: screen; opacity: 0.55; filter: sepia(1) saturate(6) hue-rotate(-50deg); pointer-events: none; }
+.nodeFrom { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 0.66rem; color: #c9c9dc; }
+.nodeFrom small { color: #8d8da6; font-size: 0.62rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warn { padding: 6px 8px; border-radius: 6px; font-size: 0.66rem; line-height: 1.4; color: #ffe3b0; background: rgba(255, 170, 40, 0.12); border: 1px solid rgba(255, 170, 40, 0.35); }
+.chipRow { display: flex; flex-wrap: wrap; gap: 4px; }

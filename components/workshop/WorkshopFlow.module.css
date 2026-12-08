@@ -2624,3 +2624,37 @@
     color: #fff;
   }
 }
+
+/* W7 canvas */
+/* D8 / P-critic-5: the wheel sits above the selection bar (70), the film strip (45) and floating viewers. */
+.wheel { z-index: 90; outline: none; }
+/* P-ux-9: an opaque plate under the wedges so labels behind the wheel never read through. */
+.wheel .wheelPlate {
+  background: radial-gradient(circle at center, rgb(22, 22, 28) 0 48.5%, transparent 49.5%);
+}
+/* P-ux-2 rule 6: the open wedge keeps full colour, the others step back. */
+.wheel[data-has-open='true'] .wedge:not([data-open='true']) { opacity: 0.45; }
+.wheelLeader {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  overflow: visible;
+  pointer-events: none;
+}
+.fanItem[data-focus='true'] {
+  outline: 2px solid color-mix(in srgb, var(--stage-color) 80%, white);
+  outline-offset: 1px;
+}
+/* The wheel had to move away from the drop point: a dot + 1 px leader mark where the wire was dropped. */
+.wheelDropMark {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 89;
+  overflow: visible;
+  pointer-events: none;
+}
+.wheelDropMark line { stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-dasharray: 3 3; }
+.wheelDropMark circle { fill: #fff; }

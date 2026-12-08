@@ -5,10 +5,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, FolderOpen, Images, Loader2 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import {
-  autoImageSize, baseScale, coverage, fitPlacement, modelFrame, nativePlacement, normalizePlacement,
-  outputExtension, placementFromRect, placementRect, renderName, resolveCanvas, snapPlacement,
+  baseScale, fitPlacement, modelFrame, nativePlacement, normalizePlacement,
+  outputExtension, placementFromRect, renderName, snapPlacement,
   DEFAULT_PLACEMENT, type Placement, type Rect, type Size,
 } from '@/lib/expand/geometry';
+import { anchorWords, newSpaceLine, planLine, resizeLayout, resizeSettings } from '@/lib/expand/resize';
+import { usePipelineStore } from '@/stores/pipelineStore';
 import { parseSourceLines } from '@/lib/expand/client';
 import { useExpandSources } from './useExpandSources';
 import wf from '../WorkshopFlow.module.css';
@@ -153,20 +155,29 @@ export const ExpandPlacementField: React.FC<{
   const source = found.sources[index];
   const src: Size = source ? { w: source.width, h: source.height } : FALLBACK;
   const params = node.params;
-  const canvas = useMemo(
-    () => resolveCanvas(src, params.size, { w: params.customWidth as number, h: params.customHeight as number }),
-    [src.w, src.h, params.size, params.customWidth, params.customHeight], // eslint-disable-line react-hooks/exhaustive-deps
-  );
   const placement = draft ?? normalizePlacement(value ?? DEFAULT_PLACEMENT);
-  const rect = placementRect(canvas, src, placement);
+  // One layout for the editor, the plan line and the server (lib/expand/resize.ts).
+  const settings = resizeSettings({ ...params, placement });
+  const layout = resizeLayout(src, settings, params.resolution);
+  const { canvas, rect } = layout;
+  const setParam = usePipelineStore((s) => s.setParam);
+  // In Resize mode the editor works on the layout's own base scale; legacy projects keep the old one.
+  const base = settings.legacy ? baseScale(canvas, src) : layout.enlarge / (settings.anchor === 'free' ? settings.placement.scale : 1);
+  const toPlacement = (r: Rect): Placement => (settings.legacy
+    ? placementFromRect(canvas, src, r)
+    : normalizePlacement({ x: (r.x + r.w / 2) / canvas.w, y: (r.y + r.h / 2) / canvas.h, scale: r.w / src.w / base }));
   const k = Math.min(boxW / canvas.w, STAGE_MAX_H / canvas.h);
-  const cov = coverage(canvas, rect);
+  const cov = layout.coverage;
   const frame = modelFrame(canvas);
-  const tier = typeof params.resolution === 'string' && params.resolution !== 'auto' ? params.resolution : autoImageSize(frame.frame);
-  const pct = Math.round(baseScale(canvas, src) * placement.scale * 1000) / 10;
+  const tier = layout.tier;
+  const pct = Math.round(layout.enlarge * 1000) / 10;
   const centred = Math.abs(rect.x + rect.w / 2 - canvas.w / 2) < 1 && Math.abs(rect.y + rect.h / 2 - canvas.h / 2) < 1;
 
-  const commit = (p: Placement) => onChange(normalizePlacement(p));
+  const commit = (p: Placement) => {
+    // Moving the original by hand = "Original sits at: Free" (Resize mode only).
+    if (!settings.legacy && settings.anchor !== 'free') setParam(node.id, 'anchor', 'free');
+    onChange(normalizePlacement(p));
+  };
 
   const onDown = (mode: DragMode) => (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -181,8 +192,8 @@ export const ExpandPlacementField: React.FC<{
     const dx = (e.clientX - d.x) / k;
     const dy = (e.clientY - d.y) / k;
     if (d.mode === 'move') {
-      const p = placementFromRect(canvas, src, { ...d.rect, x: d.rect.x + dx, y: d.rect.y + dy });
-      setDraft(e.altKey ? p : snapPlacement(canvas, src, p, 8 / k));
+      const p = toPlacement({ ...d.rect, x: d.rect.x + dx, y: d.rect.y + dy });
+      setDraft(e.altKey || !settings.legacy ? p : snapPlacement(canvas, src, p, 8 / k));
       return;
     }
     const right = d.mode === 'ne' || d.mode === 'se';
@@ -195,7 +206,7 @@ export const ExpandPlacementField: React.FC<{
     const w = Math.max(12 / k, Math.max(right ? px - ax : ax - px, (bottom ? py - ay : ay - py) * aspect));
     const h = w / aspect;
     const next: Rect = { x: right ? ax : ax - w, y: bottom ? ay : ay - h, w, h };
-    setDraft(placementFromRect(canvas, src, next));
+    setDraft(toPlacement(next));
   };
   const onUp = () => {
     if (dragRef.current && draft) commit(draft);
@@ -280,8 +291,14 @@ export const ExpandPlacementField: React.FC<{
       </div>
       <div className={styles.row}>
         <button type="button" className={wf.layerAddBtn} onClick={() => commit({ ...placement, x: 0.5, y: 0.5 })}>Center</button>
-        <button type="button" className={wf.layerAddBtn} onClick={() => commit(fitPlacement(canvas, src))} title="As large as fits inside the canvas">Fit</button>
-        <button type="button" className={wf.layerAddBtn} onClick={() => commit(nativePlacement(canvas, src))} title="The original at its own pixel size">1:1</button>
+        {settings.legacy ? (
+          <>
+            <button type="button" className={wf.layerAddBtn} onClick={() => commit(fitPlacement(canvas, src))} title="As large as fits inside the canvas">Fit</button>
+            <button type="button" className={wf.layerAddBtn} onClick={() => commit(nativePlacement(canvas, src))} title="The original at its own pixel size">1:1</button>
+          </>
+        ) : settings.anchor === 'free' && (
+          <button type="button" className={wf.layerAddBtn} onClick={() => { setParam(node.id, 'anchor', 'auto'); onChange({ ...DEFAULT_PLACEMENT }); }} title="Back to the automatic position and the locked 100 % size">Auto position</button>
+        )}
         <label className={styles.pct}>
           <input
             type="number"
@@ -293,24 +310,28 @@ export const ExpandPlacementField: React.FC<{
             aria-label="Size of the original, percent of its own pixels"
             onChange={(e) => {
               const v = Number(e.target.value);
-              if (Number.isFinite(v) && v > 0) commit({ ...placement, scale: v / 100 / baseScale(canvas, src) });
+              if (Number.isFinite(v) && v > 0) commit({ ...(settings.anchor === 'free' || settings.legacy ? placement : { x: (rect.x + rect.w / 2) / canvas.w, y: (rect.y + rect.h / 2) / canvas.h }), scale: v / 100 / base });
             }}
           />
           %
         </label>
       </div>
       <div className={styles.facts}>
-        <div><b>{canvas.w} × {canvas.h}</b> px output · original {src.w} × {src.h}{source ? '' : ' (example)'}</div>
+        <div data-resize-plan><b>{planLine(src, settings, layout)}</b>{source ? '' : ' (example picture)'}</div>
         <div>
           {cov.covered
-            ? 'The original covers the whole canvas — nothing to generate, it is only cropped.'
-            : `New: ${sides.map((s) => `${cov.pads[s]} px ${s}`).join(' · ')} (${Math.round(cov.newArea * 100)} % of the picture)`}
+            ? layout.legacy ? 'The original covers the whole canvas — nothing to generate, it is only cropped.' : (layout.fit === 'crop' ? 'Cropped to the shape — no AI call.' : 'The original fills the canvas — no AI call.')
+            : layout.fit === 'fit' ? `Letterboxed — ${newSpaceLine(layout).replace('New space: ', '')} in the chosen colour, no AI call.`
+              : `${newSpaceLine(layout)} · original at the ${anchorWords(layout.anchor)}`}
         </div>
-        {cropped.length > 0 && (
+        {cropped.length > 0 && layout.fit !== 'crop' && (
           <div className={styles.cropNote}>Cropped: {cropped.map((s) => `${-cov.pads[s]} px ${s}`).join(' · ')} of the original fall outside the canvas.</div>
         )}
-        <div>Model frame {frame.ratio} · {tier}{frame.offset.x || frame.offset.y ? ' · extra strip trimmed after' : ''}</div>
-        <div className={styles.outName} title={`${outFolder}/${outName}`}>→ {outName} <span>in {outFolder}</span></div>
+        {!layout.legacy && layout.enlarge < 0.95 && (
+          <div className={styles.cropNote}>Your picture is shrunk to {Math.round(layout.enlarge * 100)} % — it will lose detail.</div>
+        )}
+        {layout.needsModel && <div>Model frame {frame.ratio} · {tier}{frame.offset.x || frame.offset.y ? ' · extra strip trimmed after' : ''}</div>}
+        {layout.legacy && <div className={styles.outName} title={`${outFolder}/${outName}`}>→ {outName} <span>in {outFolder}</span></div>}
       </div>
     </div>
   );

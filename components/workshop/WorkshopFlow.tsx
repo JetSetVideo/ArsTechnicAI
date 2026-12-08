@@ -268,6 +268,8 @@ export const WorkshopFlow: React.FC = () => {
                     panKeyRef={spaceRef}
                     onWireMove={wire.trackWire}
                     onLinkMenu={wire.openLinkMenu}
+                    pickedRef={sel.pickedRef}
+                    onPickedChange={sel.setPicked}
                   />
                 );
               })}

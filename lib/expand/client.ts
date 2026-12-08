@@ -87,6 +87,26 @@ export interface ExpandParams {
   saveTo?: string;
   subfolder?: string;
   format?: string;
+  // Resize (W7 D1–D3)
+  ratio?: string;
+  customRatioW?: number;
+  customRatioH?: number;
+  fit?: string;
+  anchor?: string;
+  extendTop?: number;
+  extendRight?: number;
+  extendBottom?: number;
+  extendLeft?: number;
+  outputSize?: string;
+  exactWidth?: number;
+  exactHeight?: number;
+  fitColour?: string;
+  originalPixels?: string;
+  framing?: string;
+  subjectNote?: string;
+  quality?: number;
+  folder?: string;
+  node?: string;
 }
 
 /** Node params → the request fields the server understands. */
@@ -113,11 +133,29 @@ export function expandParamsFrom(params: Record<string, unknown>, upstreamPrompt
     saveTo: str('saveTo'),
     subfolder: str('subfolder'),
     format: str('format'),
+    ratio: str('ratio'),
+    customRatioW: num('customRatioW'),
+    customRatioH: num('customRatioH'),
+    fit: str('fit'),
+    anchor: str('anchor'),
+    extendTop: num('extendTop'),
+    extendRight: num('extendRight'),
+    extendBottom: num('extendBottom'),
+    extendLeft: num('extendLeft'),
+    outputSize: str('outputSize'),
+    exactWidth: num('exactWidth'),
+    exactHeight: num('exactHeight'),
+    fitColour: str('fitColour'),
+    originalPixels: str('originalPixels'),
+    framing: str('framing'),
+    subjectNote: str('subjectNote'),
+    quality: num('quality'),
+    folder: str('folder'),
   };
 }
 
 export async function runExpandOne(
-  body: ExpandParams & { source: { path?: string; dataUrl?: string; name?: string }; seed?: number; n?: number; apiKey: string },
+  body: ExpandParams & { source: { path?: string; dataUrl?: string; name?: string; originPath?: string }; seed?: number; n?: number; v?: number; dryRun?: boolean; apiKey: string },
   signal?: AbortSignal,
 ): Promise<RunResponse> {
   const resp = await fetch('/api/expand/run', {

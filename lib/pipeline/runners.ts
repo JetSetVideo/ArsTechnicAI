@@ -44,6 +44,10 @@ export interface RunContext {
   progress: (p: number) => void;
   /** True once the user pressed Stop (runners should check between paid calls). */
   stopped: () => boolean;
+  /** Non-fatal note shown on the node after a successful run ("3 saved, 1 failed: …"). */
+  warn?: (message: string) => void;
+  /** Every pictured version of each wired IMPORT node (a folder batch); other sources appear only in `pictures`. */
+  allPictures?: UpstreamPicture[];
 }
 
 export type NodeRunner = (ctx: RunContext) => Promise<void>;

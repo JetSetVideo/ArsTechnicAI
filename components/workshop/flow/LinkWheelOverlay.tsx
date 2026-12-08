@@ -1,11 +1,13 @@
 import React from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { PIPELINE_NODE_DEFS, STAGE_ORDER, STAGES, type LinkCandidate } from '@/lib/pipeline/catalog';
-import type { WheelSlice } from '@/lib/pipeline/wheelSlices';
+import { groupWheelOptions, wheelPlacement, type WheelSlice } from '@/lib/pipeline/wheelSlices';
 import type { PipelineStageId } from '@/types/pipeline';
 import { ChoiceWheel } from '../ChoiceWheel';
+import styles from '../WorkshopFlow.module.css';
 import type { LinkWheelState } from './useWireDrag';
 
+/** One slice per stage; a crowded slice folds its node families (Banana 3, Light & camera) into drill rows. */
 export function linkWheelSlices(choices: LinkCandidate[], colorOf: (stage: PipelineStageId) => string): WheelSlice[] {
   const groups = new Map<PipelineStageId, LinkCandidate[]>();
   for (const choice of choices) {
@@ -22,21 +24,15 @@ export function linkWheelSlices(choices: LinkCandidate[], colorOf: (stage: Pipel
       label: stage.title,
       icon: stage.icon,
       color,
-      options: items.map((item) => ({
+      options: groupWheelOptions(items.map((item) => ({
         id: item.type,
         label: item.title,
         hint: PIPELINE_NODE_DEFS[item.type]?.subtitle,
         icon: item.icon,
         color,
-      })),
+      }))),
     };
   });
-}
-
-function placeWheel(client: number, origin: number, limit: number, padStart: number, padEnd: number): number {
-  const min = padStart;
-  const max = Math.max(min, limit - padEnd);
-  return Math.min(Math.max(client - origin, min), max);
 }
 
 interface Props {
@@ -49,41 +45,57 @@ interface Props {
   onSpawned?: (id: string) => void;
 }
 
-/** The choice wheel opened when a wire is dropped on empty canvas: spawn a linked node. */
+/**
+ * The choice wheel opened when a wire is dropped on empty canvas: spawn a linked node.
+ * The disc stays above the Film strip with room for a docked submenu (wheelPlacement); when it had to move away
+ * from the drop point a dot + leader mark where the wire was dropped.
+ */
 export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onSpawned }: Props) {
-  const rect = canvasRef.current?.getBoundingClientRect();
-  const room = 28;
-  const left = rect ? placeWheel(wheel.clientX, rect.left, rect.width, size / 2 + room, size / 2 + room) : wheel.clientX;
-  const top = rect ? placeWheel(wheel.clientY, rect.top, rect.height, size / 2 + room, size / 2 + room) : wheel.clientY;
-  const edge = 16;
-  const stripTop = canvasRef.current?.querySelector('[data-film-strip]')?.getBoundingClientRect().top;
-  const usableBottom = rect && stripTop != null ? Math.min(rect.bottom, stripTop) : rect?.bottom;
-  const space = rect && usableBottom != null ? {
-    minX: edge - (left - size / 2),
-    minY: edge - (top - size / 2),
-    maxX: rect.width - edge - (left - size / 2),
-    maxY: usableBottom - rect.top - edge - (top - size / 2),
-  } : undefined;
+  const root = canvasRef.current;
+  const rect = root?.getBoundingClientRect();
+  const stripTop = root?.querySelector('[data-film-strip]')?.getBoundingClientRect().top;
+  // The inspector floats over the canvas's right side (P-ux-9): chips and the disc stay left of it.
+  const inspectorLeft = root?.parentElement?.querySelector('[data-inspector-panel]')?.getBoundingClientRect().left;
+  const drop = rect ? { x: wheel.clientX - rect.left, y: wheel.clientY - rect.top } : { x: wheel.clientX, y: wheel.clientY };
+  const placed = rect
+    ? wheelPlacement(drop, {
+        width: rect.width,
+        height: rect.height,
+        usableBottom: stripTop != null ? Math.min(rect.height, stripTop - rect.top) : rect.height,
+        usableRight: inspectorLeft != null && inspectorLeft > rect.left ? Math.min(rect.width, inspectorLeft - rect.left) : rect.width,
+      }, size)
+    : null;
+  const left = placed?.x ?? drop.x;
+  const top = placed?.y ?? drop.y;
   return (
-    <ChoiceWheel
-      slices={linkWheelSlices(wheel.choices, colorOf)}
-      style={{ left, top, width: size, height: size }}
-      space={space}
-      onCancel={onClose}
-      onPick={(stageId, type) => {
-        const choice = wheel.choices.find((item) => item.type === type && item.stage === stageId);
-        if (!choice) return;
-        const id = usePipelineStore.getState().spawnLinkedNode({
-          type: choice.type,
-          newPortId: choice.portId,
-          sourceId: wheel.nodeId,
-          sourcePortId: wheel.portId,
-          sourceSide: wheel.side,
-          at: wheel.scene,
-        });
-        onClose();
-        if (id) onSpawned?.(id);
-      }}
-    />
+    <>
+      {placed?.moved && (
+        <svg className={styles.wheelDropMark} aria-hidden data-wheel-drop>
+          <line x1={drop.x} y1={drop.y} x2={left} y2={top} />
+          <circle cx={drop.x} cy={drop.y} r={3} />
+        </svg>
+      )}
+      <ChoiceWheel
+        slices={linkWheelSlices(wheel.choices, colorOf)}
+        style={{ left, top, width: size, height: size }}
+        size={size}
+        space={placed?.space}
+        onCancel={onClose}
+        onPick={(stageId, type) => {
+          const choice = wheel.choices.find((item) => item.type === type && item.stage === stageId);
+          if (!choice) return;
+          const id = usePipelineStore.getState().spawnLinkedNode({
+            type: choice.type,
+            newPortId: choice.portId,
+            sourceId: wheel.nodeId,
+            sourcePortId: wheel.portId,
+            sourceSide: wheel.side,
+            at: wheel.scene,
+          });
+          onClose();
+          if (id) onSpawned?.(id);
+        }}
+      />
+    </>
   );
 }

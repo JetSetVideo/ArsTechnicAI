@@ -12,6 +12,7 @@ import { CLUSTER_PAD_TOP, CLUSTER_PAD_X, findClusterOrigin, packCluster, placeCl
 import { groupIntoPlate, nextGroupTitle, removeFromPlates, renamePlate, ungroupPlate } from '@/lib/pipeline/nodeGroups';
 import {
   PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
+  describeReferencePictures, migrateLegacyParams,
 } from '@/lib/pipeline/catalog';
 import { applyGroup, applyUngroup, createLayer, compositeVariant, layerDirectives, pictureForGenerator, transformImage, type ImageTransformOptions } from '@/lib/pipeline/layers';
 import { useLogStore } from '@/stores/logStore';
@@ -26,6 +27,7 @@ import {
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
 import { runnerFor, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import '@/lib/pipeline/runners/index';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
@@ -320,7 +322,9 @@ function withoutRetiredModelError(node: PipelineNode): PipelineNode {
  */
 function normalizeLoadedNode(node: PipelineNode): PipelineNode {
   const safe = Array.isArray(node.variants) ? node : { ...node, variants: [] };
-  return withoutRetiredModelError(safe);
+  // W7 D12: '2.39:1' (no longer offered — Gemini refuses it) → '21:9'; same object when nothing changes.
+  const params = migrateLegacyParams(safe.type, safe.params ?? {});
+  return withoutRetiredModelError(params === safe.params ? safe : { ...safe, params });
 }
 
 /** Generated results keep the 24 newest; an import node holds a whole folder. */
@@ -1801,7 +1805,25 @@ export const usePipelineStore = create<PipelineState>()(
                 });
               }
             }
+            // Import nodes send their whole batch (a folder) through allPictures.
+            const allPictures: UpstreamPicture[] = [];
+            for (const e of state.edges.filter((edge) => edge.to === id)) {
+              const src = state.nodes.find((n) => n.id === e.from);
+              if (!src || PIPELINE_NODE_DEFS[src.type]?.execution !== 'import') continue;
+              for (const v of src.variants) {
+                if (!v.image) continue;
+                allPictures.push({
+                  src: v.image, nodeId: src.id, variantId: v.id, port: e.toPort, title: v.label || src.title,
+                  path: typeof v.meta?.path === 'string' ? v.meta.path : undefined,
+                  width: typeof v.meta?.width === 'number' ? v.meta.width : undefined,
+                  height: typeof v.meta?.height === 'number' ? v.meta.height : undefined,
+                });
+              }
+            }
+            let warning: string | undefined;
             await runner({
+              warn: (message) => { warning = warning ? `${warning} · ${message}` : message; },
+              allPictures,
               node: get().nodes.find((n) => n.id === id) ?? node,
               apiKey,
               pictures,
@@ -1817,7 +1839,7 @@ export const usePipelineStore = create<PipelineState>()(
               progress: (p) => mark({ progress: Math.max(0, Math.min(1, p)) }),
               stopped: () => (stopHit ||= consumeExpandStop(id)),
             });
-            mark({ status: 'done', progress: undefined });
+            mark({ status: 'done', progress: undefined, error: warning });
           } catch (err) {
             mark({ status: 'error', progress: undefined, error: err instanceof Error ? err.message : String(err) });
           } finally {
@@ -2006,6 +2028,7 @@ export const usePipelineStore = create<PipelineState>()(
           const upstreamImages: string[] = [];
           const maskDirectives: string[] = [];
           const lineage: { nodeId: string; variantId: string; port: string }[] = [];
+          const pictureRefs: { title: string; portLabel?: string; sourceType?: string }[] = [];
           for (const e of inEdges) {
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
@@ -2017,7 +2040,14 @@ export const usePipelineStore = create<PipelineState>()(
               upstreamText[e.toPort] = (upstreamText[e.toPort] ? upstreamText[e.toPort] + '\n' : '') + resolvedText;
             }
             const picture = await pictureForGenerator(v);
-            if (picture) upstreamImages.push(picture);
+            if (picture) {
+              upstreamImages.push(picture);
+              pictureRefs.push({
+                title: v?.label && v.label !== src.title ? `${src.title} — ${v.label}` : src.title,
+                portLabel: def.inputs.find((p) => p.id === e.toPort)?.label,
+                sourceType: src.type,
+              });
+            }
             if (v) lineage.push({ nodeId: src.id, variantId: v.id, port: e.toPort });
             // Drawings, notes, and masks on the upstream picture travel with it.
             const directives = layerDirectives(v);
@@ -2050,6 +2080,11 @@ export const usePipelineStore = create<PipelineState>()(
           } else {
             prompt = buildPrompt(def, node.params, upstreamText);
           }
+          if (def.execution === 'banana-image' && pictureRefs.length > 0) {
+            // Same order and cap as `images` below, so "1)" names the first attached picture.
+            const line = describeReferencePictures(pictureRefs.slice(0, 6));
+            if (line) prompt = `${line} ${prompt}`.trim();
+          }
           if ((def.execution === 'banana-image-edit' || def.execution === 'banana-image') && maskDirectives.length > 0) {
             prompt = `${prompt} The source picture includes these layer notes: ${maskDirectives.join(' ')}`.trim();
           }
@@ -2070,7 +2105,8 @@ export const usePipelineStore = create<PipelineState>()(
               prompt,
               model: requestedModel,
               images: kind === 'image-edit' ? upstreamImages : upstreamImages.slice(0, 6),
-              aspectRatio: typeof node.params.aspectRatio === 'string' ? node.params.aspectRatio : undefined,
+              aspectRatio: normalizeAspectRatio(node.params.aspectRatio),
+              imageSize: kind !== 'text' && typeof node.params.imageSize === 'string' ? node.params.imageSize : undefined,
               temperature: typeof node.params.temperature === 'number' ? node.params.temperature : undefined,
               apiKey,
             });
@@ -2081,7 +2117,7 @@ export const usePipelineStore = create<PipelineState>()(
               seed,
               paramsSnapshot: { ...node.params, __prompt: prompt },
               // W7 lineage (P-graph-2): which upstream versions made this one — survives wire deletion.
-              meta: { model: result.model, ...(lineage.length ? { from: lineage } : {}) },
+              meta: { model: result.model, ...(result.imageSize ? { imageSize: result.imageSize } : {}), ...(lineage.length ? { from: lineage } : {}) },
             });
             if (result.dataUrl) set({ lastCookedNodeId: id });
           }

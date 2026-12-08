@@ -15,6 +15,16 @@ describe('linkCandidates', () => {
     }
   });
 
+  it('W7 D12: a picture dragged from the world stage reaches Storyboard Frames via References', () => {
+    const list = linkCandidates('image', 'input', 'world');
+    const board = list.find((item) => item.type === 'storyboard-frame');
+    expect(board?.portId).toBe('refs');
+    expect(list.find((item) => item.type === 'keyframe-gen')?.portId).toBe('sketch'); // first compatible port kept
+    // Wiring the other way (from the board's refs input) offers Character Sheet.
+    const sources = linkCandidates('image-set', 'output', 'storyboard');
+    expect(sources.some((item) => item.type === 'character-sheet-gen' && item.portId === 'sheet')).toBe(true);
+  });
+
   it('offers image outputs when the drag starts on an image input', () => {
     const list = linkCandidates('image', 'output', 'visual');
     expect(list.some((item) => item.type === 'image-import')).toBe(true);

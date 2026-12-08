@@ -42,7 +42,9 @@ export type ParamWidget =
   /** Expand Image: drag/resize the original inside the output canvas (value: { x, y, scale }). */
   | 'placement'
   /** Expand Image: file/folder paths, one per line, with native pickers (value: string). */
-  | 'paths';
+  | 'paths'
+  /** Light Room: the rig (LightSource[], lib/lightroom/lights.ts) — edited by LightRoomPanel. */
+  | 'lights';
 
 export interface ParamOption {
   value: string;
@@ -79,7 +81,8 @@ export type NodeExecution =
   | 'local'             // Client-side processing (transform, palette extract…)
   | 'import'            // User supplies the data (file / paste / pick)
   | 'compose'           // Aggregates upstream results (montage, mix, export)
-  | 'manual';           // Pure authored data (profiles, notes, settings)
+  | 'manual'            // Pure authored data (profiles, notes, settings)
+  | 'nb3';              // Nano Banana 3 Interactions op, run by a registered runner (W7)
 
 export interface PipelineNodeDef {
   type: string;
@@ -305,6 +308,8 @@ export interface BananaRequest {
   system?: string;
   images?: string[];          // dataURLs for edit / reference
   aspectRatio?: string;
+  /** W7 D13: Gemini output quality '1K' | '2K' | '4K' (imageConfig.imageSize). */
+  imageSize?: string;
   model?: string;
   temperature?: number;
   apiKey: string;
@@ -314,5 +319,8 @@ export interface BananaResponse {
   text?: string;
   dataUrl?: string;
   model?: string;
+  /** What the route actually sent (absent when the model refused it). */
+  imageSize?: string;
+  aspectRatio?: string;
   error?: string;
 }

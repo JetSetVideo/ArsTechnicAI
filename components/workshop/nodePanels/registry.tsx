@@ -19,6 +19,8 @@ export interface NodePanelEntry {
   Panel: React.ComponentType<NodePanelProps>;
   /** Hide the generic parameter form (the panel renders its own fields). */
   replaceForm?: boolean;
+  /** The panel has its own Run button (with cost): the inspector footer hides its generic one. */
+  ownsRun?: boolean;
 }
 
 const PANELS = new Map<string, NodePanelEntry>();

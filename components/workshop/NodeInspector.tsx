@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  X, Dices, Upload, Play, Loader2, Trash2, SlidersHorizontal,
-  Layers as LayersIcon, Info, Maximize2, ChevronRight, Wand2,
-  MoreHorizontal, Pin, Copy, Plus, RotateCcw, Minimize2, Link2, FileText, Image as ImageIcon, Eraser, Sparkles,
+  X, Dices, Upload, Play, Loader2, Trash2, Maximize2, ChevronRight,
+  MoreHorizontal, Pin, Copy, Plus, RotateCcw, Minimize2, Link2, FileText, Eraser,
 } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
@@ -28,6 +27,11 @@ import expandStyles from './expand/ExpandFields.module.css';
 import { requestExpandStop } from '@/lib/expand/client';
 import { ImportPanel, isImportPictureNode } from './import/ImportPictures';
 import dynamic from 'next/dynamic';
+import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex } from './inspector/tabs';
+import { LinkedAssetsPanel } from './inspector/LinkedAssetsPanel';
+import { InspectorPreview } from './inspector/InspectorPreview';
+import insp from './inspector/Inspector.module.css';
+
 
 const DrawingStudio = dynamic(() => import('../draw/DrawingStudio').then((m) => m.DrawingStudio), { ssr: false });
 
@@ -41,13 +45,21 @@ const FieldWidget: React.FC<{
   value: unknown;
   onChange: (value: unknown) => void;
   onImportFile?: (dataUrl: string, name: string) => void;
-}> = ({ param, value, onChange, onImportFile }) => {
+  /** D11: id of the control, matched by the field's <label htmlFor>. */
+  id?: string;
+  /** id of the visible label (for widgets that are groups/buttons, not labelable inputs). */
+  labelId?: string;
+  /** id of the help line under the field. */
+  describedBy?: string;
+}> = ({ param, value, onChange, onImportFile, id, labelId, describedBy }) => {
   const fileRef = React.useRef<HTMLInputElement>(null);
+  const a11y = { id, 'aria-describedby': describedBy };
 
   switch (param.widget) {
     case 'textarea':
       return (
         <textarea
+          {...a11y}
           className={styles.textarea}
           value={(value as string) ?? ''}
           placeholder={param.placeholder}
@@ -58,6 +70,7 @@ const FieldWidget: React.FC<{
     case 'duration':
       return (
         <input
+          {...a11y}
           type="number"
           className={styles.input}
           value={(value as number) ?? 0}
@@ -71,6 +84,7 @@ const FieldWidget: React.FC<{
       return (
         <div className={styles.sliderRow}>
           <input
+            {...a11y}
             type="range"
             className={styles.slider}
             value={(value as number) ?? (param.default as number) ?? 0}
@@ -96,6 +110,7 @@ const FieldWidget: React.FC<{
         : null;
       return (
         <select
+          {...a11y}
           className={styles.selectInput}
           value={(value as string) ?? (param.default as string) ?? ''}
           onChange={(e) => onChange(e.target.value)}
@@ -115,7 +130,7 @@ const FieldWidget: React.FC<{
     case 'multiselect': {
       const selected = Array.isArray(value) ? (value as string[]) : [];
       return (
-        <div className={styles.checkList}>
+        <div className={styles.checkList} role="group" aria-labelledby={labelId} aria-describedby={describedBy}>
           {(param.options ?? []).map((o) => (
             <label key={o.value} className={styles.checkItem}>
               <input
@@ -138,10 +153,13 @@ const FieldWidget: React.FC<{
     case 'toggle':
       return (
         <button
+          {...a11y}
           type="button"
+          role="switch"
+          aria-checked={Boolean(value)}
+          aria-labelledby={labelId}
           className={`${styles.toggle} ${value ? styles.toggleOn : ''}`}
           onClick={() => onChange(!value)}
-          aria-pressed={Boolean(value)}
         >
           <span className={styles.toggleKnob} />
         </button>
@@ -150,6 +168,7 @@ const FieldWidget: React.FC<{
       return (
         <div className={styles.colorRow}>
           <input
+            {...a11y}
             type="color"
             className={styles.colorInput}
             value={(value as string) ?? (param.default as string) ?? '#ffffff'}
@@ -162,6 +181,7 @@ const FieldWidget: React.FC<{
       return (
         <div className={styles.seedRow}>
           <input
+            {...a11y}
             type="number"
             className={styles.input}
             value={(value as number) ?? -1}
@@ -171,6 +191,7 @@ const FieldWidget: React.FC<{
             type="button"
             className={styles.diceBtn}
             title="Random seed"
+            aria-label="Random seed"
             onClick={() => onChange(Math.floor(Math.random() * 1e9))}
           >
             <Dices size={13} />
@@ -180,15 +201,25 @@ const FieldWidget: React.FC<{
     case 'file':
       return (
         <>
-          <div className={styles.fileDrop} onClick={() => fileRef.current?.click()}>
-            <Upload size={15} />
+          <button
+            type="button"
+            id={id}
+            aria-describedby={describedBy}
+            aria-labelledby={labelId && id ? `${labelId} ${id}` : undefined}
+            className={styles.fileDrop}
+            style={{ width: '100%', font: 'inherit' }}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload size={15} aria-hidden="true" />
             <span>{typeof value === 'string' && value ? 'Replace file' : 'Click to choose a file'}</span>
-          </div>
+          </button>
           <input
             ref={fileRef}
             type="file"
             accept="image/*,video/*,audio/*,.srt,.vtt,.md,.txt,.json,.glb,.gltf,.obj,.ply"
             style={{ display: 'none' }}
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (!file) return;
@@ -207,6 +238,7 @@ const FieldWidget: React.FC<{
     case 'tags':
       return (
         <input
+          {...a11y}
           className={styles.input}
           value={Array.isArray(value) ? (value as string[]).join(', ') : (value as string) ?? ''}
           placeholder="comma, separated, tags"
@@ -216,6 +248,7 @@ const FieldWidget: React.FC<{
     default:
       return (
         <input
+          {...a11y}
           className={styles.input}
           value={(value as string) ?? ''}
           placeholder={param.placeholder}
@@ -228,7 +261,7 @@ const FieldWidget: React.FC<{
 export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const def = PIPELINE_NODE_DEFS[node.type];
   const paramTemplates = usePipelineStore((s) => s.paramTemplates);
-  const tab = usePipelineStore((s) => s.inspectorTab);
+  const storedTab = usePipelineStore((s) => s.inspectorTab);
   const setTab = usePipelineStore((s) => s.setInspectorTab);
   const edges = usePipelineStore((s) => s.edges);
   const allNodes = usePipelineStore((s) => s.nodes);
@@ -236,12 +269,14 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
     setParam, select, renameNode, runNode, removeNode, addVariant,
     openEditor, selectVariant, pinVariant, duplicateVariant, removeVariant,
     setVariantText, saveTemplate, applyTemplate, resetNodeSize, resetNodePosition,
-    removeEdge, disconnectScriptParent,
+    disconnectScriptParent,
   } = usePipelineStore.getState();
   const { parents: parentScripts } = useParentScripts(node.id);
   const [templateName, setTemplateName] = useState('');
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const optionsRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const nodeTemplates = paramTemplates.filter((t) => t.nodeType === node.type);
   const stage = STAGES[node.stage];
   const isRunning = node.status === 'running';
@@ -253,18 +288,43 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   // Import nodes only import; text-only nodes have no image retouch capability.
   const importNode = isImportPictureNode(node.type);
   const textOnly = isTextOnlyNode(def);
+  // W7 D11: picture tools (Retouch / Banana 3 / Layers) only where the node outputs a picture.
+  const pictureNode = hasPictureOutput(def);
+  const tabs = inspectorTabsFor(def, { importNode });
+  const tab = effectiveTab(tabs, storedTab);
   const isScriptNode = node.type === 'script-gen';
   // W7: node types with their own panel (components/workshop/nodePanels).
   const customPanel = nodePanelFor(node.type);
+  const tabId = (id: string) => `insp-tab-${node.id}-${id}`;
+  const panelId = (id: string) => `insp-panel-${node.id}-${id}`;
+  const panelProps = (id: string) => ({ role: 'tabpanel' as const, id: panelId(id), 'aria-labelledby': tabId(id), tabIndex: -1 });
 
   useEffect(() => {
-    if ((importNode || textOnly) && tab === 'retouch') setTab('params');
-    if (textOnly && tab === 'nb3') setTab('params');
-  }, [importNode, textOnly, tab, setTab]);
+    if (tab !== storedTab) setTab(tab);
+  }, [tab, storedTab, setTab]);
 
   useEffect(() => {
     setOptionsOpen(false);
+    setConfirmDelete(false);
   }, [node.id]);
+
+  useEffect(() => {
+    if (!optionsOpen) setConfirmDelete(false);
+  }, [optionsOpen]);
+
+  // Keep the active tab scrolled into the tab strip (the strip scrolls; ⋯ is pinned outside it).
+  useEffect(() => {
+    tabRefs.current[tab]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
+
+  const onTabKey = (e: React.KeyboardEvent, index: number) => {
+    const next = nextTabIndex(e.key, index, tabs.length);
+    if (next === null) return;
+    e.preventDefault();
+    const t = tabs[next];
+    setTab(t.id);
+    tabRefs.current[t.id]?.focus();
+  };
 
   useEffect(() => {
     if (!optionsOpen) return;
@@ -284,22 +344,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
     };
   }, [optionsOpen]);
 
-  // Connected non-script upstream assets (images, loglines, moodboards, etc.)
-  const linkedOtherAssets = React.useMemo(() => {
-    const parentScriptIds = new Set(parentScripts.map((p) => p.nodeId));
-    const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
-    return edges
-      .filter((e) => e.to === node.id && !parentScriptIds.has(e.from))
-      .map((e) => {
-        const src = nodeMap.get(e.from);
-        if (!src) return null;
-        const srcVariant = activeVariantOf(src);
-        return { edge: e, source: src, variant: srcVariant };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [edges, allNodes, node.id, parentScripts]);
-
-  const totalLinkedAssets = parentScripts.length + linkedOtherAssets.length;
   const hasCustomSize = node.width !== undefined || node.height !== undefined;
   const hasCustomPosition = node.x !== undefined || node.y !== undefined;
 
@@ -355,56 +399,47 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         <span className={styles.nodeIcon}>{nodeIcon(def.icon, 13)}</span>
         <input
           className={styles.inspectorTitleInput}
+          aria-label="Node title"
           value={node.title}
           onChange={(e) => renameNode(node.id, e.target.value)}
         />
-        <button
-          className={styles.inspectorClose}
-          title="Delete node"
-          onClick={() => removeNode(node.id)}
-        >
-          <Trash2 size={14} />
-        </button>
-        <button className={styles.inspectorClose} title="Close" onClick={() => select(null)}>
+        {/* D11: Close stands alone; Delete node lives in ⋯ behind a confirm (⌘Z undoes it). */}
+        <button className={styles.inspectorClose} title="Close inspector" aria-label="Close inspector" onClick={() => select(null)}>
           <X size={15} />
         </button>
       </div>
 
-      {/* Tabs: parameters · (retouch for image nodes) · unified versions/layers · info · options */}
-      <div className={styles.insTabs} ref={optionsRef}>
-        <button className={`${styles.deckTab} ${tab === 'params' ? styles.deckTabActive : ''}`} onClick={() => setTab('params')}>
-          <SlidersHorizontal size={11} /> {importNode ? 'Pictures' : 'Params'}
-        </button>
-        {!importNode && !textOnly && (
-        <button className={`${styles.deckTab} ${tab === 'retouch' ? styles.deckTabActive : ''}`} onClick={() => setTab('retouch')}>
-          <Wand2 size={11} /> Retouch
-        </button>
-        )}
-        {!textOnly && (
-        <button
-          className={`${styles.deckTab} ${tab === 'nb3' ? styles.deckTabActive : ''}`}
-          onClick={() => setTab('nb3')}
-          title="Nano Banana 3: edit only a painted part, split into layers, cut out, upscale to 8K, layered SVG"
-          data-tab="nb3"
-          style={{ whiteSpace: 'nowrap' }}
-        >
-          <Sparkles size={11} /> Banana 3
-        </button>
-        )}
-        <button className={`${styles.deckTab} ${tab === 'layers' ? styles.deckTabActive : ''}`} onClick={() => setTab('layers')}>
-          <LayersIcon size={11} /> {textOnly ? 'Versions' : 'Layers'}
-          {textOnly
-            ? (node.variants.length > 0 ? ` (${node.variants.length})` : '')
-            : (variant?.layers?.length ? ` (${variant.layers.length})` : node.variants.length > 0 ? ` · v${node.variants.length}` : '')}
-        </button>
-        <button className={`${styles.deckTab} ${tab === 'info' ? styles.deckTabActive : ''}`} onClick={() => setTab('info')}>
-          <Info size={11} /> Info
-        </button>
-        {variant && !textOnly && (
-          <button className={styles.layerIconBtn} title="Open full layer editor" aria-label="Open full layer editor" onClick={() => openEditor(node.id)}>
-            <Maximize2 size={12} />
-          </button>
-        )}
+      {/* Tabs (D11): a real tablist that scrolls; the tools (⋯) are pinned outside it so they are never clipped. */}
+      <div className={insp.tabRow} ref={optionsRef}>
+        <div className={insp.tabList} role="tablist" aria-label="Inspector sections" aria-orientation="horizontal">
+          {tabs.map((t, i) => {
+            const selected = t.id === tab;
+            const count = t.id === 'layers'
+              ? (pictureNode ? (variant?.layers?.length ?? 0) : node.variants.length)
+              : 0;
+            return (
+              <button
+                key={t.id}
+                ref={(el) => { tabRefs.current[t.id] = el; }}
+                type="button"
+                role="tab"
+                id={tabId(t.id)}
+                aria-selected={selected}
+                aria-controls={panelId(t.id)}
+                tabIndex={selected ? 0 : -1}
+                className={insp.tab}
+                data-tab={t.id}
+                title={t.hint}
+                onClick={() => setTab(t.id)}
+                onKeyDown={(e) => onTabKey(e, i)}
+              >
+                {t.label}
+                {count > 0 && <span className={insp.tabBadge} aria-label={`, ${count}`}>{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div className={insp.tabTools}>
         <button
           type="button"
           className={styles.layerIconBtn}
@@ -412,13 +447,20 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
           aria-label="Node options"
           aria-haspopup="menu"
           aria-expanded={optionsOpen}
+          data-node-options
           onClick={() => setOptionsOpen((v) => !v)}
         >
           <MoreHorizontal size={13} />
         </button>
+        </div>
 
         {optionsOpen && (
           <div className={styles.optionsMenu} role="menu" aria-label="Node options">
+            {variant && pictureNode && (
+              <button type="button" role="menuitem" className={styles.optionsItem} onClick={() => { openEditor(node.id); setOptionsOpen(false); }}>
+                <Maximize2 size={12} /> Open full layer editor
+              </button>
+            )}
             <button type="button" role="menuitem" className={styles.optionsItem} onClick={triggerFitToContent}>
               <Maximize2 size={12} /> Fit node to content
             </button>
@@ -490,34 +532,56 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                 )}
               </>
             )}
+            <div className={styles.optionsDivider} />
+            {confirmDelete ? (
+              <div className={insp.deleteConfirm} role="group" aria-label="Confirm delete node">
+                <span>Delete “{node.title}”{node.variants.length ? ` and its ${node.variants.length} version${node.variants.length === 1 ? '' : 's'}` : ''}?</span>
+                <small>Its wires are removed too. ⌘Z / Ctrl+Z brings it back.</small>
+                <div className={insp.deleteActions}>
+                  <button type="button" role="menuitem" className={insp.plainBtn} onClick={() => setConfirmDelete(false)}>Keep</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={insp.dangerBtn}
+                    data-confirm-delete-node
+                    autoFocus
+                    onClick={() => { setOptionsOpen(false); removeNode(node.id); }}
+                  >
+                    Delete node
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                className={`${styles.optionsItem} ${styles.optionsItemDanger}`}
+                data-delete-node
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={12} /> Delete node…
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {tab === 'retouch' && !textOnly && (
-        <div className={styles.inspectorBody}>
-          {variant?.image && (
-            <div className={styles.insPreview} onClick={() => openEditor(node.id)} title="Open full layer editor">
-              <img src={variant.image} alt={variant.label} />
-            </div>
-          )}
+      {tab === 'retouch' && pictureNode && (
+        <div className={styles.inspectorBody} {...panelProps('retouch')}>
+          {variant?.image && <InspectorPreview variant={variant} onOpen={() => openEditor(node.id)} />}
           <RetouchPanel node={node} apiKey={apiKey} />
         </div>
       )}
 
-      {tab === 'nb3' && !textOnly && (
-        <div className={styles.inspectorBody}>
-          {variant?.image && (
-            <div className={styles.insPreview} onClick={() => openEditor(node.id)} title="Open full layer editor">
-              <img src={variant.image} alt={variant.label} />
-            </div>
-          )}
+      {tab === 'nb3' && pictureNode && (
+        <div className={styles.inspectorBody} {...panelProps('nb3')}>
+          {variant?.image && <InspectorPreview variant={variant} onOpen={() => openEditor(node.id)} />}
           <Nb3Panel node={node} apiKey={apiKey} />
         </div>
       )}
 
       {tab === 'layers' && (
-        <div className={styles.inspectorBody}>
+        <div className={styles.inspectorBody} {...panelProps('layers')}>
           {/* Unified Versions stack — for text nodes, versions ARE the layers; for image nodes, switch versions right above overlay layers */}
           <div className={styles.section}>
             <div className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -598,16 +662,15 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
           </div>
 
           {/* Picture overlay layers — visual nodes only (never shown on text-only nodes) */}
-          {!textOnly && (
+          {pictureNode && (
             <div className={styles.section}>
               <div className={styles.sectionTitle}>Overlay layers</div>
               {variant ? (
                 <>
                   {variant.image && (
-                    <div className={styles.insPreview} onClick={() => openEditor(node.id)} title="Open full layer editor">
-                      <img src={variant.image} alt={variant.label} />
+                    <InspectorPreview variant={variant} onOpen={() => openEditor(node.id)}>
                       <LayerOverlay variant={variant} />
-                    </div>
+                    </InspectorPreview>
                   )}
                   <LayersPanelBody
                     node={node}
@@ -643,12 +706,19 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
             </div>
           )}
 
-          {/* Associated linked assets & @tags */}
+          {/* D10: lineage both ways (wires + meta.from + parentVariantId), every row selects that node/version. */}
           <div className={styles.section}>
             <div className={styles.sectionTitle}>
-              <Link2 size={10} /> Linked assets &amp; @tags ({totalLinkedAssets})
+              <Link2 size={10} aria-hidden="true" /> Linked assets
             </div>
-            {totalLinkedAssets > 0 ? (
+            <LinkedAssetsPanel node={node} />
+          </div>
+
+          {parentScripts.length > 0 && (
+            <div className={styles.section}>
+              <div className={styles.sectionTitle}>
+                <FileText size={10} aria-hidden="true" /> Script @tags ({parentScripts.length})
+              </div>
               <div className={styles.linkedAssetList}>
                 {parentScripts.map((parent) => {
                   const token = makeScriptTagToken(parent.nodeId);
@@ -694,58 +764,15 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                     </div>
                   );
                 })}
-                {linkedOtherAssets.map(({ edge, source, variant: srcVar }) => (
-                  <div key={edge.id} className={styles.linkedAssetRow}>
-                    {srcVar?.image ? (
-                      <img src={srcVar.image} alt={source.title} className={styles.linkedAssetThumb} />
-                    ) : (
-                      <span className={styles.linkedAssetIcon}>
-                        {srcVar?.text ? <FileText size={12} /> : <ImageIcon size={12} />}
-                      </span>
-                    )}
-                    <div className={styles.linkedAssetMeta}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                        <span className={styles.linkedTagPill}>@{source.title}</span>
-                        <span className={styles.linkedAssetSub}>→ {edge.toPort}</span>
-                      </div>
-                      <div className={styles.linkedAssetSub}>
-                        {srcVar?.text
-                          ? `${countWords(srcVar.text)}w · ${srcVar.text.slice(0, 48)}`
-                          : srcVar?.image
-                            ? `v${srcVar.version ?? 1} · ${srcVar.label}`
-                            : 'Connected node'}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.variantBtn}
-                      title={`Select ${source.title}`}
-                      onClick={() => select(source.id)}
-                    >
-                      <ChevronRight size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.variantBtn}
-                      title={`Disconnect ${source.title}`}
-                      onClick={() => removeEdge(edge.id)}
-                    >
-                      <X size={11} />
-                    </button>
-                  </div>
-                ))}
               </div>
-            ) : (
-              <div className={styles.layerEmptyHint}>
-                Connect upstream nodes to list associated assets and drag-or-click @tags here.
-              </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'info' && (
-        <div className={styles.inspectorBody}>
+        <div className={styles.inspectorBody} {...panelProps('info')}>
+          <LinkedAssetsPanel node={node} />
           {variant ? (
             <VariantInfoBody node={node} variant={variant} />
           ) : (
@@ -755,32 +782,34 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
       )}
 
       {tab === 'params' && importNode && (
-        <div className={styles.inspectorBody}>
+        <div className={styles.inspectorBody} {...panelProps('params')}>
           <ImportPanel node={node} />
         </div>
       )}
 
       {tab === 'params' && isScriptNode && (
-        <div className={styles.inspectorBody}>
+        <div className={styles.inspectorBody} {...panelProps('params')}>
           <ScriptNodeInspector node={node} apiKey={apiKey} />
         </div>
       )}
 
       {tab === 'params' && !importNode && !isScriptNode && customPanel && (
-        <div className={styles.inspectorBody} data-node-panel={node.type}>
+        <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel?.replaceForm ? panelProps('params') : {})}>
           <customPanel.Panel node={node} apiKey={apiKey} />
         </div>
       )}
 
       {tab === 'params' && !importNode && !isScriptNode && !customPanel?.replaceForm && (
-      <div className={styles.inspectorBody}>
+      <div className={styles.inspectorBody} {...panelProps('params')}>
         <div className={styles.nodeSubtitle} style={{ whiteSpace: 'normal' }}>
           {`${stage.title} · ${def.subtitle}`}
           {def.execution === 'banana-text'
             ? ' · powered by Gemini text'
-            : def.execution.startsWith('banana')
-              ? ' · powered by your Google Nano Banana 2 key'
-              : ''}
+            : def.execution === 'nb3'
+              ? ' · runs on Nano Banana 3 with your Google key'
+              : def.execution.startsWith('banana')
+                ? ' · powered by your Google Nano Banana 2 key'
+                : ''}
           {def.execution === 'expand' ? ' · uses your Google key (Nano Banana Pro by default)' : ''}
         </div>
 
@@ -803,6 +832,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
               defaultValue=""
               onChange={(e) => { if (e.target.value) applyTemplate(node.id, e.target.value); e.target.value = ''; }}
               title="Apply a saved parameter template"
+              aria-label="Apply a saved parameter template"
             >
               <option value="" disabled>Apply template…</option>
               {nodeTemplates.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
@@ -811,6 +841,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
           <input
             className={styles.input}
             placeholder="Save params as template…"
+            aria-label="Template name"
             value={templateName}
             onChange={(e) => setTemplateName(e.target.value)}
             onKeyDown={(e) => {
@@ -843,41 +874,54 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
               <span className={styles.sectionTitle} style={{ marginBottom: 0 }}>{section.title}</span>
               <small className={styles.sectionCount}>{section.params.length}</small>
             </button>
-            {open && section.params.map((param) => (
+            {open && section.params.map((param) => {
+              const fid = fieldDomId(node.id, param.id);
+              const lid = `${fid}-label`;
+              const hid = param.help ? `${fid}-help` : undefined;
+              return (
               <div key={param.id} className={styles.field}>
-                {param.widget === 'placement' ? (
-                  <>
-                    <label className={styles.fieldLabel}>{param.label}</label>
-                    <ExpandPlacementField node={node} value={node.params[param.id]} onChange={(v) => setParam(node.id, param.id, v)} />
-                  </>
-                ) : param.widget === 'paths' ? (
-                  <>
-                    <label className={styles.fieldLabel}>{param.label}</label>
-                    <ExpandSourcesField node={node} value={node.params[param.id]} placeholder={param.placeholder} onChange={(v) => setParam(node.id, param.id, v)} />
-                  </>
+                {param.widget === 'placement' || param.widget === 'paths' ? (
+                  <div role="group" aria-labelledby={lid} aria-describedby={hid}>
+                    <div id={lid} className={styles.fieldLabel}>{param.label}</div>
+                    {param.widget === 'placement'
+                      ? <ExpandPlacementField node={node} value={node.params[param.id]} onChange={(v) => setParam(node.id, param.id, v)} />
+                      : <ExpandSourcesField node={node} value={node.params[param.id]} placeholder={param.placeholder} onChange={(v) => setParam(node.id, param.id, v)} />}
+                  </div>
                 ) : param.widget === 'toggle' ? (
                   <div className={styles.toggleRow}>
-                    <label className={styles.fieldLabel} style={{ marginBottom: 0 }}>{param.label}</label>
+                    <label id={lid} htmlFor={fid} className={styles.fieldLabel} style={{ marginBottom: 0 }}>{param.label}</label>
                     <FieldWidget
                       param={param}
+                      id={fid}
+                      labelId={lid}
+                      describedBy={hid}
                       value={node.params[param.id]}
                       onChange={(v) => setParam(node.id, param.id, v)}
                     />
                   </div>
+                ) : param.widget === 'multiselect' ? (
+                  <>
+                    <div id={lid} className={styles.fieldLabel}>{param.label}</div>
+                    <FieldWidget param={param} labelId={lid} describedBy={hid} value={node.params[param.id]} onChange={(v) => setParam(node.id, param.id, v)} />
+                  </>
                 ) : (
                   <>
-                    <label className={styles.fieldLabel}>{param.label}</label>
+                    <label id={lid} htmlFor={fid} className={styles.fieldLabel}>{param.label}</label>
                     <FieldWidget
                       param={param}
+                      id={fid}
+                      labelId={lid}
+                      describedBy={hid}
                       value={node.params[param.id]}
                       onChange={(v) => setParam(node.id, param.id, v)}
                       onImportFile={handleImportFile}
                     />
                   </>
                 )}
-                {param.help && <div className={styles.fieldHelp}>{param.help}</div>}
+                {param.help && <div id={hid} className={styles.fieldHelp}>{param.help}</div>}
               </div>
-            ))}
+              );
+            })}
           </div>
           );
         })}
@@ -898,7 +942,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
           ? `Expanding${typeof node.progress === 'number' ? ` ${Math.round(node.progress * 100)}%` : '…'} — click to stop`
           : 'Expand & save'}
       </button>
-      ) : !importNode && (
+      ) : !importNode && !customPanel?.ownsRun && (
       <button
         className={`${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`}
         disabled={isRunning}

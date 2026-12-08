@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Wand2, User, Clock, Sun, Droplet, Camera, PlusCircle, Eraser, Cloud,
   Brush, Mountain, Smile, Sparkles, Play, Loader2, ChevronLeft, Focus,
+  type LucideIcon,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { RETOUCH_OPS, buildRetouchInstruction, type RetouchOp } from '@/lib/pipeline/retouch';
@@ -9,7 +10,7 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { activeVariantOf } from './LayerSystem';
 import styles from './WorkshopFlow.module.css';
 
-const OP_ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
+const OP_ICONS: Record<string, LucideIcon> = {
   wand: Wand2, user: User, clock: Clock, sun: Sun, droplet: Droplet,
   camera: Camera, 'plus-circle': PlusCircle, eraser: Eraser, cloud: Cloud,
   brush: Brush, mountain: Mountain, smile: Smile, sparkle: Sparkles, focus: Focus,
@@ -72,11 +73,15 @@ export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({
         <small>{op.hint}</small>
       </div>
 
-      {op.fields.map((f) => (
+      {op.fields.map((f) => {
+        // D11: labels linked to their inputs.
+        const fid = `retouch-${node.id}-${op.id}-${f.id}`.replace(/[^A-Za-z0-9_-]/g, '_');
+        return (
         <div key={f.id} className={styles.field}>
-          <label className={styles.fieldLabel}>{f.label}</label>
+          <label htmlFor={fid} className={styles.fieldLabel}>{f.label}</label>
           {f.widget === 'textarea' && (
             <textarea
+              id={fid}
               className={styles.textarea}
               placeholder={f.placeholder}
               value={(values[f.id] as string) ?? ''}
@@ -85,6 +90,7 @@ export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({
           )}
           {f.widget === 'text' && (
             <input
+              id={fid}
               className={styles.input}
               placeholder={f.placeholder}
               value={(values[f.id] as string) ?? (f.default as string) ?? ''}
@@ -93,6 +99,7 @@ export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({
           )}
           {f.widget === 'select' && (
             <select
+              id={fid}
               className={styles.selectInput}
               value={(values[f.id] as string) ?? (f.default as string) ?? ''}
               onChange={(e) => setValues((v) => ({ ...v, [f.id]: e.target.value }))}
@@ -103,6 +110,7 @@ export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({
           {f.widget === 'slider' && (
             <div className={styles.sliderRow}>
               <input
+                id={fid}
                 type="range"
                 className={styles.slider}
                 min={f.min ?? 0} max={f.max ?? 1} step={f.step ?? 0.1}
@@ -113,11 +121,12 @@ export const RetouchPanel: React.FC<{ node: PipelineNode; apiKey: string }> = ({
             </div>
           )}
         </div>
-      ))}
+        );
+      })}
 
       <div className={styles.field}>
-        <label className={styles.fieldLabel}>Instruction sent to banana2</label>
-        <div className={styles.promptBox}>{instruction}</div>
+        <div id={`retouch-${node.id}-instr`} className={styles.fieldLabel}>Instruction sent to banana2</div>
+        <div className={styles.promptBox} role="note" aria-labelledby={`retouch-${node.id}-instr`}>{instruction}</div>
       </div>
 
       <button

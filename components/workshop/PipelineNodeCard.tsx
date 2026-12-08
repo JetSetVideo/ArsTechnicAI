@@ -7,10 +7,11 @@ import {
   GalleryHorizontal, ImagePlus, Wand2, Maximize, SlidersHorizontal, FileVideo,
   Move, Gauge, Anchor, FileAudio, Mic, Waves, ClipboardCheck, Captions, Type,
   Heading, Proportions, Cog, GalleryThumbnails, Sliders, FlaskConical, Pencil, Boxes,
-  Maximize2,
+  Maximize2, Lamp, Rotate3d, Scissors, PenTool, Eye, type LucideIcon,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
-import { PIPELINE_NODE_DEFS, STAGES, portsCompatible } from '@/lib/pipeline/catalog';
+import { PIPELINE_NODE_DEFS, STAGES, linkCandidates, portsCompatible } from '@/lib/pipeline/catalog';
+import { useToastStore } from '@/stores/toastStore';
 import {
   computeOptimalNodeSize,
   computeResizedRect,
@@ -23,7 +24,9 @@ import { collapsedStack } from './laneFrames';
 import { insertionIndex, laneMembers, stageAtPoint } from '@/lib/pipeline/lanes';
 import { visibleLaneFrames } from './laneFrames';
 import { settleNode } from './settleNode';
-import { clearDragPreview, setDragPreview, useDragPreview } from './dragPreview';
+import { clearDragPreview, dragSet, groupMoveTargets, setDragPreview, setGroupDragPreview, useDragPreview } from './dragPreview';
+import { wireRefusal } from './flow/wireRefusal';
+import { isNb3NodeType } from '@/lib/nb3/nodeOps';
 import { PORT_COLORS, PORT_TOP, PORT_SPACING } from './geometry';
 import { LayerOverlay } from './LayerSystem';
 import { ScriptTagEditor } from './ScriptTagEditor';
@@ -32,7 +35,7 @@ import styles from './WorkshopFlow.module.css';
 import { isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
 
-const ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
+const ICONS: Record<string, LucideIcon> = {
   palette: Palette, scroll: Scroll, users: Users, 'layout-grid': LayoutGrid,
   image: ImageIcon, clapperboard: Clapperboard, music: Music, film: Film, send: Send,
   upload: Upload, sparkles: Sparkles, droplet: Droplet, fingerprint: Fingerprint,
@@ -47,7 +50,38 @@ const ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
   'file-text': FileText, flask: FlaskConical, pencil: Pencil, boxes: Boxes,
   'image-off': ImageOff, sun: Sun, eraser: Eraser, 'cloud-rain': CloudRain,
   clock: Clock, plus: Plus, moon: Moon,
+  // W7 node types (D4-D6): Light Room, Camera Angle, NB3 layers / cut-out / SVG / depth, NB3 edit.
+  lamp: Lamp, 'rotate-3d': Rotate3d, layers: Layers, scissors: Scissors, 'pen-tool': PenTool, eye: Eye,
 };
+
+/** W7 D9: say why a wire was refused, as a toast. */
+function explainRefusedWire(args: {
+  wireSide: 'in' | 'out';
+  wireType: string;
+  sourceId: string;
+  targetId: string;
+  hitSide: 'in' | 'out' | null;
+  hitPortId?: string;
+}): void {
+  const store = usePipelineStore.getState();
+  const target = store.nodes.find((item) => item.id === args.targetId);
+  const source = store.nodes.find((item) => item.id === args.sourceId);
+  const def = target ? PIPELINE_NODE_DEFS[target.type] : undefined;
+  if (!target || !def) return;
+  const refusal = wireRefusal({
+    wireSide: args.wireSide,
+    wireType: args.wireType,
+    sameNode: args.sourceId === args.targetId,
+    targetTitle: target.title || def.title,
+    target: def,
+    hitSide: args.hitSide,
+    hitPortId: args.hitPortId,
+    compatible: portsCompatible,
+    othersAccept: !!source && linkCandidates(args.wireType, args.wireSide === 'out' ? 'input' : 'output', source.stage).length > 0,
+  });
+  if (!refusal) return;
+  useToastStore.getState().addToast({ type: 'warning', title: refusal.title, message: refusal.message, duration: 5000 });
+}
 
 function portLook(
   wire: WireHint | null,
@@ -111,6 +145,10 @@ interface Props {
   panKeyRef?: React.MutableRefObject<boolean>;
   onWireMove?: (clientX: number, clientY: number) => void;
   onLinkMenu?: (drop: WireDrop) => void;
+  /** W7 D7: the marquee pick (read at press time) — a press on a picked card drags all of them. */
+  pickedRef?: React.MutableRefObject<string[]>;
+  /** Replace the marquee pick (⇧-press toggles a card; a press on an unpicked card clears it). */
+  onPickedChange?: (ids: string[]) => void;
 }
 
 const RESIZE_HANDLES: { id: ResizeHandle; corner?: boolean; label: string }[] = [
@@ -126,7 +164,7 @@ const RESIZE_HANDLES: { id: ResizeHandle; corner?: boolean; label: string }[] = 
 
 export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNodeCard({
   node, zoom, apiKey, shiftY = 0, marked = false, foldIndex, foldCount = 1,
-  wire = null, panKeyRef, onWireMove, onLinkMenu,
+  wire = null, panKeyRef, onWireMove, onLinkMenu, pickedRef, onPickedChange,
 }) {
   const def = PIPELINE_NODE_DEFS[node.type];
   const stage = STAGES[node.stage];
@@ -138,7 +176,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
   const cardRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean; x: number; y: number } | null>(null);
+  const dragRef = useRef<{
+    startX: number; startY: number; origX: number; origY: number; moved: boolean; x: number; y: number;
+    /** W7 D7: every card that moves with this one (null = single-card drag). */
+    group: string[] | null; dx: number; dy: number;
+  } | null>(null);
   const resizeRef = useRef<{
     handle: ResizeHandle;
     startX: number;
@@ -158,10 +200,15 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const dragY = useDragPreview((s) => (s.id === node.id ? s.y : null));
   const dragW = useDragPreview((s) => (s.id === node.id ? s.w ?? null : null));
   const dragH = useDragPreview((s) => (s.id === node.id ? s.h ?? null : null));
+  // W7 D7: a group drag moves every picked card by one shared offset.
+  const groupDx = useDragPreview((s) => (s.group && s.group.ids.includes(node.id) ? s.group.dx : null));
+  const groupDy = useDragPreview((s) => (s.group && s.group.ids.includes(node.id) ? s.group.dy : null));
 
   const stored = nodePosition(node);
   const storedSize = nodeSize(node);
-  const pos = dragX !== null && dragY !== null ? { x: dragX, y: dragY } : stored;
+  const pos = dragX !== null && dragY !== null
+    ? { x: dragX, y: dragY }
+    : groupDx !== null && groupDy !== null ? { x: stored.x + groupDx, y: stored.y + groupDy } : stored;
   const size = { w: dragW ?? storedSize.w, h: dragH ?? storedSize.h };
   const active = node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
   const isSelected = selectedId === node.id;
@@ -335,10 +382,29 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-resize-handle], [data-script-editor], [data-node-title-input], button, input, textarea, [contenteditable="true"]')) return;
     e.stopPropagation();
-    usePipelineStore.getState().select(node.id);
-    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false, x: pos.x, y: pos.y };
+    const store = usePipelineStore.getState();
+    const picked = pickedRef?.current ?? [];
+    // ⇧-press toggles this card in the pick and starts no drag (P-ux-1 rule 3).
+    if (e.shiftKey && onPickedChange) {
+      const base = picked.length > 0 ? picked : store.selectedId && store.selectedId !== node.id ? [store.selectedId] : [];
+      const next = base.includes(node.id) ? base.filter((id) => id !== node.id) : [...base, node.id];
+      onPickedChange(next);
+      store.select(null);
+      return;
+    }
+    // A press on a picked card drags the whole pick and leaves the selection as it is (rule 1);
+    // a press on any other card drops the pick and drags that card alone (rule 2).
+    const group = dragSet(node.id, picked, (id) => store.nodes.some((item) => item.id === id));
+    if (!group) {
+      if (picked.length > 0) onPickedChange?.([]);
+      store.select(node.id);
+    }
+    dragRef.current = {
+      startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false, x: pos.x, y: pos.y,
+      group, dx: 0, dy: 0,
+    };
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-  }, [node.id, pos.x, pos.y]);
+  }, [node.id, pos.x, pos.y, pickedRef, onPickedChange]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     const d = dragRef.current;
@@ -346,6 +412,19 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const dx = (e.clientX - d.startX) / zoom;
     const dy = (e.clientY - d.startY) / zoom;
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    if (d.group) {
+      // Group drag: one preview write per move for all picked cards; no lane insertion (free moves).
+      // draggingId hides the selection bar; set directly so no lane is compacted around one card.
+      if (!d.moved) {
+        usePipelineStore.setState({ draggingId: node.id });
+        setDragging(true);
+      }
+      d.moved = true;
+      d.dx = dx;
+      d.dy = dy;
+      setGroupDragPreview(d.group, dx, dy);
+      return;
+    }
     if (!d.moved) usePipelineStore.getState().setDraggingNode(node.id);
     if (!d.moved) setDragging(true);
     d.moved = true;
@@ -380,12 +459,27 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     dragRef.current = null;
     setDragging(false);
     draggedRef.current = !!drag?.moved;
+    if (drag?.group) {
+      const store = usePipelineStore.getState();
+      if (!drag.moved) {
+        // A click (no move) on a picked card collapses the pick to this card and opens it (P-ux-7).
+        onPickedChange?.([]);
+        store.select(node.id);
+        return;
+      }
+      // ONE write for all cards → one undo step; lanes close the gaps in the same undo window.
+      store.moveNodes(groupMoveTargets(store.nodes, drag.group, drag.dx, drag.dy, nodePosition));
+      store.compactLanes();
+      clearDragPreview();
+      usePipelineStore.setState({ draggingId: null });
+      return;
+    }
     if (!drag?.moved) return;
     // One store write per drag: commit the final position, then settle it.
     usePipelineStore.getState().setNodePosition(node.id, drag.x, drag.y);
     clearDragPreview();
     settleNode(node.id);
-  }, [node.id]);
+  }, [node.id, onPickedChange]);
 
   const wireRef = useRef<{
     x: number;
@@ -431,19 +525,32 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (!gesture) return;
     try { (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId); } catch { /* already released */ }
     const store = usePipelineStore.getState();
-    if (!store.pendingEdge) return;
+    const pending = store.pendingEdge;
+    if (!pending) return;
     const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-port]');
     const hitNode = hit?.getAttribute('data-node-id') ?? '';
     const hitSide = hit?.getAttribute('data-port-side');
     const hitPort = hit?.getAttribute('data-port-id') ?? '';
     const hitType = hit?.getAttribute('data-port-type') ?? '';
+    // The wire's own end: an output-started wire carries its output; an input-started one waits for an output.
+    const wireSide: 'in' | 'out' = pending.origin === 'output' ? 'out' : 'in';
+    const sourceId = pending.origin === 'output' ? pending.from : pending.to ?? '';
     if (hit && hitNode && (hitSide === 'in' || hitSide === 'out') && (gesture.dragged || gesture.mode === 'complete')) {
-      store.completeEdge(hitNode, hitPort, hitType, hitSide);
+      const linked = store.completeEdge(hitNode, hitPort, hitType, hitSide);
+      if (!linked && hitNode !== sourceId) {
+        explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: hitNode, hitSide, hitPortId: hitPort });
+      }
       return;
     }
     if (!gesture.dragged) return;
-    if (document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-node]')) {
+    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-node]');
+    if (card) {
       store.cancelEdge();
+      // Dropped on a card body: explain only when that card has no port that could take this wire.
+      const cardId = card.getAttribute('data-node-id') ?? '';
+      if (cardId && cardId !== sourceId) {
+        explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: cardId, hitSide: null });
+      }
       return;
     }
     onLinkMenu?.({
@@ -660,12 +767,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   className={`${styles.nodeBtn} ${styles.nodeBtnPrimary}`}
                   disabled={isRunning}
                   onClick={(e) => { e.stopPropagation(); void usePipelineStore.getState().runNode(node.id, apiKey); }}
-                  title={def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
+                  title={isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
                 >
                   {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
                   {def.execution === 'expand'
                     ? (isRunning && typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : 'Expand')
-                    : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
+                    : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
                 </button>
                 <button
                   data-deck

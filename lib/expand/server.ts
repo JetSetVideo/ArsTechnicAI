@@ -16,12 +16,13 @@ import fs from 'fs/promises';
 import path from 'path';
 import sharp from 'sharp';
 import {
-  autoImageSize, coverage, modelFrame, normalizePlacement, outputExtension, placementRect,
-  renderName, resolveCanvas, sizePreset, uniqueName, visiblePart,
+  coverage, modelFrame, outputExtension,
+  renderName, sizePreset, uniqueName, visiblePart,
   type ImageSizeTier, type OutputFormat, type Placement, type Rect, type Size,
 } from './geometry';
 import { buildExpandPrompt, NEUTRAL_FILL } from './prompt';
-import { assertReadableImagePath, cleanSubfolder, ExpandPathError, isSystemPath } from './paths';
+import { resizeLayout, resizeSettings, wantsRedetail, type FitMode } from './resize';
+import { assertReadableImagePath, cleanSubfolder, cleanUserPath, ExpandPathError, isSystemPath } from './paths';
 import type { ModelCaller } from './gemini';
 import { generatedDir } from '@/lib/storage/generatedFiles';
 import { alignmentHelps, channelStats, colourTransfer, findAlignment } from './align';
@@ -30,7 +31,35 @@ export const UPLOAD_LONG_EDGE = 2048;
 export const MAX_SOURCE_PIXELS = 80_000_000;
 
 export interface ExpandRequest {
-  source: { path?: string; dataUrl?: string; name?: string };
+  /** `originPath`: where a wired picture came from on disk (UpstreamPicture.path) — enables Same folder / Sub-folder. */
+  source: { path?: string; dataUrl?: string; name?: string; originPath?: string };
+  // ── Resize (W7 D1): present `outputSize` switches from the legacy `size` preset to shape × output size ──
+  ratio?: string;
+  customRatioW?: number;
+  customRatioH?: number;
+  fit?: FitMode;
+  anchor?: string;
+  extendTop?: number;
+  extendRight?: number;
+  extendBottom?: number;
+  extendLeft?: number;
+  outputSize?: 'source' | '1K' | '2K' | '4K' | '8K' | 'exact';
+  exactWidth?: number;
+  exactHeight?: number;
+  /** Fit mode letterbox colour (#rrggbb). */
+  fitColour?: string;
+  /** auto | redetail | keep (Resize); legacy requests use keepOriginal. */
+  originalPixels?: string;
+  framing?: string;
+  subjectNote?: string;
+  /** JPEG/WebP quality 60–100 (default 95). */
+  quality?: number;
+  /** {v}: version number of the node's output. */
+  v?: number;
+  /** {node}: node title. */
+  node?: string;
+  /** saveTo 'folder': the chosen folder (owner only). */
+  folder?: string;
   size?: string;
   customWidth?: number;
   customHeight?: number;
@@ -47,7 +76,7 @@ export interface ExpandRequest {
   keepOriginal?: boolean;
   feather?: number;
   nameTemplate?: string;
-  saveTo?: 'same' | 'subfolder' | 'library';
+  saveTo?: 'same' | 'subfolder' | 'library' | 'folder';
   subfolder?: string;
   format?: OutputFormat;
   /** Alternative number for this source (fills {n}). */
@@ -64,6 +93,12 @@ export interface ExpandPlan {
   newArea: number;
   frame: { ratio: string; width: number; height: number; offset: { x: number; y: number } };
   imageSize: ImageSizeTier;
+  /** Resize: Extend / Crop / Fit, where the original sits, how much it was enlarged, whether the model is called. */
+  fit: FitMode;
+  anchor: string;
+  enlarge: number;
+  needsModel: boolean;
+  keepOriginal: boolean;
   prompt: string;
   folder: string;
   fileName: string;
@@ -94,6 +129,8 @@ interface LoadedSource {
   name: string;          // stem
   ext: string;           // without dot
   absPath?: string;
+  /** Absolute folder a wired picture came from (Same folder for wires). */
+  originDir?: string;
 }
 
 const DATA_URL_RE = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/;
@@ -135,13 +172,27 @@ async function loadSource(src: ExpandRequest['source']): Promise<LoadedSource> {
   } catch (err) {
     throw new ExpandError(`Could not decode the picture (${err instanceof Error ? err.message : String(err)})`, 422);
   }
-  return { buffer: oriented.data, width: oriented.info.width, height: oriented.info.height, name, ext, absPath };
+  let originDir: string | undefined;
+  if (!absPath && typeof src.originPath === 'string' && src.originPath.trim()) {
+    try {
+      const o = cleanUserPath(src.originPath);
+      if (!isSystemPath(o)) originDir = path.dirname(o);
+    } catch { /* relative (browser folder import) — no folder known */ }
+  }
+  return { buffer: oriented.data, width: oriented.info.width, height: oriented.info.height, name, ext, absPath, originDir };
 }
 
-function outputFolder(req: ExpandRequest, source: LoadedSource): string {
+export function outputFolder(req: ExpandRequest, source: Pick<LoadedSource, 'absPath' | 'originDir'>): string {
   const saveTo = req.saveTo ?? 'same';
-  if (saveTo === 'library' || !source.absPath) return generatedDir();
-  const dir = path.dirname(source.absPath);
+  if (saveTo === 'folder') {
+    if (typeof req.folder !== 'string' || !req.folder.trim()) throw new ExpandError('Choose a folder to save to');
+    const abs = cleanUserPath(req.folder);
+    if (isSystemPath(abs)) throw new ExpandError('System folders are off limits', 400);
+    return abs;
+  }
+  const from = source.absPath ? path.dirname(source.absPath) : source.originDir;
+  if (saveTo === 'library' || !from) return generatedDir();
+  const dir = from;
   if (saveTo === 'subfolder') return path.join(dir, cleanSubfolder(req.subfolder));
   return dir;
 }
@@ -159,20 +210,25 @@ async function existsIn(folder: string): Promise<Set<string>> {
 export async function planExpand(req: ExpandRequest, source: LoadedSource): Promise<ExpandPlan> {
   const src = { w: source.width, h: source.height };
   const preset = sizePreset(req.size);
-  const canvas = resolveCanvas(src, preset.id, { w: req.customWidth, h: req.customHeight });
-  const placement = normalizePlacement(req.placement);
-  const rect = placementRect(canvas, src, placement);
-  const cov = coverage(canvas, rect);
+  const settings = resizeSettings(req as unknown as Record<string, unknown>);
+  const layout = resizeLayout(src, settings, req.resolution);
+  const { canvas, rect } = layout;
+  const cov = layout.coverage;
   const mf = modelFrame(canvas);
-  const imageSize = req.resolution && req.resolution !== 'auto' ? req.resolution : autoImageSize(mf.frame);
+  const imageSize = layout.tier;
+  const keepOriginal = settings.legacy ? req.keepOriginal !== false : !wantsRedetail(req.originalPixels, layout.enlarge);
   const prompt = buildExpandPrompt({
     prompt: req.prompt, negative: req.negative, fillMode: req.fillMode,
+    framing: req.framing, subjectNote: req.subjectNote,
     lighting: req.lighting, artStyle: req.artStyle, coverage: cov,
+    anchor: settings.legacy || layout.anchor === 'free' ? undefined : layout.anchor,
+    redetail: !keepOriginal,
   });
   const folder = outputFolder(req, source);
   const library = folder === generatedDir();
   let stem = renderName(req.nameTemplate, {
-    name: source.name, w: canvas.w, h: canvas.h, preset: preset.id, model: req.model, n: req.n,
+    name: source.name, w: canvas.w, h: canvas.h, preset: settings.legacy ? preset.id : settings.ratio, model: req.model, n: req.n,
+    node: req.node, v: req.v, q: settings.legacy ? imageSize : settings.outputSize === 'source' || settings.outputSize === 'exact' ? `${canvas.w}x${canvas.h}` : settings.outputSize,
   });
   if (library) stem = libraryStem(stem);
   const ext = outputExtension(req.format, source.ext);
@@ -182,7 +238,9 @@ export async function planExpand(req: ExpandRequest, source: LoadedSource): Prom
     source: { path: source.absPath, name: source.name, width: source.width, height: source.height },
     canvas, rect, pads: cov.pads, newArea: cov.newArea,
     frame: { ratio: mf.ratio, width: mf.frame.w, height: mf.frame.h, offset: mf.offset },
-    imageSize, prompt, folder, fileName, outputPath: path.join(folder, fileName),
+    imageSize, fit: layout.fit, anchor: layout.anchor, enlarge: Math.round(layout.enlarge * 1000) / 1000,
+    needsModel: layout.needsModel, keepOriginal,
+    prompt, folder, fileName, outputPath: path.join(folder, fileName),
   };
 }
 
@@ -207,9 +265,10 @@ export function featherAlpha(rgba: Buffer, w: number, h: number, feather: number
   }
 }
 
-async function encode(img: sharp.Sharp, ext: string): Promise<Buffer> {
-  if (ext === 'jpg') return img.flatten({ background: '#ffffff' }).jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true }).toBuffer();
-  if (ext === 'webp') return img.webp({ quality: 95 }).toBuffer();
+async function encode(img: sharp.Sharp, ext: string, quality = 95): Promise<Buffer> {
+  const q = Math.max(60, Math.min(100, Math.round(Number.isFinite(quality) ? quality : 95)));
+  if (ext === 'jpg') return img.flatten({ background: '#ffffff' }).jpeg({ quality: q, chromaSubsampling: '4:4:4', mozjpeg: true }).toBuffer();
+  if (ext === 'webp') return img.webp({ quality: q }).toBuffer();
   if (ext === 'tif') return img.tiff({ compression: 'lzw' }).toBuffer();
   return img.png({ compressionLevel: 6 }).toBuffer();
 }
@@ -307,6 +366,14 @@ export async function fitModelOutput(
   return { base, correction: { scale: geometry?.scale ?? 1, dx: geometry?.dx ?? 0, dy: geometry?.dy ?? 0, colour: t.needed } };
 }
 
+/** '#1a1a1a' → rgb; anything else → black. */
+export function hexColour(v: unknown): { r: number; g: number; b: number } {
+  const m = typeof v === 'string' ? /^#?([0-9a-f]{6})$/i.exec(v.trim()) : null;
+  if (!m) return { r: 0, g: 0, b: 0 };
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
 export interface ExpandDeps {
   callModel: ModelCaller;
   apiKey: string;
@@ -321,12 +388,12 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   const { canvas, rect } = plan;
   const visible = visiblePart(canvas, rect);
   const covered = coverage(canvas, rect).covered;
-  const keepOriginal = req.keepOriginal !== false;
+  const keepOriginal = plan.keepOriginal;
   let base: Buffer;
   let model: string | undefined;
   let correction: ExpandResult['correction'];
 
-  if (!covered) {
+  if (plan.needsModel) {
     if (!deps.apiKey) throw new ExpandError('Google API key required — add it in Settings → AI Provider.', 400);
     // 1. The frame the model sees: grey everywhere new, the original where it sits.
     const { frame, offset } = modelFrame(canvas);
@@ -376,19 +443,20 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
     base = fitted.base;
     correction = fitted.correction;
   } else {
-    base = await sharp({ create: { width: canvas.w, height: canvas.h, channels: 3, background: NEUTRAL_FILL } }).png().toBuffer();
+    const bg = plan.fit === 'fit' ? hexColour(req.fitColour) : NEUTRAL_FILL;
+    base = await sharp({ create: { width: canvas.w, height: canvas.h, channels: 3, background: bg } }).png().toBuffer();
   }
 
   // 4. Lay the original back, feathered only where it meets new pixels.
   let out = sharp(base);
-  if (visible && (keepOriginal || covered)) {
+  if (visible && (keepOriginal || !plan.needsModel)) {
     const piece = await sharp(source.buffer)
       .ensureAlpha()
       .resize(rect.w, rect.h, { fit: 'fill', kernel: 'lanczos3' })
       .extract({ left: visible.x - rect.x, top: visible.y - rect.y, width: visible.w, height: visible.h })
       .raw()
       .toBuffer({ resolveWithObject: true });
-    const feather = covered ? 0 : Math.max(0, Math.min(256, Number(req.feather ?? 24)));
+    const feather = !plan.needsModel ? 0 : Math.max(0, Math.min(256, Number(req.feather ?? 24)));
     featherAlpha(piece.data, piece.info.width, piece.info.height, feather, {
       left: visible.x > 0,
       top: visible.y > 0,
@@ -405,7 +473,7 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   // composite() is applied at output time; materialise before encoding so encoders see one image.
   const flat = await out.png({ compressionLevel: 1 }).toBuffer();
   const ext = path.extname(plan.fileName).slice(1);
-  const encoded = await encode(sharp(flat), ext);
+  const encoded = await encode(sharp(flat), ext, Number(req.quality ?? 95));
   const fileName = await writeExclusive(plan.folder, plan.fileName, encoded);
   const outputPath = path.join(plan.folder, fileName);
   const thumbBuf = await sharp(flat).resize(640, 640, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
@@ -417,7 +485,7 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
     outputPath,
     model,
     correction,
-    generated: !covered,
+    generated: plan.needsModel,
     url: library ? `/generated/${encodeURIComponent(fileName)}` : undefined,
     thumb: `data:image/jpeg;base64,${thumbBuf.toString('base64')}`,
     bytes: encoded.length,

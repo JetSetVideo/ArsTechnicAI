@@ -30,11 +30,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse, principal: Par
   }
   const body = (req.body ?? {}) as ExpandRequest & { apiKey?: string };
   if (!body.source || typeof body.source !== 'object') return res.status(400).json({ error: 'source is required' });
-  const usesPaths = typeof body.source.path === 'string' || (body.saveTo && body.saveTo !== 'library');
-  if (typeof body.source.path === 'string' && !canUseLocalPaths(principal)) {
+  const owner = canUseLocalPaths(principal);
+  if ((typeof body.source.path === 'string' || body.saveTo === 'folder') && !owner) {
     return res.status(403).json({ error: 'Local folders are available to the machine owner only' });
   }
-  if (!body.source.path && usesPaths) body.saveTo = 'library';
+  // A wired picture's folder (source.originPath) is only honoured for the machine owner; otherwise it saves to the library.
+  if (!owner) delete body.source.originPath;
+  const hasFolder = typeof body.source.path === 'string' || typeof body.source.originPath === 'string';
+  if (!hasFolder && (body.saveTo === 'same' || body.saveTo === 'subfolder' || body.saveTo === undefined)) body.saveTo = 'library';
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
   try {
     const result = await runExpand({ ...body }, { callModel, apiKey });

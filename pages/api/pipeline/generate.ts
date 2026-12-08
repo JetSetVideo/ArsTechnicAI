@@ -4,6 +4,8 @@ import {
   BANANA_IMAGE_MODELS,
   BANANA_TEXT_MODELS,
   isUnavailableModelError,
+  normalizeAspectRatio,
+  normalizeImageSize,
   rankDiscoveredImageModels,
   rankDiscoveredTextModels,
 } from '@/lib/pipeline/bananaModels';
@@ -39,9 +41,10 @@ async function callGemini(
   apiKey: string,
   body: Record<string, unknown>,
 ): Promise<{ ok: boolean; status: number; json: any }> {
-  const resp = await fetch(`${GL_BASE}/${model}:generateContent?key=${apiKey}`, {
+  // W7 D13: the key travels in a header, never in the URL (URLs end up in proxy/server logs).
+  const resp = await fetch(`${GL_BASE}/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify(body),
   });
   const json = await resp.json().catch(() => ({}));
@@ -53,10 +56,9 @@ async function discoverModelIds(apiKey: string): Promise<string[]> {
   let pageToken = '';
   for (let page = 0; page < 3; page += 1) {
     const url = new URL(GL_BASE);
-    url.searchParams.set('key', apiKey);
     url.searchParams.set('pageSize', '100');
     if (pageToken) url.searchParams.set('pageToken', pageToken);
-    const resp = await fetch(url);
+    const resp = await fetch(url, { headers: { 'x-goog-api-key': apiKey } });
     if (!resp.ok) break;
     const json = await resp.json().catch(() => ({}));
     for (const model of json.models ?? []) {
@@ -91,11 +93,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { kind, prompt, system, images, aspectRatio, model, temperature, apiKey } =
+  const { kind, prompt, system, images, aspectRatio: rawAspect, imageSize: rawSize, model, temperature, apiKey } =
     (req.body ?? {}) as {
       kind?: string; prompt?: string; system?: string; images?: string[];
-      aspectRatio?: string; model?: string; temperature?: number; apiKey?: string;
+      aspectRatio?: string; imageSize?: string; model?: string; temperature?: number; apiKey?: string;
     };
+  // W7 D12: saved projects may hold ratios Gemini refuses ('2.39:1') — send the closest real one.
+  const aspectRatio = normalizeAspectRatio(rawAspect);
+  // W7 D13: output quality. Only image calls carry it; unknown values are left out (the model's default, 1K).
+  const imageSize = normalizeImageSize(rawSize);
 
   if (!kind || !['text', 'image', 'image-edit'].includes(kind)) {
     return res.status(400).json({ error: 'kind must be text | image | image-edit' });
@@ -126,12 +132,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     ? [model, ...(isImage ? IMAGE_MODELS : TEXT_MODELS)]
     : isImage ? IMAGE_MODELS : TEXT_MODELS;
 
+  const imageConfig: Record<string, string> = {};
+  if (isImage && aspectRatio) imageConfig.aspectRatio = aspectRatio;
+  if (isImage && imageSize) imageConfig.imageSize = imageSize;
   const body: Record<string, unknown> = {
     contents: [{ role: 'user', parts }],
     generationConfig: {
       ...(isImage ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
       ...(typeof temperature === 'number' ? { temperature: Math.max(0, Math.min(2, temperature)) } : {}),
-      ...(isImage && aspectRatio ? { imageConfig: { aspectRatio } } : {}),
+      ...(Object.keys(imageConfig).length ? { imageConfig } : {}),
     },
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
   };
@@ -142,12 +151,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const attempt = async (candidate: string): Promise<{ done: true; payload: unknown } | { done: false; fatal?: { status: number; error: string } }> => {
     tried.push(candidate);
     let result = await callGemini(candidate, apiKey, body);
+    let sentImageSize: string | undefined = imageConfig.imageSize;
 
     if (!result.ok && result.status === 400) {
+      // Older image models refuse imageSize (and some refuse temperature): retry without them,
+      // keeping the aspect ratio; only then drop imageConfig entirely.
       const cfg = { ...((body.generationConfig ?? {}) as Record<string, unknown>) };
-      delete cfg.imageConfig;
       delete cfg.temperature;
-      result = await callGemini(candidate, apiKey, { ...body, generationConfig: cfg });
+      if (imageConfig.imageSize && imageConfig.aspectRatio) {
+        cfg.imageConfig = { aspectRatio: imageConfig.aspectRatio };
+        sentImageSize = undefined;
+        result = await callGemini(candidate, apiKey, { ...body, generationConfig: cfg });
+      }
+      if (!result.ok && result.status === 400) {
+        delete cfg.imageConfig;
+        sentImageSize = undefined;
+        result = await callGemini(candidate, apiKey, { ...body, generationConfig: cfg });
+      }
     }
 
     if (result.ok) {
@@ -166,7 +186,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           : `${candidate} returned no image`;
         return { done: false };
       }
-      return { done: true, payload: { text, dataUrl, model: candidate } };
+      return {
+        done: true,
+        payload: {
+          text, dataUrl, model: candidate,
+          ...(isImage && sentImageSize ? { imageSize: sentImageSize } : {}),
+          ...(isImage && aspectRatio ? { aspectRatio } : {}),
+        },
+      };
     }
 
     const message = result.json?.error?.message || `HTTP ${result.status}`;

@@ -102,6 +102,48 @@ export async function pictureSize(src: string): Promise<{ w: number; h: number }
   return { w: img.naturalWidth, h: img.naturalHeight };
 }
 
+/**
+ * A painted mask canvas (ink alpha, any colour) → binary white-on-black PNG data URL at the
+ * same size, or null when nothing is painted. Same rule as buildBaseAndMask (lum·alpha > 127).
+ */
+export function maskCanvasToPng(paint: HTMLCanvasElement): string | null {
+  const [c, ctx] = canvas(paint.width, paint.height);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(paint, 0, 0);
+  const px = ctx.getImageData(0, 0, c.width, c.height);
+  let white = 0;
+  for (let i = 0; i < px.data.length; i += 4) {
+    const on = (px.data[i] + px.data[i + 1] + px.data[i + 2]) / 3 > 127;
+    if (on) white += 1;
+    px.data[i] = px.data[i + 1] = px.data[i + 2] = on ? 255 : 0;
+    px.data[i + 3] = 255;
+  }
+  if (!white) return null;
+  ctx.putImageData(px, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+/** Save a painted mask as a file (POST /api/nb3/mask). Null when nothing is painted. */
+export async function saveMaskCanvas(paint: HTMLCanvasElement): Promise<{ url: string; width: number; height: number } | null> {
+  const png = maskCanvasToPng(paint);
+  if (!png) return null;
+  const resp = await fetch('/api/nb3/mask', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mask: png }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data?.error || `Mask could not be saved (${resp.status})`);
+  return data as { url: string; width: number; height: number };
+}
+
+/** A stored mask picture (white = editable) drawn into a canvas, e.g. to re-open the painter or build the hard mask. */
+export async function maskToCanvas(src: string): Promise<HTMLCanvasElement> {
+  const img = await loadImage(src);
+  const [c, ctx] = canvas(img.naturalWidth, img.naturalHeight);
+  ctx.drawImage(img, 0, 0);
+  return c;
+}
+
 export type Nb3Request = Omit<Nb3Op, 'image' | 'mask' | 'refs'>;
 
 /** `refs`: extra pictures (data URLs) sent after the source, each optionally labelled for the model. */

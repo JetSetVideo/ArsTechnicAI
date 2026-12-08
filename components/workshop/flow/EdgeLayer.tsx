@@ -1,5 +1,5 @@
 import React from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { COLLAPSED_HEADER, collapsedClusterSize } from '../laneFrames';
 import { cyclePointForStage } from '../groupCycles';
@@ -27,17 +27,23 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
   const edges = usePipelineStore((s) => s.edges);
   const pendingEdge = usePipelineStore((s) => s.pendingEdge);
   const preview = useDragPreview();
-  const live = (node: PipelineNode): PipelineNode => (
-    preview.id === node.id
-      ? {
-          ...node,
-          x: preview.x,
-          y: preview.y,
-          width: preview.w ?? node.width,
-          height: preview.h ?? node.height,
-        }
-      : node
-  );
+  const live = (node: PipelineNode): PipelineNode => {
+    if (preview.id === node.id) {
+      return {
+        ...node,
+        x: preview.x,
+        y: preview.y,
+        width: preview.w ?? node.width,
+        height: preview.h ?? node.height,
+      };
+    }
+    // W7 D7: group drag — every picked card's wires follow the shared offset.
+    if (preview.group && preview.group.ids.includes(node.id)) {
+      const at = nodePosition(node);
+      return { ...node, x: at.x + preview.group.dx, y: at.y + preview.group.dy };
+    }
+    return node;
+  };
 
   return (
     <svg className={styles.edgeSvg} width={1} height={1}>

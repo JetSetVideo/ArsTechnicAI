@@ -7,6 +7,8 @@ export interface WheelOption {
   hint?: string;
   icon: string;
   color: string;
+  /** A family row: picking it opens these choices beside it (drill-down). */
+  children?: WheelOption[];
 }
 
 export interface WheelSlice {
@@ -23,6 +25,53 @@ export function packWheelSlices(
 ): { ring: WheelSlice[]; overflow: WheelSlice[] } {
   if (slices.length <= max) return { ring: slices, overflow: [] };
   return { ring: slices.slice(0, max - 1), overflow: slices.slice(max - 1) };
+}
+
+/** A family of node types that folds into one drill-down row when a slice gets long. */
+export interface WheelFamily {
+  id: string;
+  label: string;
+  icon: string;
+  match: (optionId: string) => boolean;
+}
+
+/** W7: the NB3 tools and the light/camera nodes (D4-D6) fold under Visuals when it gets crowded. */
+export const WHEEL_FAMILIES: WheelFamily[] = [
+  // D4 retargets Upscale to NB3 direct upsampling, so it folds with the other Banana 3 tools.
+  { id: 'family:banana-3', label: 'Banana 3', icon: 'sparkles', match: (id) => id.startsWith('nb3-') || id === 'upscale' },
+  { id: 'family:light-camera', label: 'Light & camera', icon: 'lamp', match: (id) => id === 'light-room' || id === 'camera-angle' },
+];
+
+/** Longest submenu that stays flat; beyond it families with ≥ 2 members fold into one row each. */
+export const WHEEL_FLAT_MAX = 6;
+
+export function groupWheelOptions(
+  options: WheelOption[],
+  families: WheelFamily[] = WHEEL_FAMILIES,
+  flatMax = WHEEL_FLAT_MAX,
+): WheelOption[] {
+  if (options.length <= flatMax) return options;
+  const out: WheelOption[] = [];
+  const folded = new Set<string>();
+  for (const option of options) {
+    if (folded.has(option.id)) continue;
+    const family = families.find((item) => item.match(option.id));
+    const members = family ? options.filter((item) => family.match(item.id)) : [];
+    if (!family || members.length < 2) {
+      out.push(option);
+      continue;
+    }
+    members.forEach((item) => folded.add(item.id));
+    out.push({
+      id: family.id,
+      label: family.label,
+      hint: `${members.length} choices`,
+      icon: family.icon,
+      color: option.color,
+      children: members,
+    });
+  }
+  return out;
 }
 
 /** Pie slice from an inner radius to the rim, with a gap so the cuts stay visible. */
@@ -55,15 +104,23 @@ export function wedgeMidAngle(index: number, count: number): number {
   return -Math.PI / 2 + ((index + 0.5) / count) * Math.PI * 2;
 }
 
+/** Default Settings › Node wheel size. Every geometry function takes the rendered size (P-ux-3). */
 export const WHEEL_SIZE = 280;
-const OPTION_W = 140;
-const OPTION_H = 34;
-const OPTION_GAP = 6;
-const RIM = WHEEL_SIZE * 0.49 + 6;
+export const OPTION_W = 140;
+export const OPTION_H = 34;
+export const OPTION_GAP = 6;
+const PITCH = OPTION_H + OPTION_GAP;
+const COLUMN_STEP = OPTION_W + OPTION_GAP;
+
+/** Rim radius `r` (wedges end here) and the nose radius `ρ = r + 10` where submenus dock. */
+export function wheelRadii(size = WHEEL_SIZE): { rim: number; nose: number } {
+  const rim = size * 0.49;
+  return { rim, nose: rim + 10 };
+}
 
 export interface OptionBox { left: number; top: number; width: number; height: number }
 
-/** Wheel-local bounds. The curve bends inward when a choice would leave this rectangle. */
+/** Wheel-element bounds (origin = the wheel element's top-left, centre at size/2). */
 export interface MenuSpace {
   minX: number;
   minY: number;
@@ -71,319 +128,383 @@ export interface MenuSpace {
   maxY: number;
 }
 
-function boxAt(angle: number, radius: number): OptionBox {
-  const center = WHEEL_SIZE / 2;
-  const cx = center + Math.cos(angle) * radius;
-  const cy = center + Math.sin(angle) * radius;
-  return { left: cx - OPTION_W / 2, top: cy - OPTION_H / 2, width: OPTION_W, height: OPTION_H };
+interface Rect { x: number; y: number }
+
+/** Distance from the wheel centre (0,0) to the nearest point of a centre-origin box. */
+function nearestDistance(box: Rect): number {
+  const qx = Math.min(Math.max(0, box.x), box.x + OPTION_W);
+  const qy = Math.min(Math.max(0, box.y), box.y + OPTION_H);
+  return Math.hypot(qx, qy);
 }
 
-/** Center distance that keeps the chip's inner edge just outside the rim. */
-function hugRadius(angle: number): number {
-  return RIM
-    + (OPTION_W / 2) * Math.abs(Math.cos(angle))
-    + (OPTION_H / 2) * Math.abs(Math.sin(angle));
+function angleDelta(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
 }
 
-function hitsCircle(box: OptionBox): boolean {
-  const center = WHEEL_SIZE / 2;
-  const x = Math.min(Math.max(center, box.left), box.left + box.width);
-  const y = Math.min(Math.max(center, box.top), box.top + box.height);
-  return Math.hypot(x - center, y - center) < WHEEL_SIZE * 0.49;
+type Axis = 'x' | 'y';
+
+/**
+ * Columns are centred on the nose while |cos θ| is below this (top/bottom slices). P-ux-2 says 0.3; 0.45 also
+ * centres the near-vertical slices of a 7- or 9-slice wheel (θ = −64°/−70°), whose left-docked columns otherwise
+ * drift up to 8.6° past the slice edge (measured, tests/lib/wheelSlices.test.ts "centroid").
+ */
+const CENTRED_BELOW = 0.45;
+
+interface SliceFrame {
+  c: number;
+  s: number;
+  /** side slices (|s| ≤ 0.5) stack up to 6 rows; others 3. */
+  side: boolean;
+  /** rim clearance pushes horizontally (side + diagonal) or vertically (top/bottom). */
+  push: Axis;
+  /** the viewport fit slides the column along this axis only. */
+  slide: Axis;
 }
 
-function overlaps(a: OptionBox, b: OptionBox): boolean {
-  return a.left < b.left + b.width + OPTION_GAP
-    && a.left + a.width + OPTION_GAP > b.left
-    && a.top < b.top + b.height + OPTION_GAP
-    && a.top + a.height + OPTION_GAP > b.top;
+function frameOf(mid: number): SliceFrame {
+  const c = Math.cos(mid);
+  const s = Math.sin(mid);
+  const side = Math.abs(s) <= 0.5;
+  const push: Axis = side || Math.abs(c) >= CENTRED_BELOW ? 'x' : 'y';
+  return { c, s, side, push, slide: push === 'x' ? 'y' : 'x' };
 }
 
-function blocked(boxes: OptionBox[], obstacles: OptionBox[]): boolean {
-  return boxes.some((box, index) => (
-    hitsCircle(box)
-    || obstacles.some((other) => overlaps(box, other))
-    || boxes.slice(index + 1).some((other) => overlaps(box, other))
-  ));
-}
-
-/** A curve centered on the rim midpoint. The middle choice kisses the rim; the ends flare only enough to stay apart. */
-function flare(
-  centerAngle: number,
-  count: number,
-  radiusAt: (angle: number, pad: number) => number,
-  obstacles: OptionBox[],
-): OptionBox[] {
-  const along = OPTION_W * Math.abs(Math.sin(centerAngle)) + OPTION_H * Math.abs(Math.cos(centerAngle)) + OPTION_GAP;
-  const step = Math.min(0.4, along / Math.max(120, radiusAt(centerAngle, 0)));
-  const boxes: OptionBox[] = [];
-  const order = Array.from({ length: count }, (_, index) => index)
-    .sort((a, b) => Math.abs(a - (count - 1) / 2) - Math.abs(b - (count - 1) / 2));
-  for (const index of order) {
-    const angle = centerAngle + (index - (count - 1) / 2) * step;
-    let pad = 0;
-    let box = boxAt(angle, radiusAt(angle, pad));
-    while (pad < 240 && (hitsCircle(box) || obstacles.some((other) => overlaps(box, other)) || boxes.some((other) => overlaps(box, other)))) {
-      pad += 4;
-      box = boxAt(angle, radiusAt(angle, pad));
-    }
-    boxes[index] = box;
+/** Push a chip outward in 2 px steps until no point of it is inside the nose circle. */
+function clearRim(box: Rect, frame: SliceFrame, nose: number): Rect {
+  const next = { ...box };
+  for (let guard = 0; guard < 400 && nearestDistance(next) < nose - 0.01; guard += 1) {
+    if (frame.push === 'x') next.x += frame.c >= 0 ? 2 : -2;
+    else next.y += frame.s >= 0 ? 2 : -2;
   }
+  return next;
+}
+
+/** Push a whole column outward (vertically) until none of its chips is inside the nose circle. */
+function clearRimColumn(column: Rect[], frame: SliceFrame, nose: number): Rect[] {
+  let shift = 0;
+  const moved = () => column.map((box) => ({ x: box.x, y: box.y + shift }));
+  for (let guard = 0; guard < 400 && moved().some((box) => nearestDistance(box) < nose - 0.01); guard += 1) {
+    shift += frame.s >= 0 ? 2 : -2;
+  }
+  return moved();
+}
+
+/**
+ * Nose-docked column(s), centre-origin, before any viewport fit (P-ux-2 rules 1-3). Side and diagonal columns bend
+ * chip by chip around the rim (horizontal push); a second column starts 6 px past the widest chip of the first, so
+ * the bend never makes them collide. Top/bottom columns sit side by side and clear the rim as rigid blocks.
+ */
+function dockedColumns(mid: number, count: number, size: number, perColumn?: number): Rect[] {
+  const { nose } = wheelRadii(size);
+  const frame = frameOf(mid);
+  const nx = nose * frame.c;
+  const ny = nose * frame.s;
+  const per = perColumn ?? (frame.side ? 6 : 3);
+  const columns: number[] = [];
+  for (let left = count; left > 0; left -= per) columns.push(Math.min(per, left));
+  const boxes: Rect[] = [];
+  let edge = nx;
+  columns.forEach((rows, col) => {
+    const height = rows * PITCH - OPTION_GAP;
+    let y: number;
+    if (frame.side) y = ny - height / 2;
+    else if (frame.s > 0) y = ny;
+    else y = ny - height;
+    const rowsAt = (x: number) => Array.from({ length: rows }, (_, row) => ({ x, y: y + row * PITCH }));
+    if (frame.push === 'y') {
+      // Pure top/bottom: columns side by side, centred. Near-vertical slices: first column centred on the nose,
+      // extra columns continue on the slice's own side (a centred block there ties two chips for "nearest").
+      const x = Math.abs(frame.c) < 0.15
+        ? nx - OPTION_W / 2 + (col - (columns.length - 1) / 2) * COLUMN_STEP
+        : nx - OPTION_W / 2 + col * COLUMN_STEP * (frame.c < 0 ? -1 : 1);
+      boxes.push(...clearRimColumn(rowsAt(x), frame, nose));
+      return;
+    }
+    const x = frame.c >= 0 ? edge : edge - OPTION_W;
+    const column = rowsAt(x).map((box) => clearRim(box, frame, nose));
+    boxes.push(...column);
+    edge = frame.c >= 0
+      ? Math.max(...column.map((box) => box.x + OPTION_W)) + OPTION_GAP
+      : Math.min(...column.map((box) => box.x)) - OPTION_GAP;
+  });
   return boxes;
 }
 
-function overflow(boxes: OptionBox[], space?: MenuSpace): number {
+function overflowAlong(boxes: Rect[], axis: Axis, space: MenuSpace, center: number): number {
+  const lo = axis === 'x' ? space.minX - center : space.minY - center;
+  const hi = axis === 'x' ? space.maxX - center : space.maxY - center;
+  const extent = axis === 'x' ? OPTION_W : OPTION_H;
+  const min = Math.min(...boxes.map((box) => box[axis]));
+  const max = Math.max(...boxes.map((box) => box[axis] + extent));
+  if (min < lo) return lo - min;
+  if (max > hi) return hi - max;
+  return 0;
+}
+
+function totalOverflow(boxes: Rect[], space: MenuSpace | undefined, center: number): number {
   if (!space) return 0;
   return boxes.reduce((sum, box) => (
     sum
-    + Math.max(0, space.minX - box.left)
-    + Math.max(0, box.left + box.width - space.maxX)
-    + Math.max(0, space.minY - box.top)
-    + Math.max(0, box.top + box.height - space.maxY)
+    + Math.max(0, space.minX - center - box.x)
+    + Math.max(0, box.x + OPTION_W - (space.maxX - center))
+    + Math.max(0, space.minY - center - box.y)
+    + Math.max(0, box.y + OPTION_H - (space.maxY - center))
   ), 0);
 }
 
-function fitsBox(box: OptionBox, space: MenuSpace | undefined, obstacles: OptionBox[], placed: OptionBox[]): boolean {
-  return !hitsCircle(box)
-    && overflow(placed.concat(box), space) === overflow(placed, space)
-    && !obstacles.some((other) => overlaps(box, other))
-    && !placed.some((other) => overlaps(box, other));
+/** A1: the chip nearest the wheel keeps its centre inside the slice band (± span/2 + 12°). */
+export function anchoredToSlice(boxes: OptionBox[], mid: number, span: number, size = WHEEL_SIZE): boolean {
+  if (boxes.length === 0) return true;
+  const c = size / 2;
+  const rects = boxes.map((box) => ({ x: box.left - c, y: box.top - c }));
+  const near = rects.reduce((best, box) => (nearestDistance(box) < nearestDistance(best) ? box : best), rects[0]);
+  const angle = Math.atan2(near.y + OPTION_H / 2, near.x + OPTION_W / 2);
+  return Math.abs(angleDelta(angle, mid)) <= span / 2 + (12 * Math.PI) / 180 + 1e-6;
 }
 
-/** Which way along the rim reaches a chip that fits sooner, and with more spare room. */
-function freeDirection(mid: number, space: MenuSpace): number {
-  const room = (sign: number) => {
-    let nearest = -Infinity;
-    for (let step = 0.25; step <= 2.4; step += 0.12) {
-      const box = boxAt(mid + sign * step, hugRadius(mid + sign * step));
-      if (hitsCircle(box) || overflow([box], space) > 0) {
-        nearest = Math.max(nearest, -overflow([box], space));
-        continue;
-      }
-      const slack = Math.min(
-        box.left - space.minX,
-        space.maxX - (box.left + box.width),
-        box.top - space.minY,
-        space.maxY - (box.top + box.height),
-      );
-      return 1000 - step * 80 + Math.min(slack, 120);
-    }
-    return nearest;
-  };
-  return room(1) >= room(-1) ? 1 : -1;
-}
-
-function stepAt(angle: number, radius: number): number {
-  const along = OPTION_W * Math.abs(Math.sin(angle)) + OPTION_H * Math.abs(Math.cos(angle)) + OPTION_GAP;
-  return Math.min(0.42, along / Math.max(120, radius));
+function toBoxes(rects: Rect[], size: number): OptionBox[] {
+  const c = size / 2;
+  return rects.map((rect) => ({ left: rect.x + c, top: rect.y + c, width: OPTION_W, height: OPTION_H }));
 }
 
 /**
- * One smooth curve on the rim. It stays centered on the slice while that fits.
- * Against a screen edge it keeps the first chip as close to that midpoint as
- * the canvas allows, and the rest follow the perimeter into the open side.
+ * P-ux-2 "nose-docked column": the submenu docks on the open slice's nose (ρ = 0.49·size + 10), grows away from
+ * the wheel, hugs the rim, and — when the canvas is short — slides only along its own axis, never so far that the
+ * chip nearest the wheel leaves the slice band. Boxes are in wheel-element coordinates (centre at size/2).
  */
-function chooseArc(
+export function optionBoxes(
   mid: number,
   count: number,
-  radiusAt: (angle: number, pad: number) => number,
-  space: MenuSpace | undefined,
-  obstacles: OptionBox[],
+  space?: MenuSpace,
+  span = (Math.PI * 2) / WHEEL_MAX_SLICES,
+  size = WHEEL_SIZE,
 ): OptionBox[] {
-  const centered = flare(mid, count, radiusAt, obstacles);
-  if (!space || (overflow(centered, space) === 0 && !blocked(centered, obstacles))) return centered;
-  const dir = freeDirection(mid, space);
-  for (let bias = 0.12; bias <= 0.85; bias += 0.12) {
-    const boxes = flare(mid + dir * bias, count, radiusAt, obstacles);
-    if (overflow(boxes, space) === 0 && !blocked(boxes, obstacles)) return boxes;
+  if (count <= 0) return [];
+  const center = size / 2;
+  const docked = dockedColumns(mid, count, size);
+  if (!space || totalOverflow(docked, space, center) === 0) return toBoxes(docked, size);
+  // Same slice, other column splits (one tall column first): the first that fits after its slide wins.
+  const frame = frameOf(mid);
+  const preferred = frame.side ? 6 : 3;
+  const splits = [preferred, count, ...Array.from({ length: count }, (_, index) => index + 1)]
+    .filter((per, index, list) => per <= count && list.indexOf(per) === index);
+  let best: Rect[] | null = null;
+  let bestOverflow = Infinity;
+  for (const per of splits) {
+    const placed = slideIntoSpace(dockedColumns(mid, count, size, per), mid, span, size, space);
+    const left = totalOverflow(placed, space, center);
+    if (left === 0) return toBoxes(placed, size);
+    if (left < bestOverflow) {
+      best = placed;
+      bestOverflow = left;
+    }
   }
-
-  let anchor = mid;
-  for (let hop = 0; hop < 26; hop += 1) {
-    const box = boxAt(anchor, radiusAt(anchor, 0));
-    if (!hitsCircle(box) && overflow([box], space) === 0 && !obstacles.some((other) => overlaps(box, other))) break;
-    anchor += dir * 0.09;
+  // Nothing fits while anchored (a 420 px wheel on a short canvas): staying on screen beats staying in the band.
+  // First the free slide; then dock on a nose turned toward the open side in 3° steps (≤ 60°).
+  const free = slideIntoSpace(best ?? docked, mid, span, size, space, false);
+  if (totalOverflow(free, space, center) < bestOverflow) {
+    best = free;
+    bestOverflow = totalOverflow(free, space, center);
   }
-
-  const boxes: OptionBox[] = [];
-  let angle = anchor;
-  for (let index = 0; index < count; index += 1) {
-    let pad = 0;
-    let box = boxAt(angle, radiusAt(angle, pad));
-    for (let guard = 0; guard < 48; guard += 1) {
-      let placed = false;
-      pad = 0;
-      for (; pad <= 32; pad += 4) {
-        box = boxAt(angle, radiusAt(angle, pad));
-        if (fitsBox(box, space, obstacles, boxes)) {
-          placed = true;
-          break;
-        }
-        if (overflow([box], space) > 0) break;
+  for (let step = 1; step <= 20 && bestOverflow > 0; step += 1) {
+    for (const sign of [1, -1]) {
+      const turned = mid + sign * step * 3 * (Math.PI / 180);
+      const placed = slideIntoSpace(dockedColumns(turned, count, size), turned, span, size, space, false);
+      const left = totalOverflow(placed, space, center);
+      if (left < bestOverflow) {
+        best = placed;
+        bestOverflow = left;
       }
-      if (placed) break;
-      angle += dir * 0.06;
-      box = boxAt(angle, radiusAt(angle, 0));
     }
-    boxes[index] = box;
-    angle += dir * Math.max(0.12, stepAt(angle, radiusAt(angle, pad)) * 0.45);
   }
-  return boxes;
+  return toBoxes(best ?? docked, size);
 }
 
-function alongRadius(angle: number): number {
-  return (OPTION_W / 2) * Math.abs(Math.cos(angle)) + (OPTION_H / 2) * Math.abs(Math.sin(angle));
+/** Rule 4: slide along the column's own axis toward the canvas, stopping before A1 would break. */
+function slideIntoSpace(docked: Rect[], mid: number, span: number, size: number, space: MenuSpace, anchored = true): Rect[] {
+  const { nose } = wheelRadii(size);
+  const frame = frameOf(mid);
+  const want = overflowAlong(docked, frame.slide, space, size / 2);
+  if (want === 0) return docked;
+  const shifted = (t: number) => (frame.push === 'y'
+    ? clearRimColumn(docked.map((box) => ({ x: box.x + t, y: box.y })), frame, nose)
+    : docked.map((box) => clearRim({ x: box.x, y: box.y + t }, frame, nose)));
+  let best = docked;
+  const step = Math.sign(want) * 2;
+  for (let t = step; Math.abs(t) < Math.abs(want) + Math.abs(step); t += step) {
+    const next = shifted(Math.abs(t) > Math.abs(want) ? want : t);
+    if (anchored && !anchoredToSlice(toBoxes(next, size), mid, span, size)) break;
+    best = next;
+  }
+  return best;
 }
 
-/** Stack chips outward along one ray, clear of the wheel and of chips already placed. */
-function stackOnRay(angle: number, count: number, obstacles: OptionBox[]): OptionBox[] {
-  const boxes: OptionBox[] = [];
-  let radius = hugRadius(angle);
-  for (let index = 0; index < count; index += 1) {
-    let extra = 0;
-    let box = boxAt(angle, radius);
-    while (extra < 220 && (hitsCircle(box) || obstacles.some((other) => overlaps(box, other)) || boxes.some((other) => overlaps(box, other)))) {
-      extra += 6;
-      box = boxAt(angle, radius + extra);
-    }
-    boxes.push(box);
-    radius = radius + extra + alongRadius(angle) + OPTION_GAP + alongRadius(angle);
-  }
-  return boxes;
+export function optionBox(mid: number, index: number, count: number, space?: MenuSpace, span?: number, size = WHEEL_SIZE): OptionBox {
+  return optionBoxes(mid, count, space, span, size)[index];
+}
+
+function overlaps(a: OptionBox, b: OptionBox): boolean {
+  return a.left < b.left + b.width + OPTION_GAP - 0.01
+    && a.left + a.width + OPTION_GAP - 0.01 > b.left
+    && a.top < b.top + b.height + OPTION_GAP - 0.01
+    && a.top + a.height + OPTION_GAP - 0.01 > b.top;
 }
 
 /**
- * Choices sit on the two sides of the open slice, split as evenly as the
- * screen allows. A single choice stays on the nose of the slice.
+ * Drill-down (rule 5): the child column docks to the parent chip's outer side (± 148 px), top aligned with the
+ * parent, clear of the rim and of the submenu it came from, slid vertically into the canvas.
  */
-function boxesOnSides(mid: number, count: number, span: number, space?: MenuSpace): OptionBox[] {
-  const half = Math.max(0.22, span / 2);
-  let leftCount = Math.ceil(count / 2);
-  let rightCount = count - leftCount;
-  const dir = space ? freeDirection(mid, space) : 1;
-  // The longer column goes to the side that has more room.
-  if (dir > 0 && rightCount < leftCount) {
-    rightCount = leftCount;
-    leftCount = count - rightCount;
-  }
-  const build = (shift: number) => {
-    const left = stackOnRay(mid + shift - half, leftCount, []);
-    const right = stackOnRay(mid + shift + half, rightCount, left);
-    const boxes: OptionBox[] = [];
-    for (let index = 0; index < leftCount; index += 1) boxes[index] = left[index];
-    for (let index = 0; index < rightCount; index += 1) boxes[leftCount + index] = right[index];
-    return boxes;
-  };
-  let boxes = build(0);
-  if (!space || overflow(boxes, space) === 0) return boxes;
-  for (let bias = 0.08; bias <= 0.64; bias += 0.08) {
-    const shifted = build(dir * bias);
-    if (overflow(shifted, space) === 0 && !blocked(shifted, [])) return shifted;
-    boxes = shifted;
-  }
-  return boxes;
-}
-
-/** Choices sit on the two sides of the open slice. `span` is that slice's angle. */
-export function optionBoxes(mid: number, count: number, space?: MenuSpace, span = (Math.PI * 2) / WHEEL_MAX_SLICES): OptionBox[] {
-  if (count <= 0) return [];
-  if (count === 1) return chooseArc(mid, 1, (angle, pad) => hugRadius(angle) + pad, space, []);
-  const sided = boxesOnSides(mid, count, span, space);
-  if (!space || overflow(sided, space) === 0) return sided;
-  return chooseArc(mid, count, (angle, pad) => hugRadius(angle) + pad, space, []);
-}
-
-export function optionBox(mid: number, index: number, count: number, space?: MenuSpace, span?: number): OptionBox {
-  return optionBoxes(mid, count, space, span)[index];
-}
-
-/** The bridge is larger than the wheel so the pointer can leave the pie without the menu closing. */
-export const MENU_BRIDGE_PAD = 420;
-
-/** Invisible hit area from the rim out past the chips, so the pointer can travel the curve. */
-export function menuBridge(mid: number, boxes: OptionBox[]): string {
-  if (boxes.length === 0) return '';
-  const wheelCenter = WHEEL_SIZE / 2;
-  const center = MENU_BRIDGE_PAD + wheelCenter;
-  const turn = (angle: number) => {
-    let delta = angle - mid;
-    while (delta > Math.PI) delta -= Math.PI * 2;
-    while (delta < -Math.PI) delta += Math.PI * 2;
-    return delta;
-  };
-  const turns = boxes.map((box) => turn(Math.atan2(
-    box.top + box.height / 2 - wheelCenter,
-    box.left + box.width / 2 - wheelCenter,
-  )));
-  const from = mid + Math.min(0, ...turns) - 0.18;
-  const to = mid + Math.max(0, ...turns) + 0.18;
-  const outer = Math.max(...boxes.map((box) => (
-    Math.hypot(box.left + box.width / 2 - wheelCenter, box.top + box.height / 2 - wheelCenter)
-  ))) + 86;
-  const inner = WHEEL_SIZE * 0.46;
-  const steps = 14;
-  const arc = (radius: number, start: number, end: number) => {
-    const pts: string[] = [];
-    for (let step = 0; step <= steps; step += 1) {
-      const angle = start + (end - start) * (step / steps);
-      pts.push(`${(center + Math.cos(angle) * radius).toFixed(1)}px ${(center + Math.sin(angle) * radius).toFixed(1)}px`);
-    }
-    return pts;
-  };
-  return `polygon(${[...arc(outer, from, to), ...arc(inner, to, from)].join(', ')})`;
-}
-
-/** Children continue on the next curve out, away from the submenu they opened from. */
 export function childBoxes(
   parent: OptionBox,
   _mid: number,
   count: number,
   space?: MenuSpace,
   family: OptionBox[] = [parent],
+  size = WHEEL_SIZE,
 ): OptionBox[] {
   if (count <= 0) return [];
-  const center = WHEEL_SIZE / 2;
+  const center = size / 2;
+  const { nose } = wheelRadii(size);
   const px = parent.left + parent.width / 2 - center;
-  const py = parent.top + parent.height / 2 - center;
-  const origin = Math.atan2(py, px);
-  const parentDist = Math.hypot(px, py);
-  const parentSupport = (OPTION_W / 2) * Math.abs(Math.cos(origin)) + (OPTION_H / 2) * Math.abs(Math.sin(origin));
-  const radiusAt = (angle: number, pad: number) => {
-    const support = (OPTION_W / 2) * Math.abs(Math.cos(angle)) + (OPTION_H / 2) * Math.abs(Math.sin(angle));
-    return Math.max(parentDist + parentSupport + support + 12, hugRadius(angle)) + pad;
-  };
-  const others = family.filter((box) => box !== parent);
-  let dir = space ? freeDirection(origin, space) : 1;
-  if (others.length > 0) {
-    const sx = others.reduce((sum, box) => sum + (box.left + box.width / 2 - center), 0);
-    const sy = others.reduce((sum, box) => sum + (box.top + box.height / 2 - center), 0);
-    let turn = Math.atan2(sy, sx) - origin;
-    while (turn > Math.PI) turn -= Math.PI * 2;
-    while (turn < -Math.PI) turn += Math.PI * 2;
-    dir = turn >= 0 ? -1 : 1;
-  }
-  const centered = flare(origin, count, radiusAt, family);
-  if (others.length === 0 && overflow(centered, space) === 0 && !blocked(centered, family)) return centered;
-
-  const boxes: OptionBox[] = [];
-  let angle = origin;
-  for (let index = 0; index < count; index += 1) {
-    let box = boxAt(angle, radiusAt(angle, 0));
-    for (let guard = 0; guard < 36; guard += 1) {
-      let placed = false;
-      for (let pad = 0; pad <= 48; pad += 4) {
-        box = boxAt(angle, radiusAt(angle, pad));
-        if (fitsBox(box, space, family, boxes)) {
-          placed = true;
-          break;
-        }
-        if (overflow([box], space) > 0) break;
-      }
-      if (placed) break;
-      angle += dir * 0.08;
+  const side = px >= 0 ? 1 : -1;
+  const frame: SliceFrame = { c: side, s: 0, side: true, push: 'x', slide: 'y' };
+  const build = (offset: number) => {
+    const x = side > 0 ? parent.left - center + offset : parent.left - center - offset;
+    const rects: Rect[] = [];
+    for (let row = 0; row < count; row += 1) {
+      rects.push(clearRim({ x, y: parent.top - center + row * PITCH }, frame, nose));
     }
-    boxes[index] = box;
-    angle += dir * Math.max(0.14, stepAt(angle, radiusAt(angle, 0)) * 0.55);
+    return rects;
+  };
+  let offset = OPTION_W + 8;
+  let rects = build(offset);
+  for (let guard = 0; guard < 6 && toBoxes(rects, size).some((box) => family.some((other) => overlaps(box, other))); guard += 1) {
+    offset += COLUMN_STEP;
+    rects = build(offset);
   }
-  return boxes;
+  if (space) {
+    const want = overflowAlong(rects, 'y', space, center);
+    if (want !== 0) rects = rects.map((rect) => clearRim({ x: rect.x, y: rect.y + want }, frame, nose));
+  }
+  return toBoxes(rects, size);
+}
+
+/** The bridge element extends this far past the wheel on every side (size-independent hit area). */
+export const MENU_BRIDGE_PAD = 520;
+
+function hull(points: [number, number][]): [number, number][] {
+  const pts = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: [number, number][] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: [number, number][] = [];
+  for (let i = pts.length - 1; i >= 0; i -= 1) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
+}
+
+/**
+ * Hover bridge (rule 6): convex hull of the open wedge and its chips + 12 px, in the bridge element's own
+ * coordinates (the element sits at −MENU_BRIDGE_PAD around the wheel). The pointer can travel wedge → chips
+ * without the menu closing, and nothing outside that hull keeps it open.
+ */
+export function menuBridge(mid: number, boxes: OptionBox[], size = WHEEL_SIZE, span = (Math.PI * 2) / WHEEL_MAX_SLICES): string {
+  if (boxes.length === 0) return '';
+  const c = size / 2;
+  const { rim } = wheelRadii(size);
+  const pad = 12;
+  const points: [number, number][] = [[c, c]];
+  for (let step = 0; step <= 6; step += 1) {
+    const angle = mid - span / 2 + (span * step) / 6;
+    points.push([c + Math.cos(angle) * (rim + pad), c + Math.sin(angle) * (rim + pad)]);
+  }
+  for (const box of boxes) {
+    points.push([box.left - pad, box.top - pad], [box.left + box.width + pad, box.top - pad]);
+    points.push([box.left - pad, box.top + box.height + pad], [box.left + box.width + pad, box.top + box.height + pad]);
+  }
+  const shape = hull(points).map(([x, y]) => `${(x + MENU_BRIDGE_PAD).toFixed(1)}px ${(y + MENU_BRIDGE_PAD).toFixed(1)}px`);
+  return `polygon(${shape.join(', ')})`;
+}
+
+/** Leader (rule 6): from the open wedge's outer-arc midpoint to the nearest point of the nearest chip. */
+export function leaderLine(mid: number, boxes: OptionBox[], size = WHEEL_SIZE): { x1: number; y1: number; x2: number; y2: number } | null {
+  if (boxes.length === 0) return null;
+  const c = size / 2;
+  const { rim } = wheelRadii(size);
+  const x1 = c + Math.cos(mid) * rim;
+  const y1 = c + Math.sin(mid) * rim;
+  let best = { x2: x1, y2: y1, d: Infinity };
+  for (const box of boxes) {
+    const x2 = Math.min(Math.max(x1, box.left), box.left + box.width);
+    const y2 = Math.min(Math.max(y1, box.top), box.top + box.height);
+    const d = Math.hypot(x2 - x1, y2 - y1);
+    if (d < best.d) best = { x2, y2, d };
+  }
+  return { x1, y1, x2: best.x2, y2: best.y2 };
+}
+
+/** Horizontal / vertical room the overlay reserves around the disc so a docked column fits (rule 4, A7). */
+export const WHEEL_EDGE_ROOM = 28;
+export const WHEEL_COLUMN_ROOM_X = COLUMN_STEP;
+export const WHEEL_COLUMN_ROOM_Y = 120;
+const SPACE_EDGE = 16;
+
+export interface WheelPlacement {
+  /** Wheel centre, canvas-local px. */
+  x: number;
+  y: number;
+  /** Chip space in wheel-element coordinates. */
+  space: MenuSpace;
+  /** The disc had to move away from the drop point (draw a leader to it). */
+  moved: boolean;
+}
+
+function clampCentre(value: number, padStart: number, limit: number, padEnd: number): number {
+  const min = padStart;
+  const max = Math.max(min, limit - padEnd);
+  return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Where the wheel sits for a drop at canvas-local (dropX, dropY): the disc stays `28` px inside the canvas and
+ * above the film strip (`usableBottom`, P-critic-5 / A7), with room for a docked column beside and below it.
+ * When the canvas is too small for that room the disc falls back to the plain 28 px clamp.
+ */
+export function wheelPlacement(
+  drop: { x: number; y: number },
+  canvas: { width: number; height: number; usableBottom?: number; usableRight?: number },
+  size = WHEEL_SIZE,
+): WheelPlacement {
+  const bottom = Math.min(canvas.height, canvas.usableBottom ?? canvas.height);
+  const right = Math.min(canvas.width, canvas.usableRight ?? canvas.width);
+  const half = size / 2;
+  const padX = half + WHEEL_EDGE_ROOM + WHEEL_COLUMN_ROOM_X;
+  const padY = half + WHEEL_EDGE_ROOM + WHEEL_COLUMN_ROOM_Y;
+  const roomyX = right >= padX * 2;
+  const roomyY = bottom >= padY * 2;
+  const x = clampCentre(drop.x, roomyX ? padX : half + WHEEL_EDGE_ROOM, right, roomyX ? padX : half + WHEEL_EDGE_ROOM);
+  const y = clampCentre(drop.y, roomyY ? padY : half + WHEEL_EDGE_ROOM, bottom, roomyY ? padY : half + WHEEL_EDGE_ROOM);
+  const originX = x - half;
+  const originY = y - half;
+  return {
+    x,
+    y,
+    moved: Math.hypot(x - drop.x, y - drop.y) > 4,
+    space: {
+      minX: SPACE_EDGE - originX,
+      minY: SPACE_EDGE - originY,
+      maxX: right - SPACE_EDGE - originX,
+      maxY: bottom - SPACE_EDGE - originY,
+    },
+  };
 }

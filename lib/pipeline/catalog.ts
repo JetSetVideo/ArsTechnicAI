@@ -13,6 +13,7 @@ import type {
   ParamOption,
 } from '@/types/pipeline';
 import type { NodeKit } from '@/lib/pipeline/nodes/kit';
+import { DEFAULT_IMAGE_SIZE, GEMINI_ASPECT_RATIOS, normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import { resizeNodeDefs } from '@/lib/pipeline/nodes/resize';
 import { nb3NodeDefs } from '@/lib/pipeline/nodes/nb3Nodes';
 import { lightRoomNodeDefs } from '@/lib/pipeline/nodes/lightRoom';
@@ -23,15 +24,29 @@ const opts = (...values: [string, string][]): ParamOption[] =>
 
 // ── Shared option sets ───────────────────────────────────────────────────────
 
+/**
+ * W7 D12: exactly the ratios Gemini image models accept (bananaModels.GEMINI_ASPECT_RATIOS).
+ * Old saved values ('2.39:1') map to the closest one via `normalizeAspectRatio` / `migrateLegacyParams`.
+ */
 export const ASPECT_RATIOS = opts(
   ['16:9', '16:9 — YouTube / Cinema TV'],
   ['9:16', '9:16 — TikTok / Reels / Shorts'],
   ['1:1', '1:1 — Instagram square'],
   ['4:5', '4:5 — Instagram portrait'],
+  ['5:4', '5:4 — Large format photo'],
+  ['3:4', '3:4 — Portrait'],
   ['4:3', '4:3 — Classic TV'],
+  ['2:3', '2:3 — Portrait photo / poster'],
   ['3:2', '3:2 — Photo'],
-  ['21:9', '21:9 — Ultrawide'],
-  ['2.39:1', '2.39:1 — Anamorphic cinema'],
+  ['21:9', '21:9 (≈2.39:1 scope) — Ultrawide / anamorphic'],
+);
+export { GEMINI_ASPECT_RATIOS, normalizeAspectRatio };
+
+/** W7 D13: output quality sent to Gemini as `imageConfig.imageSize`. */
+export const IMAGE_SIZES = opts(
+  ['1K', '1K — fast, cheapest (≈1024 px)'],
+  ['2K', '2K — detail / print (≈2048 px)'],
+  ['4K', '4K — maximum (≈4096 px, slowest)'],
 );
 
 export const ART_STYLES = opts(
@@ -207,6 +222,17 @@ const seedParam: ParamDef = {
   default: -1, help: '-1 = random each run; fix it to reproduce a result',
 };
 
+const imageSizeParam: ParamDef = {
+  id: 'imageSize', label: 'Output quality', widget: 'select', section: 'Generation',
+  options: IMAGE_SIZES, default: DEFAULT_IMAGE_SIZE,
+  help: 'Pixel size of the picture (long edge ≈ 1024 / 2048 / 4096). Higher costs more; older models ignore it.',
+};
+
+/** W7 D12: one port that takes every picture (image → image-set coerces): sheets, plates, props, imports, frames. */
+const refsInput = {
+  id: 'refs', label: 'References', type: 'image-set', optional: true, multi: true,
+} as const;
+
 const variantCountParam: ParamDef = {
   id: 'variantCount', label: 'Alternatives per run', widget: 'slider',
   section: 'Generation', default: 1, min: 1, max: 6, step: 1,
@@ -281,6 +307,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Concept', promptable: true },
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -346,7 +373,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     execution: 'banana-text',
     inputs: [{ id: 'concept', label: 'Concept', type: 'text', optional: true }],
     outputs: [{ id: 'logline', label: 'Logline', type: 'text' }],
-    promptTemplate: 'Write {variantCount} distinct loglines for a {genre} {format}. Premise: {premise}. Protagonist: {protagonist}. Stakes: {stakes}. Tone: {tone}. Each logline: one sentence, max 40 words.',
+    promptTemplate: 'Write {variantCount} distinct loglines for a {genre} {format}. Premise: {premise}. Protagonist: {protagonist}. Stakes: {stakes}. Tone: {tone}. [[Concept: {__input_concept}.]] Each logline: one sentence, max 40 words.',
     params: [
       { id: 'premise', label: 'Premise', widget: 'textarea', section: 'Story', promptable: true },
       { id: 'protagonist', label: 'Protagonist', widget: 'text', section: 'Story', promptable: true },
@@ -422,7 +449,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'style', label: 'Style', type: 'style', optional: true },
     ],
     outputs: [{ id: 'prompts', label: 'Prompts', type: 'text' }],
-    promptTemplate: 'Act as a prompt engineer for an image model. From this story material, craft {count} production-ready image prompts for the {target} moment. Each prompt: subject + action, {detailLevel} detail, camera (shot size, lens, angle), lighting, mood, style keywords, and a negative list. Format each as "PROMPT n:" then the prompt, then "NEGATIVE:" line. Emphasis: {emphasis}. {notes}\n\nSTORY:\n{__input_script}',
+    promptTemplate: 'Act as a prompt engineer for an image model. From this story material, craft {count} production-ready image prompts for the {target} moment. Each prompt: subject + action, {detailLevel} detail, camera (shot size, lens, angle), lighting, mood, style keywords, and a negative list. Format each as "PROMPT n:" then the prompt, then "NEGATIVE:" line. Emphasis: {emphasis}. [[Visual style: {__input_style}.]] {notes}\n\nSTORY:\n{__input_script}',
     params: [
       { id: 'target', label: 'Target moment', widget: 'text', section: 'Brief', placeholder: 'opening shot, climax, reveal…', default: 'key scene', promptable: true },
       { id: 'count', label: 'Prompts per run', widget: 'slider', section: 'Brief', default: 3, min: 1, max: 8, step: 1, promptable: true },
@@ -483,7 +510,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'ref', label: 'Face ref', type: 'image', optional: true },
     ],
     outputs: [{ id: 'sheet', label: 'Sheet', type: 'image' }],
-    promptTemplate: 'Character reference sheet: {name}, {age} years old. {appearance}. Wearing {wardrobe}. Layout: {layout}. Dominant emotion: {emotion} at {emotionIntensity} intensity. Pose: {pose}. Neutral background, consistent identity across poses, {artStyle} style. {extra} Bible: {__input_character}',
+    promptTemplate: 'Character reference sheet: {name}, {age} years old. {appearance}. Wearing {wardrobe}. Layout: {layout}. Dominant emotion: {emotion} at {emotionIntensity} intensity. Pose: {pose}. Neutral background, consistent identity across poses, {artStyle} style. [[Look: {__input_style}.]] {extra} [[Bible: {__input_character}]]',
     params: [
       { id: 'name', label: 'Name (if no input)', widget: 'text', section: 'Character', promptable: true },
       { id: 'appearance', label: 'Appearance (if no input)', widget: 'textarea', section: 'Character', promptable: true },
@@ -497,6 +524,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'pose', label: 'Pose / attitude', widget: 'text', section: 'Performance', placeholder: 'arms crossed, mid-stride, slumped…', promptable: true },
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -526,9 +554,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     inputs: [
       { id: 'location', label: 'Location', type: 'location', optional: true },
       { id: 'style', label: 'Style', type: 'style', optional: true },
+      refsInput,
     ],
     outputs: [{ id: 'plate', label: 'Plate', type: 'image' }],
-    promptTemplate: 'Establishing plate of {name}: {description}. {timeOfDay}, {weather}. {shotSize} from {angle}, {lens} lens, {lighting} lighting, {artStyle}. {extra}',
+    promptTemplate: 'Establishing plate of {name}: {description}. [[Place: {__input_location}.]] {timeOfDay}, {weather}. {shotSize} from {angle}, {lens} lens, {lighting} lighting, {artStyle}. [[Look: {__input_style}.]] {extra}',
     params: [
       { id: 'name', label: 'Location (if no input)', widget: 'text', section: 'Place', promptable: true },
       { id: 'description', label: 'Description (if no input)', widget: 'textarea', section: 'Place', promptable: true },
@@ -538,6 +567,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...styleParams,
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Place', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -546,9 +576,12 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     type: 'prop-design', stage: 'world',
     title: 'Prop Design', subtitle: 'banana2 object concepts', icon: 'box',
     execution: 'banana-image',
-    inputs: [{ id: 'style', label: 'Style', type: 'style', optional: true }],
+    inputs: [
+      { id: 'style', label: 'Style', type: 'style', optional: true },
+      refsInput,
+    ],
     outputs: [{ id: 'prop', label: 'Prop', type: 'image' }],
-    promptTemplate: 'Prop design sheet: {name}. {description}. Material: {material}. Condition: {condition}. Multiple angles on neutral background, {artStyle}. {extra}',
+    promptTemplate: 'Prop design sheet: {name}. {description}. Material: {material}. Condition: {condition}. Multiple angles on neutral background, {artStyle}. [[Look: {__input_style}.]] {extra}',
     params: [
       { id: 'name', label: 'Prop name', widget: 'text', section: 'Prop', promptable: true },
       { id: 'description', label: 'Description', widget: 'textarea', section: 'Prop', promptable: true },
@@ -557,6 +590,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
         options: opts(['pristine', 'Pristine / new'], ['used', 'Used / worn'], ['damaged', 'Damaged'], ['ancient', 'Ancient / relic']) },
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Prop', promptable: true },
       ...styleParams,
+      { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '1:1' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -591,7 +626,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'scenes', label: 'Scenes', type: 'data', optional: true },
     ],
     outputs: [{ id: 'shotlist', label: 'Shot list', type: 'shotlist' }],
-    promptTemplate: 'Create a shot list as a JSON array from this script. Pacing: {pacing}. Coverage: {coverage}. Max shots: {maxShots}. Each item: {"shot":"1A","sceneSlug","shotSize","angle","move","lens","description","dialogueCue","durationSeconds","transitionOut"}. Return ONLY JSON.\n\nSCRIPT:\n{__input_script}',
+    promptTemplate: 'Create a shot list as a JSON array from this script. Pacing: {pacing}. Coverage: {coverage}. Max shots: {maxShots}. Each item: {"shot":"1A","sceneSlug","shotSize","angle","move","lens","description","dialogueCue","durationSeconds","transitionOut"}. Return ONLY JSON.\n\nSCRIPT:\n{__input_script} [[\n\nSCENES:\n{__input_scenes}]]',
     params: [
       { id: 'pacing', label: 'Pacing', widget: 'select', section: 'Coverage', default: 'balanced', promptable: true,
         options: opts(['slow', 'Slow / contemplative'], ['balanced', 'Balanced'], ['fast', 'Fast / kinetic'], ['music-video', 'Music-video rapid']) },
@@ -610,9 +645,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'characters', label: 'Characters', type: 'character', optional: true, multi: true },
       { id: 'location', label: 'Location', type: 'location', optional: true },
       { id: 'style', label: 'Style', type: 'style', optional: true },
+      refsInput,
     ],
     outputs: [{ id: 'frame', label: 'Frame', type: 'image' }],
-    promptTemplate: 'Storyboard frame, shot {shotNumber}: {action}. {shotSize} from {angle}, {lens}. {lighting} lighting. Style: {boardStyle}. Include {annotations}. {extra} Shot list: {__input_shotlist}',
+    promptTemplate: 'Storyboard frame, shot {shotNumber}: {action}. [[Characters: {__input_characters}.]] [[Location: {__input_location}.]] {shotSize} from {angle}, {lens}. {lighting} lighting. Style: {boardStyle}. [[Look: {__input_style}.]] Include {annotations}. {extra} [[Shot list: {__input_shotlist}]]',
     params: [
       { id: 'shotNumber', label: 'Shot #', widget: 'text', section: 'Shot', default: '1A', promptable: true },
       { id: 'action', label: 'Action in frame', widget: 'textarea', section: 'Shot', promptable: true },
@@ -623,6 +659,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...cameraParams,
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Shot', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -667,7 +704,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'style', label: 'Style', type: 'style', optional: true },
     ],
     outputs: [{ id: 'sketch', label: 'Sketch', type: 'image' }],
-    promptTemplate: 'Loose {sketchStyle} sketch exploring composition: {subject}. {shotSize} from {angle}. Focus on {focus} — rough, energetic linework, no polish, values only. {extra}',
+    promptTemplate: '{__input_prompt} Loose {sketchStyle} sketch exploring composition: {subject}. [[Story: {__input_script|4000}.]] {shotSize} from {angle}. Focus on {focus} — rough, energetic linework, no polish, values only. [[Look: {__input_style}.]] {extra}',
     params: [
       { id: 'subject', label: 'Subject / moment', widget: 'textarea', section: 'Sketch', promptable: true },
       { id: 'sketchStyle', label: 'Sketch style', widget: 'select', section: 'Sketch', default: 'pencil', promptable: true,
@@ -678,6 +715,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'angle', label: 'Angle', widget: 'select', section: 'Camera', options: CAMERA_ANGLES, default: 'eye-level', promptable: true },
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Sketch', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -695,9 +733,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'models', label: '3D props', type: '3d', optional: true, multi: true },
       { id: 'style', label: 'Style', type: 'style', optional: true },
       { id: 'palette', label: 'Palette', type: 'palette', optional: true },
+      refsInput,
     ],
     outputs: [{ id: 'image', label: 'Image', type: 'image' }],
-    promptTemplate: '{__input_prompt} {subject}. Props present: {__input_models}. {shotSize} from {angle}, {lens} lens, {depthOfField} depth of field. Focus on {focusSubject}. {lighting} lighting, {mood} mood, {artStyle}. {colorNotes}. {extra}',
+    promptTemplate: '{__input_prompt} {subject}. [[Characters: {__input_characters}.]] [[Location: {__input_location}.]] [[Props present: {__input_models}.]] {shotSize} from {angle}, {lens} lens, {depthOfField} depth of field. Focus on {focusSubject}. {lighting} lighting, {mood} mood, {artStyle}. {colorNotes}. [[Look: {__input_style}.]] [[Palette: {__input_palette}.]] {extra} [[Avoid: {negative}.]]',
     params: [
       { id: 'subject', label: 'Subject / action', widget: 'textarea', section: 'Prompt', promptable: true },
       { id: 'extra', label: 'Details', widget: 'textarea', section: 'Prompt', promptable: true },
@@ -706,8 +745,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...cameraParams,
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
-      { id: 'quality', label: 'Detail level', widget: 'select', section: 'Generation', default: 'high',
-        options: opts(['draft', 'Draft'], ['high', 'High'], ['ultra', 'Ultra']) },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -748,7 +786,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'palette', label: 'Palette', type: 'palette', optional: true },
     ],
     outputs: [{ id: 'image', label: 'Image', type: 'image' }],
-    promptTemplate: 'Color grade this image: {look} look. Exposure {exposure}, contrast {contrast}, saturation {saturation}, temperature {temperature}, tint {tint}. Shadows toward {shadowColor}, highlights toward {highlightColor}. Film grain {grain}, vignette {vignette}. Keep content identical.',
+    promptTemplate: 'Color grade this image: {look} look. Exposure {exposure}, contrast {contrast}, saturation {saturation}, temperature {temperature}, tint {tint}. Shadows toward {shadowColor}, highlights toward {highlightColor}. Film grain {grain}, vignette {vignette}. [[Match this palette: {__input_palette}.]] Keep content identical.',
     params: [
       { id: 'look', label: 'Look preset', widget: 'select', section: 'Look', default: 'cinematic-teal-orange', promptable: true,
         options: opts(
@@ -880,7 +918,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'character', label: 'Character', type: 'character', optional: true },
     ],
     outputs: [{ id: 'audio', label: 'Speech', type: 'audio' }],
-    promptTemplate: 'Prepare a TTS performance script: mark up this dialogue with pacing, pauses (…), emphasis, breaths and emotional cues for a {voiceStyle} voice, {emotion} read, {pace} pace, {language}. Text: {text} {__input_script}',
+    promptTemplate: 'Prepare a TTS performance script: mark up this dialogue with pacing, pauses (…), emphasis, breaths and emotional cues for a {voiceStyle} voice, {emotion} read, {pace} pace, {language}. [[Speaker: {__input_character}.]] Text: {text} {__input_script}',
     params: [
       { id: 'text', label: 'Line(s) to speak', widget: 'textarea', section: 'Text', promptable: true },
       { id: 'voiceStyle', label: 'Voice style', widget: 'select', section: 'Voice', options: VOICE_STYLES, default: 'natural', promptable: true },
@@ -900,7 +938,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     execution: 'banana-text',
     inputs: [{ id: 'script', label: 'Script / mood', type: 'script', optional: true }],
     outputs: [{ id: 'audio', label: 'Music', type: 'audio' }],
-    promptTemplate: 'Write a detailed music generation brief: {genre} at {bpm} BPM in {key}. Mood: {mood}. Instrumentation: {instruments}. Structure: {structure}. Duration {duration}s. Reference feel: {reference}. Describe intro/build/peak/outro with timestamps.',
+    promptTemplate: 'Write a detailed music generation brief: {genre} at {bpm} BPM in {key}. Mood: {mood}. Instrumentation: {instruments}. Structure: {structure}. Duration {duration}s. Reference feel: {reference}. Describe intro/build/peak/outro with timestamps. [[Story / mood: {__input_script|4000}]]',
     params: [
       { id: 'genre', label: 'Genre', widget: 'select', section: 'Music', options: MUSIC_GENRES, default: 'orchestral', promptable: true },
       { id: 'mood', label: 'Mood', widget: 'select', section: 'Music', options: MOODS, default: 'epic', promptable: true },
@@ -922,7 +960,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     execution: 'banana-text',
     inputs: [{ id: 'shotlist', label: 'Shot list', type: 'shotlist', optional: true }],
     outputs: [{ id: 'audio', label: 'SFX', type: 'audio' }],
-    promptTemplate: 'Design a sound-effects cue list for: {description}. Category: {category}. Perspective: {perspective}. Intensity {intensity}. Return JSON [{"cue","description","durationSeconds","layer"}].',
+    promptTemplate: 'Design a sound-effects cue list for: {description}. Category: {category}. Perspective: {perspective}. Intensity {intensity}. Return JSON [{"cue","description","durationSeconds","layer"}]. [[Shots: {__input_shotlist}]]',
     params: [
       { id: 'description', label: 'What we hear', widget: 'textarea', section: 'SFX', promptable: true },
       { id: 'category', label: 'Category', widget: 'select', section: 'SFX', default: 'ambience', promptable: true,
@@ -1004,7 +1042,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'timeline', label: 'Timeline', type: 'timeline', optional: true },
     ],
     outputs: [{ id: 'subtitles', label: 'Subtitles', type: 'subtitle' }],
-    promptTemplate: 'Create SRT subtitles from this dialogue. Max {maxChars} chars/line, {maxLines} lines per cue, reading speed ≤ {cps} chars/sec. Language: {language}. Style: {styleNote}. Also translate to: {translations}. Script: {__input_script}',
+    promptTemplate: 'Create SRT subtitles from this dialogue. Max {maxChars} chars/line, {maxLines} lines per cue, reading speed ≤ {cps} chars/sec. Language: {language}. Style: {styleNote}. Also translate to: {translations}. Script: {__input_script} [[Timeline: {__input_timeline}]]',
     params: [
       { id: 'language', label: 'Primary language', widget: 'select', section: 'Text', options: LANGUAGES, default: 'en', promptable: true },
       { id: 'translations', label: 'Also translate to', widget: 'multiselect', section: 'Text', options: LANGUAGES, default: [], promptable: true },
@@ -1110,7 +1148,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'style', label: 'Style', type: 'style', optional: true },
     ],
     outputs: [{ id: 'thumbnail', label: 'Thumbnail', type: 'image' }],
-    promptTemplate: 'High-CTR video thumbnail: {subject}. Headline text: "{headline}" — bold, readable at small size. {composition} composition, {emotion} facial emotion, vivid contrast, {artStyle}. {extra}',
+    promptTemplate: 'High-CTR video thumbnail: {subject}. Headline text: "{headline}" — bold, readable at small size. {composition} composition, {emotion} facial emotion, vivid contrast, {artStyle}. [[Look: {__input_style}.]] {extra}',
     params: [
       { id: 'subject', label: 'Subject', widget: 'textarea', section: 'Content', promptable: true },
       { id: 'headline', label: 'Headline text', widget: 'text', section: 'Content', promptable: true },
@@ -1120,6 +1158,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
         options: opts(['intrigued', 'Intrigued'], ['shocked', 'Shocked'], ['joyful', 'Joyful'], ['serious', 'Serious'], ['none', 'No face']) },
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
+      imageSizeParam,
       seedParam, variantCountParam,
     ],
   },
@@ -1181,27 +1220,130 @@ export function defaultParams(def: PipelineNodeDef): Record<string, unknown> {
   return out;
 }
 
-/** Builds the final prompt for a node from its template + params + upstream text. */
+/** Port types whose payload is a picture: their wired text (model chatter) never goes into a prompt. */
+export const PICTURE_PORT_TYPES: readonly string[] = ['image', 'image-set', 'video'];
+
+/** Longest wired text appended for a port the template does not place itself (whole scripts stay usable). */
+const APPENDED_INPUT_MAX = 4000;
+
+function clip(text: string, max: number): string {
+  return max > 0 && text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+/**
+ * Builds the final prompt for a node from its template + params + upstream text.
+ *
+ * Template syntax: `{param}`, `{__input_<port>}` (wired text; `{__input_<port>|N}` keeps the first N chars) and
+ * optional clauses `[[Label: {__input_x}.]]` that vanish when any placeholder inside is empty — so an unwired
+ * port never leaves a dangling "Characters: ." (W7 D12). Wired text on a non-picture port the template does not
+ * place is appended as "<Port label>: <text>." so no wire is silently dropped (P-graph-7 / P-director-2).
+ */
 export function buildPrompt(
   def: PipelineNodeDef,
   params: Record<string, unknown>,
   upstreamText: Record<string, string> = {},
 ): string {
-  if (!def.promptTemplate) {
-    // Fall back: join every promptable param
-    return def.params
-      .filter((p) => p.promptable && params[p.id])
-      .map((p) => `${p.label}: ${String(params[p.id])}`)
-      .join('. ');
-  }
-  let prompt = def.promptTemplate;
-  prompt = prompt.replace(/\{__input_(\w+)\}/g, (_, port) => upstreamText[port] ?? '');
-  prompt = prompt.replace(/\{(\w+)\}/g, (_, key) => {
+  const inputValue = (port: string, max = 0): string => {
+    const raw = upstreamText[port];
+    return typeof raw === 'string' ? clip(raw.trim(), max) : '';
+  };
+  const paramValue = (key: string): string => {
     const v = params[key];
     if (v === undefined || v === null || v === '') return '';
     return Array.isArray(v) ? v.join(', ') : String(v);
-  });
+  };
+  const template = def.promptTemplate ?? '';
+  const placed = new Set<string>();
+  for (const m of template.matchAll(/\{__input_(\w+)(?:\|\d+)?\}/g)) placed.add(m[1]);
+
+  let prompt: string;
+  if (!template) {
+    // Fall back: join every promptable param
+    prompt = def.params
+      .filter((p) => p.promptable && params[p.id])
+      .map((p) => `${p.label}: ${String(params[p.id])}`)
+      .join('. ');
+  } else {
+    // One pass over the template so substituted text is never re-parsed as placeholders.
+    const fill = (text: string): { out: string; empty: boolean } => {
+      let empty = false;
+      const out = text.replace(/\{__input_(\w+)(?:\|(\d+))?\}|\{(\w+)\}/g, (_, port, max, key) => {
+        const value = port ? inputValue(port, max ? Number(max) : 0) : paramValue(key);
+        if (!value) empty = true;
+        return value;
+      });
+      return { out, empty };
+    };
+    prompt = template.replace(/\[\[([\s\S]*?)\]\]|\{__input_(\w+)(?:\|(\d+))?\}|\{(\w+)\}/g, (_, clause, port, max, key) => {
+      if (clause !== undefined) {
+        const { out, empty } = fill(clause);
+        return empty ? '' : out;
+      }
+      return port ? inputValue(port, max ? Number(max) : 0) : paramValue(key);
+    });
+  }
+
+  const extras: string[] = [];
+  for (const input of def.inputs) {
+    if (placed.has(input.id) || PICTURE_PORT_TYPES.includes(input.type)) continue;
+    const text = inputValue(input.id, APPENDED_INPUT_MAX);
+    if (!text) continue;
+    extras.push(`${input.label}: ${text}${/[.!?…]$/.test(text) ? '' : '.'}`);
+  }
+  if (extras.length) prompt = prompt ? `${prompt.trim()}${/[.!?…]$/.test(prompt.trim()) ? '' : '.'} ${extras.join(' ')}` : extras.join(' ');
+
   return prompt.replace(/\s{2,}/g, ' ').replace(/\.\s*\./g, '.').trim();
+}
+
+export interface ReferencePicture {
+  /** Title of the source node, e.g. "Character Sheet — MARA". */
+  title: string;
+  /** Label of the input port the wire lands on, e.g. "References". */
+  portLabel?: string;
+  /** Source node type, used for the role hint. */
+  sourceType?: string;
+}
+
+const REFERENCE_ROLES: Record<string, string> = {
+  'character-sheet-gen': 'character identity — keep the face, hair and costume',
+  'location-plate-gen': 'set / location — keep the architecture and light',
+  'prop-design': 'prop — keep its shape and materials',
+  'storyboard-frame': 'previous frame — keep continuity',
+  'keyframe-gen': 'key visual — keep the look',
+  'moodboard-gen': 'mood reference — borrow palette and texture only',
+  'moodboard-import': 'mood reference — borrow palette and texture only',
+  'image-import': 'reference photo',
+};
+
+/**
+ * W7 D12 (P-director-1): one sentence that tells the model which attached picture is which, in send order:
+ * "Reference pictures, in order: 1) Character Sheet — MARA (character identity — …); 2) …". Empty when none.
+ */
+export function describeReferencePictures(refs: ReferencePicture[]): string {
+  const rows = refs
+    .filter((r) => r && typeof r.title === 'string' && r.title.trim())
+    .map((r, i) => {
+      const role = (r.sourceType && REFERENCE_ROLES[r.sourceType]) || (r.portLabel ? r.portLabel.toLowerCase() : '');
+      return `${i + 1}) ${r.title.trim()}${role ? ` (${role})` : ''}`;
+    });
+  return rows.length ? `Reference pictures, in order: ${rows.join('; ')}.` : '';
+}
+
+/**
+ * Saved params → current catalog values (pure; same object back when nothing changes):
+ * an aspect ratio Gemini does not accept ('2.39:1') becomes the closest one it does ('21:9').
+ */
+export function migrateLegacyParams(type: string, params: Record<string, unknown>): Record<string, unknown> {
+  const def = PIPELINE_NODE_DEFS[type];
+  if (!def || !params) return params;
+  let next = params;
+  const aspect = def.params.find((p) => p.id === 'aspectRatio' && p.widget === 'aspect');
+  const value = params.aspectRatio;
+  if (aspect?.options && typeof value === 'string' && !aspect.options.some((o) => o.value === value)) {
+    const mapped = normalizeAspectRatio(value);
+    if (mapped && aspect.options.some((o) => o.value === mapped)) next = { ...next, aspectRatio: mapped };
+  }
+  return next;
 }
 
 /** Port compatibility for edge creation. */

@@ -815,10 +815,8 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
 
       {rows.length === 0 ? (
         <div className={styles.empty}>
-          <p>No overlay layers on this version yet. Add one to draw, write or mark regions on the picture.</p>
-          <button type="button" className={styles.addBtn} onClick={() => { setRowMenu(null); setAddOpen(true); }}>
-            <Plus size={14} aria-hidden="true" /> Add layer
-          </button>
+          {/* D11 (P-photo-4): exactly one "Add layer" — the header button; the empty state only points at it. */}
+          <p>No overlay layers on this version yet. Use <b>Add layer</b> above to draw, write or mark regions on the picture.</p>
         </div>
       ) : (
         <div

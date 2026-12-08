@@ -294,7 +294,7 @@ export const LayersPanelBody: React.FC<{
           <div className={styles.field}>
             <label className={styles.fieldLabel}>Opacity</label>
             <div className={styles.sliderRow}>
-              <input type="range" className={styles.slider} min={0} max={1} step={0.05}
+              <input type="range" className={styles.slider} min={0} max={1} step={0.05} aria-label="Opacity"
                 value={selected.opacity}
                 onChange={(e) => updateLayer(node.id, variant.id, selected.id, { opacity: Number(e.target.value) })} />
               <span className={styles.sliderValue}>{Math.round(selected.opacity * 100)}%</span>
@@ -303,7 +303,7 @@ export const LayersPanelBody: React.FC<{
           {selected.kind !== 'mask' && (
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Blend mode</label>
-              <select className={styles.selectInput} value={selected.blendMode}
+              <select className={styles.selectInput} aria-label="Blend mode" value={selected.blendMode}
                 onChange={(e) => updateLayer(node.id, variant.id, selected.id, { blendMode: e.target.value as AssetLayer['blendMode'] })}>
                 {BLEND_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
@@ -313,7 +313,7 @@ export const LayersPanelBody: React.FC<{
             <>
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Form</label>
-                <select className={styles.selectInput} value={selected.shape}
+                <select className={styles.selectInput} aria-label="Form" value={selected.shape}
                   onChange={(e) => updateLayer(node.id, variant.id, selected.id, { shape: e.target.value as ShapeKind })}>
                   <option value="rectangle">Rectangle</option>
                   <option value="ellipse">Ellipse</option>
@@ -324,7 +324,7 @@ export const LayersPanelBody: React.FC<{
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Fill</label>
                 <div className={styles.colorRow}>
-                  <input type="color" className={styles.colorInput} value={(selected.fill ?? '#00d4aa').slice(0, 7)}
+                  <input type="color" className={styles.colorInput} aria-label="Fill colour" value={(selected.fill ?? '#00d4aa').slice(0, 7)}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { fill: e.target.value + '88' })} />
                   <span className={styles.sliderValue}>{selected.fill}</span>
                 </div>
@@ -332,9 +332,9 @@ export const LayersPanelBody: React.FC<{
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Stroke</label>
                 <div className={styles.colorRow}>
-                  <input type="color" className={styles.colorInput} value={(selected.stroke ?? '#00d4aa').slice(0, 7)}
+                  <input type="color" className={styles.colorInput} aria-label="Stroke colour" value={(selected.stroke ?? '#00d4aa').slice(0, 7)}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { stroke: e.target.value })} />
-                  <input type="number" className={styles.input} style={{ width: 60 }} min={0} max={40}
+                  <input type="number" className={styles.input} style={{ width: 60 }} min={0} max={40} aria-label="Stroke width"
                     value={selected.strokeWidth ?? 3}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { strokeWidth: Number(e.target.value) })} />
                 </div>
@@ -345,15 +345,15 @@ export const LayersPanelBody: React.FC<{
             <>
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Text</label>
-                <textarea className={styles.textarea} value={selected.text ?? ''}
+                <textarea className={styles.textarea} aria-label="Text" value={selected.text ?? ''}
                   onChange={(e) => updateLayer(node.id, variant.id, selected.id, { text: e.target.value })} />
               </div>
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Color & size</label>
                 <div className={styles.colorRow}>
-                  <input type="color" className={styles.colorInput} value={selected.color ?? '#ffffff'}
+                  <input type="color" className={styles.colorInput} aria-label="Text colour" value={selected.color ?? '#ffffff'}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { color: e.target.value })} />
-                  <input type="range" className={styles.slider} min={0.02} max={0.2} step={0.005}
+                  <input type="range" className={styles.slider} min={0.02} max={0.2} step={0.005} aria-label="Text size"
                     value={selected.fontSize ?? 0.06}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { fontSize: Number(e.target.value) })} />
                 </div>
@@ -364,7 +364,7 @@ export const LayersPanelBody: React.FC<{
             <>
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>Mask mode</label>
-                <select className={styles.selectInput} value={selected.maskMode}
+                <select className={styles.selectInput} aria-label="Mask mode" value={selected.maskMode}
                   onChange={(e) => updateLayer(node.id, variant.id, selected.id, { maskMode: e.target.value as AssetLayer['maskMode'] })}>
                   <option value="include">Include — AI edits this region</option>
                   <option value="exclude">Exclude — AI must not touch it</option>
@@ -373,7 +373,7 @@ export const LayersPanelBody: React.FC<{
               {selected.maskMode === 'include' && (
                 <div className={styles.field}>
                   <label className={styles.fieldLabel}>Region instruction (banana2)</label>
-                  <textarea className={styles.textarea} placeholder="What should change inside this region…"
+                  <textarea className={styles.textarea} aria-label="Region instruction" placeholder="What should change inside this region…"
                     value={selected.prompt ?? ''}
                     onChange={(e) => updateLayer(node.id, variant.id, selected.id, { prompt: e.target.value })} />
                 </div>
@@ -383,7 +383,7 @@ export const LayersPanelBody: React.FC<{
           {selected.kind === 'adjustment' && (
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Filter</label>
-              <select className={styles.selectInput}
+              <select className={styles.selectInput} aria-label="Filter preset"
                 value={FILTER_PRESETS.find((p) => p.filter === selected.filter)?.id ?? 'custom'}
                 onChange={(e) => {
                   const preset = FILTER_PRESETS.find((p) => p.id === e.target.value);
@@ -392,7 +392,7 @@ export const LayersPanelBody: React.FC<{
                 {FILTER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                 <option value="custom">Custom…</option>
               </select>
-              <input className={styles.input} style={{ marginTop: 6 }} value={selected.filter ?? ''}
+              <input className={styles.input} style={{ marginTop: 6 }} aria-label="Custom filter" value={selected.filter ?? ''}
                 onChange={(e) => updateLayer(node.id, variant.id, selected.id, { filter: e.target.value })} />
             </div>
           )}
@@ -482,7 +482,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
     <div className={styles.infoBody}>
       <div className={styles.field}>
         <label className={styles.fieldLabel}>Label</label>
-        <input className={styles.input} value={variant.label}
+        <input className={styles.input} aria-label="Version label" value={variant.label}
           onChange={(e) => updateVariant(node.id, variant.id, { label: e.target.value })} />
       </div>
       <div className={styles.metaGrid}>
@@ -525,7 +525,17 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
         <span>Model</span><b>{model}</b>
         {!textOnly && (<><span>Overlay layers</span><b>{variant.layers?.length ?? 0}</b></>)}
         <span>Pinned</span><b>{variant.pinned ? 'yes' : 'no'}</b>
-        {variant.parentVariantId && (<><span>Derived from</span><b>{node.variants.find((v) => v.id === variant.parentVariantId)?.label ?? variant.parentVariantId.slice(0, 8)}</b></>)}
+        {variant.parentVariantId && (() => {
+          // D10: the parent version is a link (or says it is gone — evicted by the 24-version cap).
+          const parent = node.variants.find((v) => v.id === variant.parentVariantId);
+          return (<><span>Derived from</span><b>{parent ? (
+            <button type="button" className={styles.metaMiniBtn} data-lineage-row="derived-from"
+              title={`Show ${parent.label}`}
+              onClick={() => usePipelineStore.getState().selectVariant(node.id, parent.id)}>
+              v{parent.version ?? 1} · {parent.label}
+            </button>
+          ) : 'removed version'}</b></>);
+        })()}
       </div>
 
       <div className={styles.infoActions}>
@@ -555,21 +565,21 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
           <div className={styles.formatGrid}>
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Aspect</label>
-              <select className={styles.selectInput} value={aspect} onChange={(e) => setAspect(e.target.value)}>
+              <select className={styles.selectInput} aria-label="Aspect" value={aspect} onChange={(e) => setAspect(e.target.value)}>
                 <option value="keep">Keep current</option>
                 {ASPECT_RATIOS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Reframe</label>
-              <select className={styles.selectInput} value={fit} onChange={(e) => setFit(e.target.value as 'cover' | 'contain')}>
+              <select className={styles.selectInput} aria-label="Reframe" value={fit} onChange={(e) => setFit(e.target.value as 'cover' | 'contain')}>
                 <option value="cover">Crop (cover)</option>
                 <option value="contain">Letterbox (contain)</option>
               </select>
             </div>
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Width</label>
-              <select className={styles.selectInput} value={width} onChange={(e) => setWidth(Number(e.target.value))}>
+              <select className={styles.selectInput} aria-label="Width" value={width} onChange={(e) => setWidth(Number(e.target.value))}>
                 {WIDTH_PRESETS.map((w) => (
                   <option key={w} value={w}>{w === 0 ? 'Keep' : `${w}px`}</option>
                 ))}
@@ -577,7 +587,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
             </div>
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Encode</label>
-              <select className={styles.selectInput} value={format} onChange={(e) => setFormat(e.target.value as 'png' | 'jpeg' | 'webp')}>
+              <select className={styles.selectInput} aria-label="Encode" value={format} onChange={(e) => setFormat(e.target.value as 'png' | 'jpeg' | 'webp')}>
                 <option value="png">PNG (lossless)</option>
                 <option value="jpeg">JPEG</option>
                 <option value="webp">WebP</option>
@@ -588,7 +598,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
             <div className={styles.field}>
               <label className={styles.fieldLabel}>Quality</label>
               <div className={styles.sliderRow}>
-                <input type="range" className={styles.slider} min={0.4} max={1} step={0.02}
+                <input type="range" className={styles.slider} min={0.4} max={1} step={0.02} aria-label="Quality"
                   value={quality} onChange={(e) => setQuality(Number(e.target.value))} />
                 <span className={styles.sliderValue}>{Math.round(quality * 100)}%</span>
               </div>
@@ -624,6 +634,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
           ) : (
             <textarea
               className={`${styles.textarea} ${styles.contentEditor}`}
+              aria-label={`Content of ${variant.label}`}
               value={variant.text}
               onChange={(e) => setVariantText(node.id, variant.id, e.target.value)}
               spellCheck={false}

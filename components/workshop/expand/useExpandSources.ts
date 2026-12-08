@@ -5,6 +5,7 @@ import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { listExpandSources, parseSourceLines, previewUrl, type ListResponse } from '@/lib/expand/client';
+import { usableOriginPath } from '@/lib/expand/resize';
 
 export interface PreviewSource {
   key: string;
@@ -13,6 +14,8 @@ export interface PreviewSource {
   width: number;
   height: number;
   folder?: string;
+  /** Absolute file path a wired picture came from (Same folder works only with one). */
+  path?: string;
 }
 
 export interface ExpandSourcesState {
@@ -60,7 +63,10 @@ export function useExpandSources(node: PipelineNode, refreshToken = 0): ExpandSo
     const all = PIPELINE_NODE_DEFS[from.type]?.execution === 'import'
       ? from.variants.filter((x) => x.image)
       : [from.variants.find((x) => x.id === from.activeVariantId) ?? from.variants[0]].filter((x) => x?.image);
-    return JSON.stringify(all.map((x) => [typeof x!.meta?.name === 'string' ? x!.meta.name : from.title, x!.image]));
+    return JSON.stringify(all.map((x) => [
+      typeof x!.meta?.name === 'string' ? x!.meta.name : from.title, x!.image,
+      typeof x!.meta?.path === 'string' ? x!.meta.path : typeof x!.meta?.outputPath === 'string' ? x!.meta.outputPath : '',
+    ]));
   });
 
   const [state, setState] = useState<ExpandSourcesState>({ status: 'empty', sources: [], fromWire: false });
@@ -93,10 +99,15 @@ export function useExpandSources(node: PipelineNode, refreshToken = 0): ExpandSo
       }, 350);
       return () => { alive = false; clearTimeout(timer); };
     }
-    const list = wired ? (JSON.parse(wired) as [string, string][]) : [];
+    const list = wired ? (JSON.parse(wired) as [string, string, string][]) : [];
     if (list.length > 0) {
-      Promise.all(list.slice(0, 60).map(([label, image], i) => loadSize(image)
-        .then(({ w, h }) => ({ key: `wire-${i}`, label, src: image, width: w, height: h }))
+      Promise.all(list.slice(0, 60).map(([label, image, p], i) => loadSize(image)
+        .then(({ w, h }): PreviewSource => {
+          const abs = usableOriginPath(p);
+          const out: PreviewSource = { key: `wire-${i}`, label, src: image, width: w, height: h };
+          if (abs) { out.path = abs; out.folder = abs.replace(/[\\/][^\\/]*$/, ''); }
+          return out;
+        })
         .catch(() => null)))
         .then((found) => {
           if (!alive) return;

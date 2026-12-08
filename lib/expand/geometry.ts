@@ -320,7 +320,9 @@ export function autoImageSize(frame: Size): ImageSizeTier {
 // ── Naming ──────────────────────────────────────────────────────────────────
 
 export const DEFAULT_NAME_TEMPLATE = '{name}_expanded_{w}x{h}';
-export const NAME_TOKENS = ['name', 'w', 'h', 'ratio', 'preset', 'date', 'time', 'model', 'n'] as const;
+/** Resize node default (W7 D3 / P-graph-4): `Portrait_resize_v3_1536x2048`. Requests without a template keep the legacy name. */
+export const RESIZE_NAME_TEMPLATE = '{name}_{node}_v{v}_{w}x{h}';
+export const NAME_TOKENS = ['name', 'node', 'v', 'w', 'h', 'ratio', 'q', 'preset', 'date', 'time', 'model', 'n'] as const;
 
 function gcd(a: number, b: number): number {
   let x = Math.abs(Math.trunc(a));
@@ -370,10 +372,22 @@ export interface NameTokens {
   preset?: string;
   model?: string;
   n?: number;
+  /** Node title, slugged ({node}). */
+  node?: string;
+  /** Version number of this node's output ({v}). */
+  v?: number;
+  /** Output quality / tier label ({q}), e.g. 2K or 92. */
+  q?: string | number;
   now?: Date;
 }
 
-/** Expand `{name|w|h|ratio|preset|date|time|model|n}` from `template` (fallback DEFAULT); sanitize result. */
+/** "Resize" → "resize", "Key Visual 2" → "key-visual-2". */
+export function nodeSlug(title: unknown): string {
+  const s = (typeof title === 'string' ? title : '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return s || 'node';
+}
+
+/** Expand `{name|node|v|w|h|ratio|q|preset|date|time|model|n}` from `template` (fallback DEFAULT); sanitize result. */
 export function renderName(template: unknown, t: NameTokens): string {
   const tpl = typeof template === 'string' && template.trim() ? template.trim() : DEFAULT_NAME_TEMPLATE;
   const now = t.now ?? new Date();
@@ -388,6 +402,9 @@ export function renderName(template: unknown, t: NameTokens): string {
     time: `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`,
     model: (t.model ?? '').replace(/^models\//, ''),
     n: String(t.n ?? 1),
+    node: nodeSlug(t.node ?? 'resize'),
+    v: String(t.v ?? 1),
+    q: String(t.q ?? ''),
   };
   const out = tpl.replace(/\{(\w+)\}/g, (m, key: string) => (key in values ? values[key] : m));
   return sanitizeStem(out);
@@ -412,15 +429,17 @@ export function uniqueName(stem: string, ext: string, exists: (fileName: string)
  * Recognise files this node wrote earlier, so re-running a folder does not
  * expand the expanded copies. Built from the template's literal text around {name}.
  */
-export function makeOutputMatcher(template: unknown): (stem: string) => boolean {
-  const tpl = typeof template === 'string' && template.trim() ? template.trim() : DEFAULT_NAME_TEMPLATE;
+export function makeOutputMatcher(template: unknown, nodeTitle?: string): (stem: string) => boolean {
+  // {node} is literal text for one node ('resize' unless told otherwise), so it counts as a marker.
+  const tpl = (typeof template === 'string' && template.trim() ? template.trim() : DEFAULT_NAME_TEMPLATE)
+    .replace(/\{node\}/g, nodeSlug(nodeTitle ?? 'resize'));
   const literal = tpl.replace(/\{\w+\}/g, '').replace(/[_\-\s.x]/g, '');
   if (!tpl.includes('{name}') || literal.length < 3) return () => false;
   const escaped = sanitizeStem(tpl)
     .split(/(\{\w+\})/)
     .map((part) => {
       if (part === '{name}') return '(.+)';
-      if (/^\{(w|h|n)\}$/.test(part)) return '\\d+';
+      if (/^\{(w|h|n|v)\}$/.test(part)) return '\\d+';
       if (/^\{\w+\}$/.test(part)) return '.*?';
       return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     })
@@ -429,7 +448,7 @@ export function makeOutputMatcher(template: unknown): (stem: string) => boolean 
   return (stem: string) => re.test(stem);
 }
 
-export const OUTPUT_FORMATS = ['same', 'png', 'jpg', 'webp'] as const;
+export const OUTPUT_FORMATS = ['same', 'png', 'jpg', 'webp', 'tif'] as const;
 export type OutputFormat = (typeof OUTPUT_FORMATS)[number];
 
 /**
@@ -440,6 +459,7 @@ export function outputExtension(format: unknown, sourceExt: string): 'png' | 'jp
   const src = (typeof sourceExt === 'string' ? sourceExt : '').replace(/^\./, '').toLowerCase();
   if (format === 'png' || format === 'webp') return format;
   if (format === 'jpg') return 'jpg';
+  if (format === 'tif') return 'tif';
   if (src === 'jpg' || src === 'jpeg') return 'jpg';
   if (src === 'webp') return 'webp';
   if (src === 'tif' || src === 'tiff') return 'tif';
