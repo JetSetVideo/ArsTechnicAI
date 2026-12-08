@@ -166,6 +166,44 @@ function saveProjectFileStateRaw(projectId: string, snapshot: SavedProjectFileSt
   }
 }
 
+/**
+ * Store an imported picture as a file (/api/import/picture → /generated/imp-….webp)
+ * and return its URL. Assets persist to localStorage (~5 MB for the whole app):
+ * one base64 photo there threw QuotaExceededError on import. null = server
+ * unavailable; the caller then keeps only a thumbnail.
+ */
+async function uploadImportedPicture(file: File): Promise<string | null> {
+  try {
+    const resp = await fetch('/api/import/picture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'x-ars-name': encodeURIComponent(file.name) },
+      body: file,
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => ({}));
+    return typeof data?.url === 'string' ? data.url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Inline pictures larger than this never go to localStorage (thumbnails are ~20-60 KB). */
+const MAX_PERSISTED_INLINE = 200_000;
+
+/** Drop big data: URLs from persisted assets; files and URLs stay. */
+export function slimAssetsForStorage(entries: [string, unknown][], force = false): [string, unknown][] {
+  return entries.map(([id, raw]) => {
+    const a = raw as Record<string, unknown>;
+    if (!a || typeof a !== 'object') return [id, raw];
+    const big = (v: unknown) => typeof v === 'string' && v.startsWith('data:') && (force || v.length > MAX_PERSISTED_INLINE);
+    if (!big(a.dataUrl) && !big(a.thumbnail)) return [id, raw];
+    const slim = { ...a };
+    if (big(slim.dataUrl)) delete slim.dataUrl;
+    if (big(slim.thumbnail)) delete slim.thumbnail;
+    return [id, slim];
+  });
+}
+
 /** Downscales a data URL to a small JPEG thumbnail (matches the video-import
  *  thumbnail path) instead of storing the full-resolution image a second
  *  time under `thumbnail` — halves the persisted size of every image asset. */
@@ -880,6 +918,7 @@ export const useFileStore = create<FileState>()(
               img.src = dataUrl;
             });
             const thumbnail = await createImageThumbnail(dataUrl);
+            const fileUrl = await uploadImportedPicture(file);
 
             const asset: ImageAsset = {
               id: uuidv4(),
@@ -892,7 +931,9 @@ export const useFileStore = create<FileState>()(
               thumbnail,
               width: dimensions.width,
               height: dimensions.height,
-              dataUrl,
+              // The file URL when the server stored it; otherwise the inline picture for this
+              // session only (slimAssetsForStorage keeps it out of localStorage).
+              dataUrl: fileUrl ?? dataUrl,
               metadata: {
                 width: dimensions.width,
                 height: dimensions.height,
@@ -998,7 +1039,8 @@ export const useFileStore = create<FileState>()(
                 reader.onerror = reject;
                 reader.readAsDataURL(file);
               });
-              thumbnail = dataUrl;
+              // Full picture as a file URL; never the base64 itself (localStorage quota).
+              thumbnail = (await uploadImportedPicture(file)) ?? (await createImageThumbnail(dataUrl));
               const dims = await new Promise<{ width: number; height: number }>((resolve) => {
                 const img = new window.Image();
                 img.onload = () => resolve({ width: img.width, height: img.height });
@@ -1228,14 +1270,23 @@ export const useFileStore = create<FileState>()(
           };
         },
         setItem: (name, value) => {
-          const data = {
-            state: {
-              ...value.state,
-              assets: Array.from(value.state.assets?.entries() || []),
-              expandedPaths: Array.from(value.state.expandedPaths || []),
-            },
-          };
-          localStorage.setItem(name, JSON.stringify(data));
+          const entries = Array.from(value.state.assets?.entries() || []) as [string, unknown][];
+          const write = (assets: [string, unknown][]) => localStorage.setItem(name, JSON.stringify({
+            state: { ...value.state, assets, expandedPaths: Array.from(value.state.expandedPaths || []) },
+          }));
+          // Never throw out of persist: a full localStorage crashed the import with an
+          // unhandled QuotaExceededError. Big inline pictures stay in memory only.
+          // Full first (older inline imports keep their pictures while they fit), then slimmer.
+          const attempts = [() => entries, () => slimAssetsForStorage(entries), () => slimAssetsForStorage(entries, true)];
+          for (let i = 0; i < attempts.length; i += 1) {
+            try {
+              write(attempts[i]());
+              if (i > 0) console.warn('[FileStore] localStorage nearly full: large inline pictures were kept in memory only.');
+              return;
+            } catch (error) {
+              if (i === attempts.length - 1) console.warn('[FileStore] localStorage is full; the file list was not saved this time:', error);
+            }
+          }
         },
         removeItem: (name) => localStorage.removeItem(name),
       },
