@@ -20,6 +20,7 @@ import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from 
 import { useParentScripts } from './useParentScripts';
 import { RetouchPanel } from './RetouchPanel';
 import { Nb3Panel } from './Nb3Panel';
+import { nodePanelFor } from './nodePanels';
 import { ScriptNodeInspector } from './ScriptNodeInspector';
 import styles from './WorkshopFlow.module.css';
 import { ExpandPlacementField, ExpandSourcesField } from './expand/ExpandFields';
@@ -253,6 +254,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const importNode = isImportPictureNode(node.type);
   const textOnly = isTextOnlyNode(def);
   const isScriptNode = node.type === 'script-gen';
+  // W7: node types with their own panel (components/workshop/nodePanels).
+  const customPanel = nodePanelFor(node.type);
 
   useEffect(() => {
     if ((importNode || textOnly) && tab === 'retouch') setTab('params');
@@ -763,7 +766,13 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         </div>
       )}
 
-      {tab === 'params' && !importNode && !isScriptNode && (
+      {tab === 'params' && !importNode && !isScriptNode && customPanel && (
+        <div className={styles.inspectorBody} data-node-panel={node.type}>
+          <customPanel.Panel node={node} apiKey={apiKey} />
+        </div>
+      )}
+
+      {tab === 'params' && !importNode && !isScriptNode && !customPanel?.replaceForm && (
       <div className={styles.inspectorBody}>
         <div className={styles.nodeSubtitle} style={{ whiteSpace: 'normal' }}>
           {`${stage.title} · ${def.subtitle}`}

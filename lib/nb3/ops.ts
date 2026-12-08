@@ -51,6 +51,12 @@ export interface Nb3Op {
   brandColors?: string[];
   /** Font direction for any text in the picture. */
   fontStyle?: string;
+  /**
+   * Extra reference pictures sent AFTER the source (and mask), in order — e.g. a light-plan
+   * picture (Light Room) or earlier angles (Camera Angle). `label` is spelled out to the
+   * model as "Image N (label)". Max 12 (API: 14 images per request).
+   */
+  refs?: (Nb3Image & { label?: string })[];
 }
 
 export interface Nb3Output {
@@ -105,6 +111,11 @@ export function validateOp(op: unknown): { ok: true; op: Nb3Op } | { ok: false; 
   if (o.perceive !== undefined && !['depth', 'normals', 'instances'].includes(o.perceive)) return { ok: false, error: 'perceive must be depth, normals or instances' };
   if (o.brandColors !== undefined && (!Array.isArray(o.brandColors) || o.brandColors.length > 8 || o.brandColors.some((c) => !HEX.test(c)))) return { ok: false, error: 'brandColors: up to 8 #RRGGBB values' };
   if (o.fontStyle !== undefined && (typeof o.fontStyle !== 'string' || o.fontStyle.length > 200)) return { ok: false, error: 'fontStyle too long' };
+  if (o.refs !== undefined) {
+    if (!Array.isArray(o.refs) || o.refs.length > 12) return { ok: false, error: 'refs: up to 12 pictures' };
+    if (o.refs.some((r) => !okImage(r) || (r.label !== undefined && (typeof r.label !== 'string' || r.label.length > 120)))) return { ok: false, error: 'refs must be png/jpeg/webp base64 with short labels' };
+    if (o.kind === 'upscale') return { ok: false, error: 'upscale takes no reference pictures' };
+  }
   return { ok: true, op: o };
 }
 
@@ -187,7 +198,13 @@ export function buildInteraction(op: Nb3Op): Record<string, unknown> {
   if (op.mask) {
     input.push({ type: 'image', mime_type: 'image/png', data: op.mask.data, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] });
   }
-  const text = buildInstruction(op);
+  for (const r of op.refs ?? []) input.push({ type: 'image', mime_type: r.mime, data: r.data });
+  let text = buildInstruction(op);
+  if (text && op.refs?.length) {
+    const first = (op.image ? 1 : 0) + (op.mask ? 1 : 0) + 1;
+    const names = op.refs.map((r, i) => `Image ${first + i}${r.label ? ` (${r.label})` : ''}`).join(', ');
+    text = `${op.image ? 'Image 1 is the source picture to edit. ' : ''}Reference pictures: ${names}. ${text}`;
+  }
   if (text) input.push({ type: 'text', text });
 
   const responseFormat: Record<string, unknown> = { type: 'image' };

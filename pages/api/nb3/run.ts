@@ -20,7 +20,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  const body = (req.body ?? {}) as { apiKey?: string; op?: Partial<Nb3Op>; image?: string; mask?: string };
+  const body = (req.body ?? {}) as { apiKey?: string; op?: Partial<Nb3Op>; image?: string; mask?: string; refs?: { src: string; label?: string }[] };
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
   if (!apiKey) return res.status(400).json({ error: 'Google API key required — add it in Settings → AI Provider.' });
   const image = body.image !== undefined ? fromDataUrl(body.image) : undefined;
@@ -28,7 +28,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const mask = body.mask !== undefined ? fromDataUrl(body.mask) : undefined;
   if (body.mask !== undefined && !mask) return res.status(400).json({ error: 'mask must be a PNG data URL' });
 
-  const v = validateOp({ ...(body.op ?? {}), image, mask });
+  let refs: Nb3Op['refs'];
+  if (body.refs !== undefined) {
+    if (!Array.isArray(body.refs)) return res.status(400).json({ error: 'refs must be an array' });
+    refs = [];
+    for (const r of body.refs) {
+      const img = fromDataUrl(r?.src);
+      if (!img) return res.status(400).json({ error: 'each ref must be a PNG/JPEG/WebP data URL' });
+      refs.push({ ...img, ...(typeof r.label === 'string' ? { label: r.label } : {}) });
+    }
+  }
+  const v = validateOp({ ...(body.op ?? {}), image, mask, ...(refs ? { refs } : {}) });
   if (!v.ok) return res.status(400).json({ error: v.error });
   try {
     const result = await runNb3(v.op, apiKey);

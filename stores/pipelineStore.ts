@@ -25,6 +25,8 @@ import {
 } from '@/lib/pipeline/scriptComposition';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
+import { runnerFor, type UpstreamPicture } from '@/lib/pipeline/runners';
+import '@/lib/pipeline/runners/index';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 
@@ -137,6 +139,11 @@ interface PipelineState {
   setParam: (id: string, key: string, value: unknown) => void;
   moveNodeToSlot: (id: string, stage: PipelineStageId, slot: number) => void;
   setNodePosition: (id: string, x: number, y: number) => void;
+  /**
+   * W7 (U7): place several nodes at once — one state write, so one undo step.
+   * `positions` are absolute scene positions; nodes become free cards (out of their lane).
+   */
+  moveNodes: (positions: Record<string, { x: number; y: number }>) => void;
   /** Resize/reposition a node cleanly in one undo step. */
   setNodeRect: (id: string, rect: { x?: number; y?: number; width?: number; height?: number }) => void;
   /** Clear custom width/height overrides back to default node dimensions. */
@@ -851,6 +858,16 @@ export const usePipelineStore = create<PipelineState>()(
       setNodePosition: (id, x, y) =>
         set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)) })),
 
+      moveNodes: (positions) =>
+        set((s) => ({
+          nodes: s.nodes.map((n) => {
+            const at = positions[n.id];
+            if (!at) return n;
+            const x = Math.round(at.x); const y = Math.round(at.y);
+            return n.x === x && n.y === y ? n : { ...n, x, y, inLane: false };
+          }),
+        })),
+
       setNodeRect: (id, rect) =>
         set((s) => ({
           nodes: compactInLane(s.nodes.map((n) => {
@@ -1348,6 +1365,7 @@ export const usePipelineStore = create<PipelineState>()(
           const { svg: _parentSvg, ...inherited } = (variant?.meta ?? {}) as Record<string, unknown>;
           const meta = {
             ...inherited,
+            from: variant ? [{ nodeId, variantId: variant.id }] : undefined,
             model: result.model,
             nb3: op.kind,
             cost: result.cost,
@@ -1758,6 +1776,56 @@ export const usePipelineStore = create<PipelineState>()(
             nodes: s.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
           }));
 
+        // ── Registered runners (W7: NB3 nodes, Light Room, Camera Angle…) ──
+        const runner = runnerFor(node.type);
+        if (runner) {
+          mark({ status: 'running', error: undefined, progress: 0 });
+          set((s) => ({ runningNodeIds: [...s.runningNodeIds, id] }));
+          clearExpandStop(id);
+          let stopHit = false;
+          try {
+            const pictures: UpstreamPicture[] = [];
+            const texts: Record<string, string> = {};
+            for (const e of state.edges.filter((edge) => edge.to === id)) {
+              const src = state.nodes.find((n) => n.id === e.from);
+              if (!src) continue;
+              const v = activeVariant(src);
+              if (v?.text) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + v.text;
+              const picture = await pictureForGenerator(v);
+              if (picture && v) {
+                pictures.push({
+                  src: picture, nodeId: src.id, variantId: v.id, port: e.toPort, title: src.title,
+                  path: typeof v.meta?.path === 'string' ? v.meta.path : typeof v.meta?.outputPath === 'string' ? v.meta.outputPath : undefined,
+                  width: typeof v.meta?.width === 'number' ? v.meta.width : undefined,
+                  height: typeof v.meta?.height === 'number' ? v.meta.height : undefined,
+                });
+              }
+            }
+            await runner({
+              node: get().nodes.find((n) => n.id === id) ?? node,
+              apiKey,
+              pictures,
+              texts,
+              addVersion: ({ from, ...v }) => {
+                const added = get().addVariant(id, {
+                  ...v,
+                  meta: { ...(v.meta ?? {}), ...(from?.length ? { from } : {}) },
+                });
+                if (added.image) set({ lastCookedNodeId: id });
+                return added;
+              },
+              progress: (p) => mark({ progress: Math.max(0, Math.min(1, p)) }),
+              stopped: () => (stopHit ||= consumeExpandStop(id)),
+            });
+            mark({ status: 'done', progress: undefined });
+          } catch (err) {
+            mark({ status: 'error', progress: undefined, error: err instanceof Error ? err.message : String(err) });
+          } finally {
+            set((s) => ({ runningNodeIds: s.runningNodeIds.filter((r) => r !== id) }));
+          }
+          return;
+        }
+
         if (node.type === 'image-import' || node.type === 'moodboard-import') {
           // Pictures arrive by import, not by running: nothing to compute, and no duplicate version.
           if (node.status === 'done') mark({ status: 'idle', error: undefined });
@@ -1937,6 +2005,7 @@ export const usePipelineStore = create<PipelineState>()(
           const upstreamText: Record<string, string> = {};
           const upstreamImages: string[] = [];
           const maskDirectives: string[] = [];
+          const lineage: { nodeId: string; variantId: string; port: string }[] = [];
           for (const e of inEdges) {
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
@@ -1949,6 +2018,7 @@ export const usePipelineStore = create<PipelineState>()(
             }
             const picture = await pictureForGenerator(v);
             if (picture) upstreamImages.push(picture);
+            if (v) lineage.push({ nodeId: src.id, variantId: v.id, port: e.toPort });
             // Drawings, notes, and masks on the upstream picture travel with it.
             const directives = layerDirectives(v);
             if (directives) maskDirectives.push(directives);
@@ -1999,7 +2069,7 @@ export const usePipelineStore = create<PipelineState>()(
               kind,
               prompt,
               model: requestedModel,
-              images: kind === 'image-edit' ? upstreamImages : upstreamImages.slice(0, 3),
+              images: kind === 'image-edit' ? upstreamImages : upstreamImages.slice(0, 6),
               aspectRatio: typeof node.params.aspectRatio === 'string' ? node.params.aspectRatio : undefined,
               temperature: typeof node.params.temperature === 'number' ? node.params.temperature : undefined,
               apiKey,
@@ -2010,7 +2080,8 @@ export const usePipelineStore = create<PipelineState>()(
               image: result.dataUrl,
               seed,
               paramsSnapshot: { ...node.params, __prompt: prompt },
-              meta: { model: result.model },
+              // W7 lineage (P-graph-2): which upstream versions made this one — survives wire deletion.
+              meta: { model: result.model, ...(lineage.length ? { from: lineage } : {}) },
             });
             if (result.dataUrl) set({ lastCookedNodeId: id });
           }

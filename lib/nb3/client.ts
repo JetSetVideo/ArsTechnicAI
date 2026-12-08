@@ -102,9 +102,10 @@ export async function pictureSize(src: string): Promise<{ w: number; h: number }
   return { w: img.naturalWidth, h: img.naturalHeight };
 }
 
-export type Nb3Request = Omit<Nb3Op, 'image' | 'mask'>;
+export type Nb3Request = Omit<Nb3Op, 'image' | 'mask' | 'refs'>;
 
-export async function callNb3(body: { apiKey: string; op: Nb3Request; image?: string; mask?: string }): Promise<Nb3Result> {
+/** `refs`: extra pictures (data URLs) sent after the source, each optionally labelled for the model. */
+export async function callNb3(body: { apiKey: string; op: Nb3Request; image?: string; mask?: string; refs?: { src: string; label?: string }[] }): Promise<Nb3Result> {
   const resp = await fetch('/api/nb3/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
