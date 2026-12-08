@@ -1,35 +1,19 @@
-# Ars TechnicAI — AI-First Creative Production Suite
+# Ars TechnicAI — AI-first creative production suite
 
-> **Status**: Active Development · **Version**: 1.0.0-α · **Last Updated**: June 2026
->
-> *"Prompt → media in any format → assembled short → auto-posted to social networks."*
->
-> Ars TechnicAI is a browser-first creative production suite that treats media creation as a **graph + timeline problem** — think Figma + Blender + Photoshop + ComfyUI + CapCut, unified under a single AI-native interface.
+**Ars TechnicAI is a browser-first production suite that treats media creation as a graph plus a timeline:** an
+infinite canvas, a ComfyUI-style node graph, a prompt Inspector and a multi-track timeline, laid out along the stages
+of a film — pre-production, production, post-production — from a prompt to a short ready for social networks.
 
----
+<p align="center">
+  <img src="public/workflow-cards/change-weather.jpg" alt="Workflow card “Change the weather”: the same man in the same street, in sunlight on the left and in the rain on the right." width="640">
+</p>
 
-## Critical Reviews — The Professional Lens
-
-### 🎨 Artist & Creative Director's Verdict
-*"Ars TechnicAI understands a fundamental truth: provenance matters. Every pixel should be traceable back to a prompt, a seed, a version. The blueprint canvas is the right metaphor — but the blank canvas is terrifying. A first-run experience with editorial guidance (shot lists, mood-based prompt starters, style transfer galleries) transforms it from a tool into a creative partner. The asset taxonomy is ambitious and correct: a 'character' is not a 'file'; it has intent, lore, appearance constraints. The timeline must render actual video, not just visualize it. Without real playback, it's a storyboard, not an editor."*
-
-### 🎬 Film Director & Producer's Verdict
-*"The pipeline is filmic in the right ways: ideation → script → storyboard → shot list → assembly → post → distribution. But the timeline gap is critical. Directors think in shots and sequences, not in 'generated images on a canvas.' The 3D camera rig system is visionary: pre-visualize camera moves before generation, not after. Audio is dangerously under-specified — music, dialogue, and SFX need their own generation pipelines with waveform visualization. Social platform presets with aspect ratio and duration awareness are spot-on. This could become the 'DaVinci Resolve for AI-native content' if the media engines ship."*
-
-### 🏗️ Software Architect's Verdict
-*"The modular architecture is sound: Zustand stores → service layer → components. But the service layer barely exists. Business logic lives in components and stores. The store topology is correct (domain-aligned, not feature-aligned) but coupling is high. Providers are well-abstracted; the Provider Adapter pattern is correct. What's missing: a pub/sub event bus, CQRS-style read/write separation for canvas vs timeline, and proper dependency injection for testability. The offline-first architecture is smart and necessary — but reconciliation from disk to store must be deterministic, not heuristic. Project bundles (.arsproj) are the right long-term answer."*
-
-### 📊 Data Analyst & Information Architect's Verdict
-*"The data model has strong bones: identity (UUID), classification (type/MIME), spatial (x,y,zIndex), temporal (timeline), provenance (lineage/generationMeta), and relational (edges/groupIds). This is the complete ontology of a media asset. What's missing is aggregation and analytics: per-project statistics, usage heatmaps, generation cost tracking, error clustering. The telemetry pipeline (gather → digest → store → sync) is neatly designed but only partially implemented. The filter taxonomy for the homepage must support multi-dimensional queries: media type × status × date × platform × generation source (AI/manual/remixed). Every asset must carry a 'lifecycle status' — active, archived, in-progress, failed."*
-
-### 🎮 UX Designer's Verdict
-*"The dark theme with parametric CSS variables is excellent — density, roundness, glow, and contrast as first-class knobs. But the homepage is under-baked. Projects should be cards with rich metadata: cover image, media type badges (🎬 for video, 📱 for mobile, 🎥 for short film), active/inactive indicator, last-modified timestamp, asset count breakdown. The filter system needs a proper faceted search: multi-select type filters, date range picker, sort by (alpha/recent/size/status). The workshop needs spatial organization: layers panel, grouping with visual contours, and connection dots for node-linking. Most critically: redundant tools must be consolidated — there should be exactly one way to perform each action, surfaced in the most contextually relevant location."*
-
-### 🔒 Security Engineer's Verdict
-*"API keys should never transit from client to provider directly. At minimum, use the server as a proxy with env-var secrets. The localStorage session and API key storage demands encryption-at-rest. Provider calls need rate limiting, request signing, and audit trails. The auth architecture (services/auth/ARCHITECTURE.md) is aspirational (quantum-resistant, zero-knowledge proofs) but the implementation uses standard NextAuth JWT with bcrypt — which is correct and pragmatic. CSRF protection, Content-Security-Policy headers, and RBAC at the API route level are the immediate priorities."*
-
-### ⚡ Performance Engineer's Verdict
-*"The canvas on 1000+ items will need WebGL. The explorer tree on 10,000+ files will need windowed virtualization (react-window). The timeline on 100+ tracks will need canvas-based rendering, not DOM. Image loading must be progressive (thumbnail → medium → full) with cancellation tokens. The three-tier persistence (localStorage → disk → DB) is correct but needs IndexedDB as the localStorage graduation path for large assets. ffmpeg.wasm in a Web Worker for video processing, not main thread."*
+| | |
+|---|---|
+| **Status** | Alpha `1.0.0-α`, in active development. Canvas, Explorer, Inspector, node graph and image generation work; the timeline is UI only; video, audio and 3D generation are stubs (see [Module Status Audit](#module-status-audit)). |
+| **Stack** | Next.js 14 (Pages Router) · React 18 · TypeScript 5.5 · Zustand 4 · Prisma 6 + PostgreSQL · Redis (ioredis) · NextAuth 4 · Three.js · Vitest 4 · Deno 2 tasks |
+| **Licence** | MIT — see [`LICENSE`](./LICENSE) |
+| **Project page** | https://maximilien-pelletier.vercel.app/en/arstechnicai |
 
 ---
 
@@ -40,16 +24,19 @@
 3. [Media & Format Matrix](#media--format-matrix)
 4. [Three Modes of Operation](#three-modes-of-operation)
 5. [Quick Start](#quick-start)
-6. [Architecture Deep Dive](#architecture-deep-dive)
-7. [Homepage Specification](#homepage-specification)
-8. [Workshop Specification](#workshop-specification)
-9. [Module Catalog](#module-catalog)
-10. [Timeline Specification](#timeline-specification)
-11. [Settings & Configuration](#settings--configuration)
-12. [Security & Compliance](#security--compliance)
-13. [Performance & Optimization](#performance--optimization)
-14. [Roadmap](#roadmap)
-15. [Contributing](#contributing)
+6. [Tech Stack](#tech-stack)
+7. [Project Structure](#project-structure)
+8. [Architecture Deep Dive](#architecture-deep-dive)
+9. [Homepage Specification](#homepage-specification)
+10. [Workshop Specification](#workshop-specification)
+11. [Module Catalog](#module-catalog)
+12. [Timeline Specification](#timeline-specification)
+13. [Settings & Configuration](#settings--configuration)
+14. [Security & Compliance](#security--compliance)
+15. [Performance & Optimization](#performance--optimization)
+16. [Roadmap](#roadmap)
+17. [Contributing](#contributing)
+18. [Links](#links)
 
 ---
 
@@ -74,13 +61,13 @@ The system is designed so that **inspiration assets** (reference images, sketche
 ### Core Capabilities
 
 1. **Ingest any media** — images, videos, audio, 3D models, Gaussian splats, text, subtitles, URL references, sketches, mood boards
-2. **Generate new media** via AI providers — image (DALL·E, Imagen, Stable Diffusion, Midjourney, Flux), video (Runway, Pika, Sora), audio (ElevenLabs, Suno, MusicGen), 3D (Rodin, Luma)
+2. **Generate new media** via AI providers — image today (Google Imagen live with a placeholder fallback; DALL·E, Stable Diffusion, Midjourney, Flux listed as providers); video (Runway, Pika, Sora), audio (ElevenLabs, Suno, MusicGen) and 3D (Rodin, Luma) are planned
 3. **Author prompts** — structured templates with named variables, cinematography vocabulary libraries, character profile injection, style transfer from reference images
 4. **Build storyboards** — canvas-based shot nodes with camera specs, dialogue cues, and ordered animatics
 5. **Edit non-destructively** — every transform is a node in a graph; source assets are never mutated
-6. **Assemble on a timeline** — multi-track sequencing with transitions, audio, captions, effects
+6. **Assemble on a timeline** — multi-track sequencing with transitions, audio, captions, effects (timeline UI exists; playback and render are Phase 3)
 7. **Export to any format** — 9:16 mobile short, 1:1 Instagram, 16:9 YouTube, 2.35:1 cinematic, with platform presets
-8. **Publish directly** — auto-post to TikTok, Instagram, YouTube, Twitter/X via platform APIs
+8. **Publish directly** — auto-post to TikTok, Instagram, YouTube, Twitter/X via platform APIs (planned, Phase 8)
 9. **Track provenance** — every pixel traces back to a prompt, seed, model, version, and inspiration source
 
 ### Core Panels
@@ -218,15 +205,19 @@ curl -fsSL https://deno.land/install.sh | sh
 # Clone and install
 git clone https://github.com/JetSetVideo/ArsTechnicAI.git
 cd ArsTechnicAI
-deno task install     # Download platform-specific binaries
+deno task install     # deno install + prisma generate + Next.js patch for Deno
 cp .env.example .env.local
 
+# Optional: PostgreSQL schema (Mode 2 / 3)
+deno task setup:db    # prisma db push + prisma generate
+
 # Start
-deno task dev
+deno task dev         # scripts/dev-server.mjs, PORT defaults to 3002
 # → http://localhost:3002
 ```
 
 For offline-only: comment out `DATABASE_URL` and `REDIS_URL` in `.env.local`.
+Other tasks: `deno task type-check`, `deno task prisma:studio`, `deno task build`.
 
 ### npm / Node.js
 
@@ -234,7 +225,39 @@ For offline-only: comment out `DATABASE_URL` and `REDIS_URL` in `.env.local`.
 npm install
 npx prisma generate
 cp .env.example .env.local
-npm run dev
+npm run dev           # → http://localhost:3002
+npm test              # vitest run
+```
+
+---
+
+## Tech Stack
+
+| Layer | Choice (versions from `package.json`) |
+|---|---|
+| Framework | Next.js 14.2 (Pages Router, API routes under `pages/api/`) |
+| UI | React 18.3, CSS modules + global stylesheets driven by parametric CSS variables |
+| Language | TypeScript 5.5 |
+| State | Zustand 4 (domain stores in `stores/`) |
+| Data | Prisma 6 + PostgreSQL; Redis via ioredis 5 (queues, cache) |
+| Auth | NextAuth 4 (JWT, bcrypt; email/password, Google, GitHub) |
+| 3D | Three.js |
+| Tests | Vitest 4 (`tests/`) |
+| Tasks | Deno 2 (`deno.json`), npm scripts as fallback |
+
+## Project Structure
+
+```
+pages/        Next.js pages (home, project workspace, settings…) and pages/api/ routes (generate, assets, auth, health…)
+components/   UI by area: workshop, dashboard, home, navigation, settings, layout, ui
+stores/       Zustand stores (canvas, project, generation, pipeline, blueprint, settings, sync, …)
+lib/          modules registry, pipeline + workflow-card catalog, sync, storage, security, telemetry, formats
+services/     generation, auth, project, sync, telemetry, user
+prisma/       schema and seed
+public/       static assets, including the 22 workflow-card illustrations (public/workflow-cards/)
+scripts/      dev server and Deno patches
+tests/        Vitest suites
+docs/         design and architecture notes (see also ARCHITECTURE.md, Design.md, Structure.md)
 ```
 
 ---
@@ -893,5 +916,13 @@ See `HERMES_SUPERPROMPT.md` for the standing directive for AI coding agents.
 
 ---
 
+## Links
+
+- Project page: https://maximilien-pelletier.vercel.app/en/arstechnicai
+- Repository: https://github.com/JetSetVideo/ArsTechnicAI
+- Author: Maximilien Pelletier ([JetSetVideo](https://github.com/JetSetVideo))
+
+---
+
 ## License
-MIT — see `LICENSE`.
+MIT — see [`LICENSE`](./LICENSE).
