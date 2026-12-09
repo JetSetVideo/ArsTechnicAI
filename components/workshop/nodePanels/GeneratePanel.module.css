@@ -1,0 +1,70 @@
+/* Generate panel + card notes (W10 lane generate). Workshop look: opaque chips rgb(34,34,40), teal accent. */
+.panel { display: flex; flex-direction: column; gap: 2px; }
+.note { display: block; margin: 4px 0; font-size: 0.64rem; line-height: 1.45; color: #8d8da6; overflow-wrap: anywhere; }
+.dim { color: #8d8da6; font-weight: 400; }
+.bad { font-size: 0.64rem; color: #ff9b8a; }
+.row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.twoCol { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; align-items: end; }
+.check { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 0.66rem; color: #c9c9dc; cursor: pointer; margin: 4px 0 8px; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgb(34, 34, 40); color: #c9c9dc;
+  font-size: 0.68rem; line-height: 1.2; cursor: pointer;
+}
+.chip:hover { border-color: rgba(255, 255, 255, 0.25); color: #fff; }
+.chip:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.chipOn { border-color: var(--stage-color, #00d4aa); color: #fff; background: color-mix(in srgb, var(--stage-color, #00d4aa) 22%, rgb(34, 34, 40)); }
+.chipSmall { padding: 2px 6px; font-size: 0.62rem; }
+
+.modeRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; }
+.modeNote { font-size: 0.62rem; color: #8d8da6; }
+
+.inputs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.input { display: flex; gap: 8px; padding: 6px; border-radius: 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); }
+.inputEmpty { border-color: rgba(255, 110, 90, 0.55); background: rgba(255, 90, 70, 0.08); }
+.inputThumb { flex: 0 0 38px; height: 38px; border-radius: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.05); }
+.inputThumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.inputBody { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.inputHead { font-size: 0.66rem; color: #c9c9dc; overflow-wrap: anywhere; }
+.inputHead b { color: #fff; font-weight: 600; }
+.count { color: #ffd479; }
+.inputText { font-size: 0.62rem; color: #9a9ab2; line-height: 1.35; overflow-wrap: anywhere; }
+.roleRow { display: flex; flex-wrap: wrap; gap: 3px; }
+.regions { margin: 2px 0 0; padding-left: 0; list-style: none; font-size: 0.62rem; color: #c9c9dc; display: flex; flex-direction: column; gap: 2px; }
+
+.formula { font-size: 0.78rem; font-weight: 600; color: #fff; margin: 2px 0; font-variant-numeric: tabular-nums; }
+
+.tokens { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
+.names { font-size: 0.66rem; color: #d7f7ec; line-height: 1.5; padding: 5px 7px; border-radius: 6px; background: rgba(0, 212, 170, 0.07); border: 1px solid rgba(0, 212, 170, 0.2); overflow-wrap: anywhere; }
+.names b { font-weight: 600; color: #fff; }
+
+.checks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.blocker { display: flex; gap: 6px; align-items: flex-start; padding: 6px 8px; border-radius: 6px; font-size: 0.66rem; line-height: 1.4; color: #ffd2c9; background: rgba(255, 90, 70, 0.12); border: 1px solid rgba(255, 110, 90, 0.4); }
+.blocker svg { flex: 0 0 auto; margin-top: 1px; }
+.warning { padding: 6px 8px; border-radius: 6px; font-size: 0.66rem; line-height: 1.4; color: #ffe3b0; background: rgba(255, 170, 40, 0.1); border: 1px solid rgba(255, 170, 40, 0.3); }
+
+.exact { margin: 6px 0; font-size: 0.66rem; color: #c9c9dc; }
+.exact summary { cursor: pointer; color: #9fe9d6; }
+.prompt { white-space: pre-wrap; font: 0.64rem/1.45 Menlo, ui-monospace, monospace; color: #e4e4f0; background: rgba(0, 0, 0, 0.3); border-radius: 6px; padding: 7px; margin: 6px 0; max-height: 220px; overflow: auto; }
+.sent { list-style: none; margin: 4px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, 86px); gap: 6px; }
+.sent li { display: flex; flex-direction: column; gap: 3px; font-size: 0.6rem; color: #c9c9dc; overflow-wrap: anywhere; }
+.sent img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; background: rgba(255, 255, 255, 0.05); }
+.sent small { color: #8d8da6; }
+
+.runRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.runFirst { flex: 0 0 auto; }
+
+.confirm { margin-top: 8px; padding: 10px; border-radius: 8px; background: rgb(34, 34, 40); border: 1px solid rgba(255, 212, 121, 0.55); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
+.confirmTitle { font-size: 0.8rem; font-weight: 600; color: #ffd479; }
+
+/* One line on the node card, under the header. */
+.cardNote {
+  margin: 0 10px 4px; padding: 2px 7px; border-radius: 5px; align-self: flex-start;
+  font-size: 0.6rem; line-height: 1.4; color: #d7f7ec; background: rgba(0, 212, 170, 0.1); border: 1px solid rgba(0, 212, 170, 0.25);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 20px);
+}
+.cardNoteBad { color: #ffd2c9; background: rgba(255, 90, 70, 0.1); border-color: rgba(255, 110, 90, 0.35); }
+.cardNoteWarn { color: #ffe3b0; background: rgba(255, 170, 40, 0.1); border-color: rgba(255, 170, 40, 0.35); }

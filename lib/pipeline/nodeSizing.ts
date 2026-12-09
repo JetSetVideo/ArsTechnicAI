@@ -1,5 +1,6 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 
 export const DEFAULT_NODE_W = 292;
@@ -38,10 +39,11 @@ export interface OptimalMeasure {
 }
 
 /** Canonical rendered width & height of a node on the Workshop canvas. */
-export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 'height'>): NodeSize {
-  const defaultH = node.type === 'script-gen' && node.inLane === false
+export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 'height'> & { params?: PipelineNode['params'] }): NodeSize {
+  // W10: a card with many ports (Generate: 9 inputs, Prompt variables) defaults tall enough to keep them on the card.
+  const defaultH = Math.max(node.type === 'script-gen' && node.inLane === false
     ? DEFAULT_FREE_SCRIPT_H
-    : DEFAULT_NODE_H;
+    : DEFAULT_NODE_H, portFloor(node));
   return {
     w: typeof node.width === 'number' && Number.isFinite(node.width) && node.width > 0
       ? Math.round(node.width)
@@ -52,13 +54,20 @@ export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 
   };
 }
 
+/** Height that keeps the last port row above the card's rounded bottom corner (resolved ports, W10). */
+export function portFloor(node: { type: string; params?: PipelineNode['params'] }): number {
+  const ports = nodePorts(node);
+  const maxPorts = Math.max(ports.inputs.length, ports.outputs.length);
+  return maxPorts > 0 ? PORT_TOP + (maxPorts - 1) * PORT_SPACING + 36 : 0;
+}
+
 /**
  * Minimum readable dimensions for a node:
  *  - Width always preserves the node icon + title text + header controls.
  *  - Height always preserves the header, minimal body, optional footer,
  *    and enough vertical span so input/output ports never dangle off-card.
  */
-export function minNodeSize(node: Pick<PipelineNode, 'type' | 'title'>): NodeSize {
+export function minNodeSize(node: Pick<PipelineNode, 'type' | 'title'> & { params?: PipelineNode['params'] }): NodeSize {
   const def = PIPELINE_NODE_DEFS[node.type];
   const isScript = node.type === 'script-gen';
   const titleLen = Math.max(4, Math.min(20, (node.title || def?.title || 'Node').trim().length));
@@ -69,13 +78,12 @@ export function minNodeSize(node: Pick<PipelineNode, 'type' | 'title'>): NodeSiz
   const minW = Math.max(204, Math.min(DEFAULT_NODE_W, chromeW + titlePx));
 
   // Keep bottom port cleanly above the 16px corner radius and SW/SE resize handle
-  const maxPorts = Math.max(def?.inputs.length ?? 0, def?.outputs.length ?? 0);
-  const portFloor = maxPorts > 0 ? PORT_TOP + (maxPorts - 1) * PORT_SPACING + 36 : 0;
+  const floor = portFloor(node);
 
   const headerH = isScript ? 36 : 46;
   const footerH = isScript ? 0 : 38;
   const minBodyH = isScript ? 68 : 48;
-  const minH = Math.max(headerH + footerH + minBodyH, portFloor);
+  const minH = Math.max(headerH + footerH + minBodyH, floor);
 
   return { w: Math.round(minW), h: Math.round(minH) };
 }
@@ -160,7 +168,7 @@ export function computeOptimalNodeSize(
   const min = minNodeSize(node);
   const def = PIPELINE_NODE_DEFS[node.type];
   const isScript = node.type === 'script-gen';
-  const textOnly = isTextOnlyNode(def);
+  const textOnly = isTextOnlyNode(def && { ...def, outputs: nodePorts(node).outputs });
 
   if (!measure || !measure.hasContent) {
     return {

@@ -17,9 +17,14 @@ import { formatUsd } from '@/lib/usage/pricing';
 import wf from '../WorkshopFlow.module.css';
 import nb3 from '../Nb3Panel.module.css';
 import s from './EditNodePanels.module.css';
-import { Nb3NodePanel } from './Nb3NodePanels';
+import { Nb3NodePanel, PictureUseChip } from './Nb3NodePanels';
 import { LightRoomPanel } from './LightRoomPanel';
-import { registerNodePanel, type NodePanelProps } from './registry';
+import { CameraAnglePanel } from './CameraAnglePanel';
+import { pictureUse, pictureUseText } from '@/lib/pipeline/generatePlan';
+import { PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
+import type { PipelineNode } from '@/types/pipeline';
+import gen from './GeneratePanel.module.css';
+import { registerCardNote, registerNodePanel, type NodePanelProps } from './registry';
 
 export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const id = useId();
@@ -39,6 +44,7 @@ export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) 
 
   return (
     <div className={quick ? s.quickOn : undefined} data-light-quick={quick ? 'on' : 'off'}>
+      <PictureUseChip nodeId={node.id} />
       <div className={s.quick}>
         <div className={wf.field}>
           <label className={wf.fieldLabel} htmlFor={id}>Quick setup</label>
@@ -74,3 +80,20 @@ export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) 
 
 for (const type of [...EDIT_NODE_TYPES, 'color-grade']) registerNodePanel(type, { Panel: Nb3NodePanel, replaceForm: true, ownsRun: true });
 registerNodePanel('light-room', { Panel: LightRoomQuickPanel, replaceForm: true, ownsRun: true });
+
+// W10 (lane generate): Camera Angle gets the same "uses 1 of N" line above its own panel.
+const CameraAngleWithUse: React.FC<NodePanelProps> = (props) => (
+  <><PictureUseChip nodeId={props.node.id} /><CameraAnglePanel {...props} /></>
+);
+registerNodePanel('camera-angle', { Panel: CameraAngleWithUse, replaceForm: true, ownsRun: true });
+
+/** Card line for the 12 Edit nodes: "Uses 1 of 4 pictures" (amber) / "Runs once per picture · 4 runs". */
+export const EditCardNote: React.FC<{ node: PipelineNode }> = ({ node }) => {
+  const text = usePipelineStore((st) => {
+    const use = pictureUse(node.id, st.nodes, st.edges, 'image');
+    return use ? pictureUseText(use) : '';
+  });
+  if (!text) return null;
+  return <div className={`${gen.cardNote} ${text.startsWith('Uses') ? gen.cardNoteWarn : ''}`} data-card-note="picture-use">{text}</div>;
+};
+for (const type of PICTURE_EDIT_FAMILY) registerCardNote(type, EditCardNote);

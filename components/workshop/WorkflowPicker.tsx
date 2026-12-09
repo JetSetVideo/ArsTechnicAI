@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Pencil, Trash2, X } from 'lucide-react';
+import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
   STARTER_BLUEPRINTS,
   WORKFLOW_GROUPS,
@@ -14,6 +14,8 @@ import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { nodeIcon } from './PipelineNodeCard';
 import { useBlueprintStore } from '@/stores/blueprintStore';
 import { usePipelineStore, type PipelineSnapshotMeta } from '@/stores/pipelineStore';
+import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
+import { exposedHint, matchesWorkflow } from '@/lib/pipeline/customWorkflow';
 import styles from './WorkflowPicker.module.css';
 
 const SPEC_ONLY = new Set([
@@ -44,7 +46,8 @@ export function workflowReadiness(spec: BlueprintSpec): WorkflowReadiness {
   const mixed = spec.nodes.some((node) => SPEC_ONLY.has(node.type))
     || execs.some((execution) => execution === 'manual' || execution === 'local' || execution === 'compose');
   if (mixed) return 'mixed';
-  if (execs.includes('import')) return 'needs-file';
+  // W10: Import / Prompt / Sketch / Annotate wait for something of yours (a file, your words, your lines).
+  if (execs.includes('import') || execs.includes('author')) return 'needs-file';
   return 'generates';
 }
 
@@ -52,11 +55,15 @@ function badge(spec: BlueprintSpec): { tone: 'generates' | 'needsFile' | 'mixed'
   const readiness = workflowReadiness(spec);
   if (readiness === 'generates') return { tone: 'generates', label: 'Generates' };
   if (readiness === 'mixed') return { tone: 'mixed', label: 'Mixed' };
-  const types = new Set(spec.nodes.map((node) => node.type));
-  if (types.has('script-import') && !types.has('image-import')) {
+  const kinds = new Set(spec.nodes.map((node) => (
+    node.type === 'import' ? String(node.parameters?.kind ?? '') : node.type === 'script-import' ? 'document' : node.type === 'image-import' ? 'picture' : ''
+  )));
+  if (kinds.has('document') && !kinds.has('picture') && !kinds.has('pictures')) {
     return { tone: 'needsFile', label: 'Needs your script' };
   }
-  return { tone: 'needsFile', label: 'Needs your picture' };
+  if (kinds.has('pictures')) return { tone: 'needsFile', label: 'Needs your pictures' };
+  if (kinds.has('picture')) return { tone: 'needsFile', label: 'Needs your picture' };
+  return { tone: 'needsFile', label: 'Needs your words' };
 }
 
 function chain(spec: BlueprintSpec): string {
@@ -73,7 +80,7 @@ function timeAgo(ts: number): string {
   return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-type Tab = 'library' | 'project' | 'saved';
+type Tab = 'library' | 'mine' | 'project' | 'saved';
 
 interface WorkflowPickerProps {
   projectId: string;
@@ -109,6 +116,22 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
   const [graphName, setGraphName] = useState('');
   const blueprints = useBlueprintStore((s) => s.blueprints);
   const mode: PlaceMode = nodeCount === 0 ? 'replace' : place;
+  // W10: custom workflows saved from a group (disk, every project).
+  const myWorkflows = useCustomWorkflowStore((s) => s.workflows);
+  const myLoaded = useCustomWorkflowStore((s) => s.loaded);
+  const [wfQuery, setWfQuery] = useState('');
+  const [wfRenaming, setWfRenaming] = useState<string | null>(null);
+  const [wfRenameValue, setWfRenameValue] = useState('');
+  useEffect(() => { void useCustomWorkflowStore.getState().load(); }, []);
+  const insertMine = async (id: string) => {
+    const done = await useCustomWorkflowStore.getState().insert(id);
+    if (done) onClose();
+  };
+  const commitWfRename = async (id: string) => {
+    const clean = wfRenameValue.trim();
+    if (clean) await useCustomWorkflowStore.getState().rename(id, clean);
+    setWfRenaming(null);
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -180,7 +203,7 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
           <div>
             <h2 id="workflow-picker-title">Workflows</h2>
             <p>
-              Starting graphs, copies saved in {(projectName || 'this project').trim()}, and graphs you name yourself.
+              Starting graphs, your own workflows, and saved versions of {(projectName || 'this project').trim()}.
             </p>
           </div>
           <button type="button" className={styles.close} onClick={onClose} aria-label="Close">
@@ -192,15 +215,18 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
           <button type="button" className={tab === 'library' ? styles.tabOn : styles.tab} onClick={() => setTab('library')}>
             Library <span>{STARTER_BLUEPRINTS.length}</span>
           </button>
-          <button type="button" className={tab === 'project' ? styles.tabOn : styles.tab} onClick={() => setTab('project')}>
-            This project
+          <button type="button" className={tab === 'mine' ? styles.tabOn : styles.tab} onClick={() => setTab('mine')} data-tab="my-workflows">
+            My workflows <span>{myWorkflows.length}</span>
+          </button>
+          <button type="button" className={tab === 'project' ? styles.tabOn : styles.tab} onClick={() => setTab('project')} title="Named copies of this whole canvas">
+            Saved versions
           </button>
           <button type="button" className={tab === 'saved' ? styles.tabOn : styles.tab} onClick={() => setTab('saved')}>
             Saved graphs <span>{mine.length}</span>
           </button>
         </div>
 
-        {nodeCount > 0 && tab !== 'project' && (
+        {nodeCount > 0 && tab !== 'project' && tab !== 'mine' && (
           <div className={styles.placeBar}>
             <span>The canvas has {nodeCount} node{nodeCount === 1 ? '' : 's'}.</span>
             <button type="button" className={place === 'insert' ? styles.filterOn : styles.filter} onClick={() => setPlace('insert')}>
@@ -313,16 +339,77 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
           </>
         )}
 
+        {tab === 'mine' && (
+          <div className={styles.saved} data-my-workflows>
+            <p className={styles.lead}>
+              Groups you saved with <b>Save as workflow</b> (select a group, then the bookmark in its tools). Adding one
+              puts its plates and cards in free space beside your work; it starts empty unless you kept the values.
+            </p>
+            {myWorkflows.length > 3 && (
+              <input className={styles.input} value={wfQuery} placeholder="Find a workflow" aria-label="Find a workflow" onChange={(e) => setWfQuery(e.target.value)} />
+            )}
+            {myLoaded && myWorkflows.length === 0 && (
+              <p className={styles.empty}>No workflows yet. Group some cards, select the group and press “Save as workflow”.</p>
+            )}
+            {myWorkflows.filter((wf) => matchesWorkflow(wf, wfQuery)).map((wf) => (
+              <div key={wf.id} className={styles.savedRow} data-workflow-row={wf.id}>
+                {wfRenaming === wf.id ? (
+                  <>
+                    <input
+                      className={styles.input}
+                      value={wfRenameValue}
+                      autoFocus
+                      aria-label={`New name for ${wf.name}`}
+                      onChange={(event) => setWfRenameValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') void commitWfRename(wf.id);
+                        if (event.key === 'Escape') { event.stopPropagation(); setWfRenaming(null); }
+                      }}
+                    />
+                    <button type="button" className={styles.iconBtn} aria-label="Confirm rename" onClick={() => void commitWfRename(wf.id)}>
+                      <Check size={13} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className={styles.savedMain} onClick={() => void insertMine(wf.id)} title="Add it to the canvas, in free space">
+                      <strong>{wf.name}</strong>
+                      <span>{exposedHint(wf)}{wf.keptValues ? ' · values kept' : ''} · {timeAgo(wf.updatedAt)}</span>
+                    </button>
+                    <button type="button" className={styles.iconBtn} aria-label={`Add ${wf.name}`} title="Add to the canvas" onClick={() => void insertMine(wf.id)}>
+                      <Plus size={12} />
+                    </button>
+                    <button type="button" className={styles.iconBtn} aria-label={`Rename ${wf.name}`} onClick={() => { setWfRenaming(wf.id); setWfRenameValue(wf.name); }}>
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.iconBtn}
+                      aria-label={`Delete ${wf.name}`}
+                      onClick={() => {
+                        if (!window.confirm(`Delete the workflow “${wf.name}”? Copies already on a canvas stay.`)) return;
+                        void useCustomWorkflowStore.getState().remove(wf.id);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {tab === 'project' && (
           <div className={styles.saved}>
             <p className={styles.lead}>
-              Named copies of this project’s canvas. The live draft autosaves on its own.
-              Loading a copy replaces what is on the canvas now.
+              Saved versions of this project’s whole canvas. The live draft autosaves on its own.
+              Loading a version replaces what is on the canvas now.
             </p>
             <div className={styles.saveRow}>
               <input
                 className={styles.input}
-                placeholder={nodeCount === 0 ? 'Add nodes before saving' : 'Name this copy'}
+                placeholder={nodeCount === 0 ? 'Add nodes before saving' : 'Name this version'}
                 value={savingName}
                 disabled={nodeCount === 0}
                 onChange={(event) => setSavingName(event.target.value)}
@@ -331,12 +418,12 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
                 }}
               />
               <button type="button" className={styles.smallBtn} disabled={nodeCount === 0 || !savingName.trim()} onClick={() => void saveSnapshot()}>
-                Save copy
+                Save version
               </button>
             </div>
             {loadingSnaps && <p className={styles.empty}>Loading…</p>}
             {!loadingSnaps && snapshots.length === 0 && (
-              <p className={styles.empty}>No named copies yet.</p>
+              <p className={styles.empty}>No saved versions yet.</p>
             )}
             {[...snapshots].sort((a, b) => b.updatedAt - a.updatedAt).map((snap) => (
               <div key={snap.id} className={styles.savedRow}>

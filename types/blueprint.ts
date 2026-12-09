@@ -4,6 +4,7 @@
 // ============================================================
 
 import type { UUID } from './index';
+import type { GroupLayout } from './pipeline';
 
 export type BlueprintCategory =
   | 'image'
@@ -29,6 +30,29 @@ export interface BlueprintNode {
   x: number;
   y: number;
   parameters: Record<string, unknown>;
+  /** W10: innermost group (BlueprintGroup.id) this node sits in; absent = free card (only read when `groups` is set). */
+  groupId?: string;
+  /** W10: card title to restore (else the catalog title). */
+  title?: string;
+  /** W10: resized card size (scene px) so a saved group's layout comes back as it was. */
+  width?: number;
+  height?: number;
+}
+
+/**
+ * W10: one plate of a saved group chain (custom workflows). Frames/x/y are in the blueprint's own space; insert
+ * shifts everything together into free canvas space (store applyBlueprint → lib/pipeline/insertGroups.ts).
+ */
+export interface BlueprintGroup {
+  id: string;
+  /** Enclosing group (outer plate); absent = top level. */
+  parentId?: string;
+  title?: string;
+  icon?: string;
+  frame?: { x: number; y: number; w: number; h: number };
+  layout?: GroupLayout;
+  collapsed?: boolean;
+  portsOpen?: boolean;
 }
 
 export interface BlueprintConnection {
@@ -47,6 +71,8 @@ export interface Blueprint {
   nodes: BlueprintNode[];
   connections: BlueprintConnection[];
   parameters: BlueprintParameter[];
+  /** W10: group chain + layout to rebuild on insert. Absent = today's behaviour (all nodes in ONE plate). */
+  groups?: BlueprintGroup[];
   version: string;
   createdAt: number;
   updatedAt: number;

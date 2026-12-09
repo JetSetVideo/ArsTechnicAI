@@ -5,3 +5,6 @@ import './lightRoom';
 import './cameraAngle';
 import './resize';
 import './editNodes';
+// W10 (stubs by lane core; lanes fill their own file)
+import './prompt';
+import './generate';

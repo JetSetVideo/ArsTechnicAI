@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Blueprint, BlueprintCategory, BlueprintConnection, BlueprintNode } from '@/types/blueprint';
 import type { PipelineEdge, PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES, defaultParams, portsCompatible } from '@/lib/pipeline/catalog';
+import { findPort } from '@/lib/pipeline/nodePorts';
 
 export const PENDING_BLUEPRINT_KEY = 'ars:pending-blueprint';
 
@@ -35,6 +36,10 @@ export const WORKFLOW_ICONS: Record<string, string> = {
   'bp-day-for-night': 'moon',
   'bp-script-to-board': 'scroll',
   'bp-cover-from-still': 'image',
+  'bp-restore-old-photo': 'eraser',
+  'bp-fix-character-panels': 'contact',
+  'bp-shot-prompt-ref-sketch': 'pencil',
+  'bp-shop-pack': 'box',
 };
 
 export function workflowIcon(idOrName?: string, name?: string): string {
@@ -68,6 +73,8 @@ export interface CompiledBlueprint {
   nodes: PipelineNode[];
   edges: PipelineEdge[];
   warnings: string[];
+  /** W10: compiled node id → blueprint node id. */
+  sourceIds?: Record<string, string>;
 }
 
 /** Graphs a new workspace can open from an empty workshop. Node types are catalog ids. */
@@ -152,11 +159,11 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'retouch',
       summary: 'Lift the subject onto a plain studio sweep.',
-      honesty: 'Drop a picture on Import Image, then run AI Edit. It paints a new backdrop. The file that comes back is a flat image, with no transparency.',
+      honesty: 'Drop a picture on Import, then run AI Edit. It paints a new backdrop. The file that comes back is a flat image, with no transparency.',
       image: '/workflow-cards/remove-background.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'replace-bg',
         instruction: 'Remove the background. Place the subject on a seamless light-gray studio sweep. Do not change the subject, pose, or crop.',
@@ -164,7 +171,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' },
     ],
   },
   {
@@ -179,7 +186,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/new-setting.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'place', type: 'location-plate-gen', parameters: {
         name: 'Night alley',
         description: 'A narrow wet alley, neon signage, no people, usable as a background plate',
@@ -192,7 +199,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' },
       { from: 'place', fromPort: 'plate', to: 'edit', toPort: 'reference' },
     ],
   },
@@ -208,7 +215,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/restyle.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'mood', type: 'moodboard-gen', parameters: { theme: '1970s film stills, warm grain, sodium streetlights, muted reds' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'restyle',
@@ -217,7 +224,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' },
       { from: 'mood', fromPort: 'images', to: 'edit', toPort: 'reference' },
     ],
   },
@@ -233,7 +240,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/relight.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'relight',
         instruction: 'Relight with a soft warm key from frame-left and a cool rim from frame-right. Keep the subject, wardrobe, background, and crop.',
@@ -241,7 +248,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' },
     ],
   },
   {
@@ -256,7 +263,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/remove-object.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'remove',
         instruction: 'Remove the distracting object and reconstruct the background that was behind it. Do not move anything else.',
@@ -264,7 +271,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' },
     ],
   },
   {
@@ -279,11 +286,11 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/outpaint.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'expand', type: 'image-expand', parameters: { size: 'ratio-16-9', fillMode: 'continue', saveTo: 'library' } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'expand', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'expand', toPort: 'image' },
     ],
   },
   {
@@ -314,11 +321,11 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/upscale.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'up', type: 'upscale', parameters: { factor: '2', detailBoost: 0.6, sharpen: 0.35 } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'up', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'up', toPort: 'image' },
     ],
   },
   {
@@ -333,11 +340,11 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/color-grade.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'grade', type: 'color-grade', parameters: { look: 'cinematic-teal-orange' } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'grade', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'grade', toPort: 'image' },
     ],
   },
   {
@@ -352,7 +359,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/repair-portrait.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'face', type: 'image-edit', parameters: {
         operation: 'face-fix',
         instruction: 'Fix the face: natural eyes, teeth, ears, and skin. Keep identity, expression, and lighting.',
@@ -366,7 +373,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       } },
     ],
     links: [
-      { from: 'src', fromPort: 'image', to: 'face', toPort: 'image' },
+      { from: 'src', fromPort: 'out', to: 'face', toPort: 'image' },
       { from: 'face', fromPort: 'image', to: 'hands', toPort: 'image' },
     ],
   },
@@ -476,14 +483,14 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/change-weather.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'weather',
         instruction: 'Change the weather to steady rain. Wet the ground and the air. Keep the subject, pose, and place.',
         strength: 0.7,
       } },
     ],
-    links: [{ from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' }],
+    links: [{ from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' }],
   },
   {
     id: 'bp-shift-hour',
@@ -497,14 +504,14 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/shift-hour.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'time',
         instruction: 'Move the scene to blue hour. Cool ambient light, practicals just coming on. Keep the subject, pose, and architecture.',
         strength: 0.7,
       } },
     ],
-    links: [{ from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' }],
+    links: [{ from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' }],
   },
   {
     id: 'bp-add-element',
@@ -518,14 +525,14 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/add-element.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'edit', type: 'image-edit', parameters: {
         operation: 'add',
         instruction: 'Add a single practical lamp in the midground. Match the existing light and perspective. Do not move the subject.',
         strength: 0.65,
       } },
     ],
-    links: [{ from: 'src', fromPort: 'image', to: 'edit', toPort: 'image' }],
+    links: [{ from: 'src', fromPort: 'out', to: 'edit', toPort: 'image' }],
   },
   {
     id: 'bp-day-for-night',
@@ -539,10 +546,10 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/day-for-night.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'grade', type: 'color-grade', parameters: { look: 'day-for-night' } },
     ],
-    links: [{ from: 'src', fromPort: 'image', to: 'grade', toPort: 'image' }],
+    links: [{ from: 'src', fromPort: 'out', to: 'grade', toPort: 'image' }],
   },
   {
     id: 'bp-script-to-board',
@@ -552,16 +559,16 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'story',
       summary: 'Paste a script. Get a shot list and a board frame.',
-      honesty: 'You paste the screenplay on Import Script. Shot List reads that text, and Storyboard Frames reads the shot list. Both of those call the model.',
+      honesty: 'You paste the screenplay on Import. Shot List reads that text, and Storyboard Frames reads the shot list. Both of those call the model.',
       image: '/workflow-cards/script-to-board.jpg',
     },
     nodes: [
-      { key: 'script', type: 'script-import' },
+      { key: 'script', type: 'import', parameters: { kind: 'document' } },
       { key: 'shots', type: 'shotlist-gen' },
       { key: 'board', type: 'storyboard-frame', parameters: { boardStyle: 'pencil', action: 'The first image the shot list asks for' } },
     ],
     links: [
-      { from: 'script', fromPort: 'script', to: 'shots', toPort: 'script' },
+      { from: 'script', fromPort: 'out', to: 'shots', toPort: 'script' },
       { from: 'shots', fromPort: 'shotlist', to: 'board', toPort: 'shotlist' },
     ],
   },
@@ -577,14 +584,134 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       image: '/workflow-cards/cover-from-still.jpg',
     },
     nodes: [
-      { key: 'src', type: 'image-import' },
+      { key: 'src', type: 'import', parameters: { kind: 'picture' } },
       { key: 'thumb', type: 'thumbnail-gen', parameters: {
         subject: 'A tighter, higher-contrast cover of this still',
         composition: 'center-face',
         emotion: 'intrigued',
       } },
     ],
-    links: [{ from: 'src', fromPort: 'image', to: 'thumb', toPort: 'keyframe' }],
+    links: [{ from: 'src', fromPort: 'out', to: 'thumb', toPort: 'keyframe' }],
+  },
+  // ── W10 starters, built from the new nodes (Import, Prompt, Sketch, Annotate, Generate) ──
+  {
+    id: 'bp-restore-old-photo',
+    name: 'Restore an old photo',
+    description: 'Import a scan, mark the damage, and get a clean restored copy.',
+    category: 'image',
+    card: {
+      group: 'retouch',
+      summary: 'Scratches, dust and fading out; faces and the era kept.',
+      honesty: 'Import your scan (the original file is never changed). Annotate lets you box the tears and the faces to keep. Generate sends the picture and your notes to Nano Banana 3 · editing and saves a new file beside the project.',
+      image: '/workflow-cards/repair-portrait.jpg',
+    },
+    nodes: [
+      { key: 'scan', type: 'import', parameters: { kind: 'picture' } },
+      { key: 'notes', type: 'annotate', parameters: { defaultKind: 'change' } },
+      { key: 'fix', type: 'generate', parameters: {
+        mode: 'image',
+        model: 'nb3',
+        instruction: 'Restore this old photograph: remove scratches, dust, creases and tears, bring back faded contrast and tone. Keep every face, the expression, the clothing, the grain of the era and the framing exactly.',
+        nameTemplate: '{name}_restored_{n}',
+      } },
+    ],
+    links: [
+      { from: 'scan', fromPort: 'out', to: 'notes', toPort: 'image' },
+      { from: 'notes', fromPort: 'image', to: 'fix', toPort: 'annotated' },
+    ],
+  },
+  {
+    id: 'bp-fix-character-panels',
+    name: 'Fix a character in panels',
+    description: 'Make one character look the same in every panel of a page.',
+    category: 'image',
+    card: {
+      group: 'retouch',
+      summary: 'Same face, hair and costume in every panel.',
+      honesty: 'Import the panels (a set) and one reference picture of the character; fill in the Character card. Generate runs once per panel with Nano Banana 3 · editing and is asked to keep pose, framing and lettering.',
+      image: '/workflow-cards/character-turnaround.jpg',
+    },
+    nodes: [
+      { key: 'panels', type: 'import', parameters: { kind: 'pictures' } },
+      { key: 'ref', type: 'import', parameters: { kind: 'picture' } },
+      { key: 'who', type: 'character-profile' },
+      { key: 'ask', type: 'prompt', parameters: {
+        text: 'Redraw the character so they match the reference: same face, hair, costume and colours. Keep each panel\u2019s pose, framing, lettering and background.',
+      } },
+      { key: 'fix', type: 'generate', parameters: {
+        mode: 'image',
+        model: 'nb3',
+        roles: { panels: 'subject', ref: 'reference' },
+        nameTemplate: '{name}_fixed_{n}',
+      } },
+    ],
+    links: [
+      { from: 'panels', fromPort: 'out', to: 'fix', toPort: 'pictures' },
+      { from: 'ref', fromPort: 'out', to: 'fix', toPort: 'pictures' },
+      { from: 'who', fromPort: 'character', to: 'fix', toPort: 'characters' },
+      { from: 'ask', fromPort: 'text', to: 'fix', toPort: 'prompt' },
+    ],
+  },
+  {
+    id: 'bp-shot-prompt-ref-sketch',
+    name: 'Shot from prompt + ref + sketch',
+    description: 'Write the shot, add a reference picture, draw the composition, get the frame.',
+    category: 'image',
+    card: {
+      group: 'create',
+      summary: 'Your words, your reference, your rough lines \u2014 one finished shot.',
+      honesty: 'Prompt and Sketch are yours to fill (no model). Import holds the reference. Generate sends all three to Nano Banana 2; the sketch guides composition with the strength you set.',
+      image: '/workflow-cards/sketch-to-frame.jpg',
+    },
+    nodes: [
+      { key: 'words', type: 'prompt' },
+      { key: 'ref', type: 'import', parameters: { kind: 'picture' } },
+      { key: 'lines', type: 'sketch', parameters: { role: 'guide' } },
+      { key: 'shot', type: 'generate', parameters: {
+        mode: 'image',
+        model: 'nb2',
+        aspectRatio: '16:9',
+        roles: { ref: 'reference' },
+      } },
+    ],
+    links: [
+      { from: 'words', fromPort: 'text', to: 'shot', toPort: 'prompt' },
+      { from: 'ref', fromPort: 'out', to: 'shot', toPort: 'pictures' },
+      { from: 'lines', fromPort: 'sketch', to: 'shot', toPort: 'sketch' },
+    ],
+  },
+  {
+    id: 'bp-shop-pack',
+    name: 'Shop pack',
+    description: 'Product photos on several backgrounds, plus alt text for each.',
+    category: 'image',
+    card: {
+      group: 'create',
+      summary: 'Every product on white, marble and oak, with alt text.',
+      honesty: 'Import a folder of product photos. The Prompt\u2019s list variable bg = white | marble | oak multiplies the runs: Generate (Nano Banana 3 · editing) makes one picture per product per background, saved as {name}_{bg}_{n} under shop/. A second Generate writes alt text (\u2264125 characters) per photo.',
+      image: '/workflow-cards/prop-on-white.jpg',
+    },
+    nodes: [
+      { key: 'products', type: 'import', parameters: { kind: 'pictures' } },
+      { key: 'scene', type: 'prompt', parameters: {
+        text: 'The product on a clean {bg} surface, soft studio light, gentle shadow. Keep the product, its label and colours exactly.',
+        lists: { bg: ['white', 'marble', 'oak'] },
+      } },
+      { key: 'shots', type: 'generate', parameters: {
+        mode: 'image',
+        model: 'nb3',
+        aspectRatio: '1:1',
+        nameTemplate: '{name}_{bg}_{n}',
+        saveTo: 'subfolder',
+        subfolder: 'shop/',
+      } },
+      { key: 'alt', type: 'generate', parameters: { mode: 'text', textPreset: 'alt' } },
+    ],
+    links: [
+      { from: 'products', fromPort: 'out', to: 'shots', toPort: 'pictures' },
+      { from: 'scene', fromPort: 'text', to: 'shots', toPort: 'prompt' },
+      { from: 'products', fromPort: 'out', to: 'alt', toPort: 'pictures' },
+    ],
   },
 ];
 
@@ -639,6 +766,8 @@ export function compileBlueprint(bp: Blueprint): CompiledBlueprint {
   const idMap = new Map<string, string>();
   const slotByStage: Partial<Record<PipelineStageId, number>> = {};
   const nodes: PipelineNode[] = [];
+  /** W10: compiled node id → blueprint node id (applyBlueprint rebuilds group chains from it). */
+  const sourceIds: Record<string, string> = {};
 
   for (const source of bp.nodes) {
     const def = PIPELINE_NODE_DEFS[source.moduleId];
@@ -651,18 +780,29 @@ export function compileBlueprint(bp: Blueprint): CompiledBlueprint {
     const slot = slotByStage[def.stage] ?? 0;
     slotByStage[def.stage] = slot + 1;
     const placed = !isUnplaced(source);
+    sourceIds[id] = source.id;
     nodes.push({
       id,
       type: source.moduleId,
       stage: def.stage,
-      title: def.title,
+      title: typeof source.title === 'string' && source.title.trim() ? source.title : def.title,
       slot,
       x: placed ? source.x : undefined,
       y: placed ? source.y : undefined,
       params: { ...defaultParams(def), ...source.parameters },
       status: 'idle',
       variants: [],
+      ...(typeof source.width === 'number' && source.width > 0 ? { width: source.width } : {}),
+      ...(typeof source.height === 'number' && source.height > 0 ? { height: source.height } : {}),
     });
+  }
+  // W10: params keyed by upstream node id (Generate `roles`) follow the fresh ids.
+  for (const node of nodes) {
+    const roles = node.params.roles;
+    if (!roles || typeof roles !== 'object' || Array.isArray(roles)) continue;
+    const next: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(roles as Record<string, unknown>)) next[idMap.get(key) ?? key] = value;
+    node.params = { ...node.params, roles: next };
   }
 
   const edges: PipelineEdge[] = [];
@@ -675,10 +815,9 @@ export function compileBlueprint(bp: Blueprint): CompiledBlueprint {
     }
     const fromNode = nodes.find((node) => node.id === from);
     const toNode = nodes.find((node) => node.id === to);
-    const fromDef = fromNode ? PIPELINE_NODE_DEFS[fromNode.type] : undefined;
-    const toDef = toNode ? PIPELINE_NODE_DEFS[toNode.type] : undefined;
-    const fromPort = fromDef?.outputs.find((port) => port.id === connection.fromPort);
-    const toPort = toDef?.inputs.find((port) => port.id === connection.toPort);
+    // W10: resolved ports (Import kind / Generate mode / Prompt variables come from the saved params).
+    const fromPort = findPort(fromNode, connection.fromPort, 'out');
+    const toPort = findPort(toNode, connection.toPort, 'in');
     if (!fromPort || !toPort || !portsCompatible(fromPort.type, toPort.type)) {
       warnings.push(`Link ${connection.fromPort} → ${connection.toPort} does not fit and was dropped.`);
       continue;
@@ -693,7 +832,7 @@ export function compileBlueprint(bp: Blueprint): CompiledBlueprint {
     });
   }
 
-  return { nodes, edges, warnings };
+  return { nodes, edges, warnings, sourceIds };
 }
 
 export function graphToBlueprint(

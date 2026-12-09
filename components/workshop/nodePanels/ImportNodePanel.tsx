@@ -1,0 +1,262 @@
+// Import node panel + card face ('import') — W10, lane `import`.
+// ONE node for every file kind: pick files or a folder (mixed kinds OK) or drop them on the card. A mixed pick
+// makes one Import per kind, grouped (importFlow.ts). The card face shows the kind chip, counts per format, px size,
+// 🔒 "original kept" for pictures and "skipped N (why)". Contract: artifacts/w10-generate/CONTRACT.md §Import.
+import React, { useState, useSyncExternalStore } from 'react';
+import {
+  Box, FileAudio, FileText, FileVideo, FolderOpen, Image as ImageIcon, Images, Loader2, Lock, Trash2, Upload,
+  type LucideIcon,
+} from 'lucide-react';
+import type { NodeVariant, PipelineNode } from '@/types/pipeline';
+import { usePipelineStore } from '@/stores/pipelineStore';
+import { importSummary, formatBytes, formatDuration, variantFormat, type FileKind } from '@/lib/import/importKinds';
+import { registerNodePanel, type NodePanelProps } from './registry';
+import {
+  dragHasFiles, filesFromDrop, importInto, pickInto, progressOf, removeImported, subscribeProgress,
+} from './importFlow';
+import styles from './ImportNodePanel.module.css';
+
+const KIND_ICON: Record<FileKind, LucideIcon> = {
+  picture: ImageIcon, video: FileVideo, audio: FileAudio, document: FileText, '3d': Box,
+};
+const KIND_CHIP: Record<FileKind, string> = {
+  picture: 'Picture', video: 'Video', audio: 'Audio', document: 'Document', '3d': '3D model',
+};
+
+function useProgress(nodeId: string) {
+  return useSyncExternalStore(subscribeProgress, () => progressOf(nodeId), () => undefined);
+}
+
+function KindChip({ node }: { node: PipelineNode }) {
+  const s = importSummary(node);
+  if (!s.kind) return null;
+  const Icon = s.kind === 'picture' && s.count > 1 ? Images : KIND_ICON[s.kind];
+  const label = s.kind === 'picture' && s.count > 1 ? 'Pictures' : KIND_CHIP[s.kind];
+  return (
+    <span className={styles.chip} data-import-kind={String(node.params.kind)}>
+      <Icon size={11} /> {label}{s.count > 1 ? ` · ${s.count}` : ''}
+    </span>
+  );
+}
+
+/** Drop handlers for a card face / panel zone: files and folders, mixed kinds. */
+function useFileDrop(nodeId: string) {
+  const [over, setOver] = useState(false);
+  return {
+    over,
+    handlers: {
+      onDragOver: (e: React.DragEvent) => {
+        if (!dragHasFiles(e.dataTransfer)) return;
+        e.preventDefault(); e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        setOver(true);
+      },
+      onDragLeave: () => setOver(false),
+      onDrop: (e: React.DragEvent) => {
+        if (!dragHasFiles(e.dataTransfer)) return;
+        // Stop here: the canvas drop handler would otherwise make a second (picture) node.
+        e.preventDefault(); e.stopPropagation();
+        setOver(false);
+        void filesFromDrop(e.dataTransfer).then(({ files, folder }) => importInto(nodeId, files, { folder }));
+      },
+    },
+  };
+}
+
+const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+
+function PickButtons({ nodeId }: { nodeId: string }) {
+  return (
+    <span className={styles.pickRow}>
+      <button type="button" className={styles.pickBtn} data-import-pick="files" onPointerDown={stop}
+        onClick={(e) => { e.stopPropagation(); pickInto(nodeId, 'files'); }}>
+        <Upload size={11} /> Files…
+      </button>
+      <button type="button" className={styles.pickBtn} data-import-pick="folder" onPointerDown={stop}
+        onClick={(e) => { e.stopPropagation(); pickInto(nodeId, 'folder'); }}>
+        <FolderOpen size={11} /> Folder…
+      </button>
+    </span>
+  );
+}
+
+// ── Card face (drawn inside the card's preview box via the registry `Card` slot) ─────────────────────────────
+
+export function ImportCardFace({ node, active }: { node: PipelineNode; active?: NodeVariant }) {
+  const busy = useProgress(node.id);
+  const { over, handlers } = useFileDrop(node.id);
+  const s = importSummary(node);
+  const front = active ?? node.variants[0];
+  const meta = (front?.meta ?? {}) as Record<string, unknown>;
+
+  if (!s.kind || node.variants.length === 0) {
+    return (
+      <div className={`${styles.face} ${styles.faceEmpty} ${over ? styles.faceOver : ''}`} data-import-face="empty" {...handlers}>
+        {busy ? <Loader2 size={20} className={styles.spin} /> : <Upload size={20} />}
+        <span className={styles.faceLead}>{busy ? `Importing ${busy.done} / ${busy.total}…` : 'Drop files or a folder here'}</span>
+        <span className={styles.faceHint}>Pictures, video, audio, documents (txt, md, csv, pdf) or 3D</span>
+        {!busy && <PickButtons nodeId={node.id} />}
+        {s.skipped && <span className={styles.skipped} data-import-skipped>{s.skipped}</span>}
+      </div>
+    );
+  }
+
+  const Icon = KIND_ICON[s.kind];
+  const opaque = s.kind !== 'picture';
+  const poster = typeof meta.poster === 'string' ? meta.poster : undefined;
+  return (
+    <div className={`${styles.face} ${opaque ? styles.faceFile : styles.faceOverlay} ${over ? styles.faceOver : ''}`}
+      data-import-face={s.kind} {...handlers}>
+      {opaque && (
+        <div className={styles.fileBody}>
+          {s.kind === 'video' && poster ? (
+            <>
+              <img className={styles.poster} src={poster} alt="" draggable={false} />
+              <span className={styles.playMark} aria-hidden><FileVideo size={18} /></span>
+            </>
+          ) : s.kind === 'document' && front?.text ? (
+            <pre className={styles.docText}>{front.text.slice(0, 600)}</pre>
+          ) : (
+            <span className={styles.bigIcon}><Icon size={30} /></span>
+          )}
+          {/* One file: the card title already is its name — give the room to the preview. */}
+          {node.variants.length > 1 && (
+            <span className={styles.fileName} title={String(meta.name ?? front?.label ?? '')}>
+              {String(meta.name ?? front?.label ?? '')}
+            </span>
+          )}
+        </div>
+      )}
+      <div className={styles.strip} data-import-strip>
+        <div className={styles.stripRow}>
+          <KindChip node={node} />
+          {s.formats && <span className={styles.stat} data-import-formats>{s.formats}</span>}
+          {busy && <span className={styles.stat}><Loader2 size={10} className={styles.spin} /> {busy.done}/{busy.total}</span>}
+        </div>
+        {(s.size || s.originalKept || s.unread > 0) && (
+          <div className={styles.stripRow}>
+            {s.size && <span className={styles.stat} data-import-size>{s.size}</span>}
+            {s.originalKept && (
+              <span className={styles.kept} data-import-kept title="Imports are copies — the original file is never modified">
+                <Lock size={9} /> original kept
+              </span>
+            )}
+            {s.unread > 0 && <span className={styles.warnStat}>{s.unread} not read</span>}
+          </div>
+        )}
+        {s.skipped && <div className={styles.skipped} data-import-skipped title={skippedTitle(node)}>{s.skipped}</div>}
+      </div>
+    </div>
+  );
+}
+
+function skippedTitle(node: PipelineNode): string {
+  const list = Array.isArray(node.params.skipped) ? (node.params.skipped as { name: string; reason: string }[]) : [];
+  return list.slice(0, 20).map((x) => `${x.name} — ${x.reason}`).join('\n') + (list.length > 20 ? `\n+${list.length - 20} more` : '');
+}
+
+// ── Inspector panel ──────────────────────────────────────────────────────────
+
+function ItemRow({ node, v }: { node: PipelineNode; v: NodeVariant }) {
+  const meta = (v.meta ?? {}) as Record<string, unknown>;
+  const kind = (meta.kind as FileKind | undefined) ?? (v.image ? 'picture' : 'document');
+  const Icon = KIND_ICON[kind] ?? FileText;
+  const [open, setOpen] = useState(false);
+  const isFront = (node.activeVariantId ?? node.variants[0]?.id) === v.id;
+  const details = [
+    variantFormat(v),
+    kind === 'picture' && meta.originalWidth ? `${meta.originalWidth} × ${meta.originalHeight} px` : '',
+    kind === 'video' && meta.width ? `${meta.width} × ${meta.height} px` : '',
+    meta.durationSec ? formatDuration(meta.durationSec) : '',
+    typeof meta.pages === 'number' ? `${meta.pages} page${meta.pages === 1 ? '' : 's'}` : '',
+    typeof meta.rows === 'number' ? `${meta.rows} rows` : '',
+    meta.textStatus === 'unread' ? 'text not read' : typeof meta.chars === 'number' ? `${meta.chars} chars` : '',
+    meta.bytes ? formatBytes(meta.bytes) : '',
+  ].filter(Boolean).join(' · ');
+  return (
+    <li className={`${styles.item} ${isFront ? styles.itemOn : ''}`} data-import-item={kind}>
+      <div className={styles.itemHead}>
+        <button type="button" className={styles.itemPick} aria-pressed={isFront}
+          title="Show this one on the card (it is what a single-file input receives)"
+          onClick={() => usePipelineStore.getState().selectVariant(node.id, v.id)}>
+          {v.image ? <img src={v.image} alt="" loading="lazy" draggable={false} /> : <Icon size={16} />}
+        </button>
+        <div className={styles.itemText}>
+          <div className={styles.itemName} title={String(meta.path ?? v.label)}>{v.label}</div>
+          <div className={styles.itemMeta}>{details}</div>
+        </div>
+        {kind === 'document' && v.text && (
+          <button type="button" className={styles.smallBtn} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+            {open ? 'Hide text' : 'Text'}
+          </button>
+        )}
+        <button type="button" className={styles.delBtn} aria-label={`Remove ${v.label}`} title="Remove from this node (the file stays in the library)"
+          onClick={() => removeImported(node.id, v.id)}>
+          <Trash2 size={11} />
+        </button>
+      </div>
+      {kind === 'video' && typeof meta.url === 'string' && (
+        <video className={styles.media} src={meta.url} controls preload="metadata" poster={typeof meta.poster === 'string' ? meta.poster : undefined} />
+      )}
+      {kind === 'audio' && typeof meta.url === 'string' && <audio className={styles.audio} src={meta.url} controls preload="metadata" />}
+      {kind === 'document' && meta.textStatus === 'unread' && (
+        <div className={styles.unread}>No text layer could be read (a scanned PDF?). The file is kept; nothing is sent as text.</div>
+      )}
+      {open && v.text && <pre className={styles.fullText}>{v.text.slice(0, 20000)}</pre>}
+    </li>
+  );
+}
+
+export function ImportNodePanel({ node }: NodePanelProps) {
+  const busy = useProgress(node.id);
+  const { over, handlers } = useFileDrop(node.id);
+  const s = importSummary(node);
+  const note = typeof node.params.note === 'string' ? node.params.note : '';
+  const skippedList = Array.isArray(node.params.skipped) ? (node.params.skipped as { name: string; reason: string }[]) : [];
+  return (
+    <div className={styles.panel} data-w10-panel="import">
+      <div className={`${styles.drop} ${over ? styles.faceOver : ''}`} {...handlers} data-import-drop>
+        <PickButtons nodeId={node.id} />
+        <span className={styles.dropHint}>{busy ? `Importing ${busy.done} / ${busy.total}…` : 'or drop files / a folder here — mixed kinds are fine'}</span>
+      </div>
+      {s.kind ? (
+        <div className={styles.summary} data-import-summary>
+          <KindChip node={node} />
+          <span>{s.formats}</span>
+          {s.size && <span>· {s.size}</span>}
+          {s.originalKept && <span className={styles.kept}><Lock size={9} /> original kept</span>}
+        </div>
+      ) : (
+        <div className={styles.help}>
+          One Import for every kind: pictures, video, audio, documents (txt, md, csv, pdf — the text is read) and 3D
+          models. A mixed pick makes one Import per kind, grouped together.
+        </div>
+      )}
+      {s.pick && <div className={styles.help}>This pick: {s.pick} — one Import card per kind.</div>}
+      {s.skipped && (
+        <details className={styles.skipBox}>
+          <summary data-import-skipped>{s.skipped}</summary>
+          <ul>{skippedList.map((x, i) => <li key={i}>{x.name} — {x.reason}</li>)}</ul>
+        </details>
+      )}
+      {s.kind === 'picture' && (
+        <div className={styles.help}>
+          Imports are copies (WebP, up to 2048 px) in the project library — your original file is never changed.
+        </div>
+      )}
+      {node.variants.length > 0 && (
+        <ul className={styles.items}>
+          {node.variants.map((v) => <ItemRow key={v.id} node={node} v={v} />)}
+        </ul>
+      )}
+      <label className={styles.noteLabel}>
+        Why these? <span>(optional note)</span>
+        <textarea className={styles.note} value={note} rows={2} placeholder="What to borrow: light, texture, framing…"
+          onChange={(e) => usePipelineStore.getState().setParam(node.id, 'note', e.target.value)} />
+      </label>
+    </div>
+  );
+}
+
+// ownsRun: hides the inspector's no-op "Apply" (an Import never runs; its card button already reads "Open").
+registerNodePanel('import', { Panel: ImportNodePanel, replaceForm: true, ownsRun: true, Card: ImportCardFace });

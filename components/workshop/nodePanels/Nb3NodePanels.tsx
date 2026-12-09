@@ -16,6 +16,7 @@ import {
 import { EDIT_PRESETS } from '@/lib/nb3/presets';
 import { MODE_PARAMS, fieldLabel, fieldPlaceholder, fieldVisible, legacyColorGradePrompt, modeOf } from '@/lib/nb3/editModes';
 import { formatUsd } from '@/lib/usage/pricing';
+import { pictureUse, pictureUseText } from '@/lib/pipeline/generatePlan';
 import { activeVariantOf } from '../LayerSystem';
 import { Nb3MaskPainter } from '../Nb3MaskPainter';
 import wf from '../WorkshopFlow.module.css';
@@ -23,6 +24,20 @@ import styles from '../Nb3Panel.module.css';
 import { registerNodePanel, type NodePanelProps } from './registry';
 
 const NO_LAYERS: AssetLayer[] = [];
+
+/**
+ * W10: "Uses 1 of 4 pictures" — a W9 Edit node reads ONE picture; an Import of a folder carries more. Says so,
+ * and how to run each (the source's "send all versions" makes the store run this node once per picture).
+ */
+export const PictureUseChip: React.FC<{ nodeId: string; port?: string; compact?: boolean }> = ({ nodeId, port = 'image', compact }) => {
+  const text = usePipelineStore((st) => {
+    const use = pictureUse(nodeId, st.nodes, st.edges, port);
+    return use ? `${pictureUseText(use)}${use.batched || compact ? '' : ` from “${use.source}” — set it to send all its pictures to run each`}` : '';
+  });
+  const batched = text.startsWith('Runs');
+  if (!text) return null;
+  return <div className={batched ? styles.note : styles.warn} role="status" data-picture-use={batched ? 'batch' : 'one'}>{text}</div>;
+};
 
 /** Params hidden for the current values (e.g. "What to segment" only when Segmentation is picked). */
 function visible(type: string, p: ParamDef, params: Record<string, unknown>): boolean {
@@ -241,6 +256,7 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
             : <span>{node.type === 'nb3-svg' && params.usePicture === false ? 'No picture needed: the SVG is drawn from the prompt.' : 'Wire a picture into the Image input (drag from any picture output).'}</span>}
         </div>
       </div>
+      <PictureUseChip nodeId={node.id} />
 
       {node.type === 'nb3-edit' && (
         <div className={wf.field} data-nb3-mask={mStatus}>

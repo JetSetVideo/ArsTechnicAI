@@ -1,5 +1,5 @@
 import type { PipelineNode } from '@/types/pipeline';
-import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { portIndex } from '@/lib/pipeline/nodePorts';
 import { nodePosition, nodeSize, NODE_W, NODE_H } from '@/stores/pipelineStore';
 
 export const PORT_TOP = 52;
@@ -11,22 +11,18 @@ export const PORT_COLORS: Record<string, string> = {
   text: '#38bdf8', script: '#818cf8', shotlist: '#0ea5e9', storyboard: '#60a5fa',
   character: '#22c55e', location: '#4ade80', palette: '#f59e0b', style: '#fbbf24',
   mask: '#94a3b8', subtitle: '#f97316', timeline: '#fb923c', format: '#84cc16',
-  data: '#8a8aa2', any: '#cbd5e1',
+  data: '#8a8aa2', any: '#cbd5e1', '3d': '#2dd4bf',
 };
 
 export function inputPortPos(node: PipelineNode, portId: string): { x: number; y: number } | null {
-  const def = PIPELINE_NODE_DEFS[node.type];
-  if (!def) return null;
-  const idx = def.inputs.findIndex((p) => p.id === portId);
+  const idx = portIndex(node, portId, 'in');
   if (idx < 0) return null;
   const { x, y } = nodePosition(node);
   return { x, y: y + PORT_TOP + idx * PORT_SPACING };
 }
 
 export function outputPortPos(node: PipelineNode, portId: string): { x: number; y: number } | null {
-  const def = PIPELINE_NODE_DEFS[node.type];
-  if (!def) return null;
-  const idx = def.outputs.findIndex((p) => p.id === portId);
+  const idx = portIndex(node, portId, 'out');
   if (idx < 0) return null;
   const { x, y } = nodePosition(node);
   const { w } = nodeSize(node);

@@ -1,7 +1,8 @@
 import React from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { PIPELINE_NODE_DEFS, STAGE_ORDER, STAGES, type LinkCandidate } from '@/lib/pipeline/catalog';
-import { groupWheelOptions, wheelPlacement, type WheelSlice } from '@/lib/pipeline/wheelSlices';
+import { MY_WORKFLOWS_SLICE, groupWheelOptions, wheelPlacement, workflowWheelSlice, type WheelSlice } from '@/lib/pipeline/wheelSlices';
+import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
 import type { PipelineStageId } from '@/types/pipeline';
 import { ChoiceWheel } from '../ChoiceWheel';
 import styles from '../WorkshopFlow.module.css';
@@ -67,6 +68,11 @@ export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onS
     : null;
   const left = placed?.x ?? drop.x;
   const top = placed?.y ?? drop.y;
+  // W10: saved workflows whose exposed ports fit the dropped wire get their own slice.
+  const myWorkflows = useCustomWorkflowStore((s) => s.workflows);
+  React.useEffect(() => { void useCustomWorkflowStore.getState().load(); }, []);
+  const mine = workflowWheelSlice(myWorkflows, { type: wheel.portType, side: wheel.side });
+  const slices = linkWheelSlices(wheel.choices, colorOf);
   return (
     <>
       {placed?.moved && (
@@ -76,12 +82,20 @@ export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onS
         </svg>
       )}
       <ChoiceWheel
-        slices={linkWheelSlices(wheel.choices, colorOf)}
+        slices={mine ? [...slices, mine] : slices}
         style={{ left, top, width: size, height: size }}
         size={size}
         space={placed?.space}
         onCancel={onClose}
         onPick={(stageId, type) => {
+          if (stageId === MY_WORKFLOWS_SLICE) {
+            onClose();
+            void useCustomWorkflowStore.getState().insert(type, {
+              near: wheel.scene,
+              wire: { nodeId: wheel.nodeId, portId: wheel.portId, side: wheel.side, type: wheel.portType },
+            });
+            return;
+          }
           const choice = wheel.choices.find((item) => item.type === type && item.stage === stageId);
           if (!choice) return;
           const id = usePipelineStore.getState().spawnLinkedNode({

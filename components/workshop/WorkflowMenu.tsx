@@ -127,14 +127,14 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
 
   const handleLoad = async (snapshotId: string) => {
     if (!projectId) return;
-    if (!window.confirm('Load this workflow into the current Workshop? Your current draft is autosaved separately and will not be lost.')) return;
+    if (!window.confirm('Load this saved version into the current Workshop? Your current draft is autosaved separately and will not be lost.')) return;
     await usePipelineStore.getState().loadSnapshot(projectId, snapshotId);
     setOpen(false);
   };
 
   const handleDelete = async (snapshotId: string) => {
     if (!projectId) return;
-    if (!window.confirm('Delete this saved workflow? This cannot be undone.')) return;
+    if (!window.confirm('Delete this saved version? This cannot be undone.')) return;
     await usePipelineStore.getState().deleteSnapshot(projectId, snapshotId);
     void refresh();
   };
@@ -170,7 +170,7 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
           {scope === 'project' ? (
             <>
               <div className={styles.panelHeader}>
-                <span>Saved workflows{projectName ? ` — ${projectName}` : ''}</span>
+                <span>Saved versions{projectName ? ` — ${projectName}` : ''}</span>
                 <button className={styles.smallBtn} onClick={() => setShowSaveInput((v) => !v)}>
                   <Save size={12} /> Save as…
                 </button>
@@ -180,7 +180,7 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
                   <input
                     autoFocus
                     className={styles.input}
-                    placeholder="Workflow name"
+                    placeholder="Version name"
                     value={savingName}
                     onChange={(e) => setSavingName(e.target.value)}
                     onKeyDown={(e) => {
@@ -195,8 +195,8 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
               {loading && <div className={styles.empty}>Loading…</div>}
               {!loading && snapshots.length === 0 && (
                 <div className={styles.empty}>
-                  No named snapshots yet — the current draft autosaves continuously;
-                  use &ldquo;Save as…&rdquo; to keep a named copy you can always return to.
+                  No saved versions yet — the current draft autosaves continuously;
+                  use &ldquo;Save as…&rdquo; to keep a named version of the whole canvas you can always return to.
                 </div>
               )}
               {[...snapshots]
@@ -219,7 +219,7 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
                       </>
                     ) : (
                       <>
-                        <button className={styles.rowMain} onClick={() => void handleLoad(snap.id)} title="Load this workflow">
+                        <button className={styles.rowMain} onClick={() => void handleLoad(snap.id)} title="Load this saved version">
                           <FolderOpen size={13} />
                           <span className={styles.rowName}>{snap.name}</span>
                           <span className={styles.rowMeta}>{snap.nodeCount}n · {snap.sceneCount}sc · {timeAgo(snap.updatedAt)}</span>
@@ -233,7 +233,7 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
             </>
           ) : (
             <>
-              <div className={styles.panelHeader}><span>Saved workflows — all projects</span></div>
+              <div className={styles.panelHeader}><span>Saved versions — all projects</span></div>
               {loading && <div className={styles.empty}>Loading…</div>}
               {!loading && projects.length === 0 && (
                 <div className={styles.empty}>No Workshop pipelines saved yet. Open a project&rsquo;s Workshop and add nodes — it autosaves.</div>
@@ -261,8 +261,8 @@ export const WorkflowMenu: React.FC<WorkflowMenuProps> = ({
         {renderTrigger ? (
           renderTrigger({ open, toggle })
         ) : (
-          <button className={styles.trigger} onClick={toggle} title="Saved workflows (JSON)">
-            <FolderClock size={15} /> Workflows <ChevronDown size={11} />
+          <button className={styles.trigger} onClick={toggle} title="Saved versions of whole canvases (JSON)">
+            <FolderClock size={15} /> Saved versions <ChevronDown size={11} />
           </button>
         )}
         {inline && open && (

@@ -1,0 +1,54 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 8, 12, 0.55);
+}
+.panel {
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 16px 18px 14px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgb(34, 34, 40);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 13px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+.head { display: flex; align-items: center; justify-content: space-between; }
+.head h2 { margin: 0; font-size: 16px; color: #fff; }
+.close { border: 0; background: transparent; color: inherit; width: 28px; height: 28px; border-radius: 7px; cursor: pointer; }
+.close:hover { background: rgba(255, 255, 255, 0.08); }
+.lead { margin: 6px 0 12px; line-height: 1.45; color: rgba(255, 255, 255, 0.7); }
+.field { display: grid; gap: 5px; margin-bottom: 12px; }
+.field > span { font-weight: 600; color: #fff; }
+.field input {
+  height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.25); color: #fff; font: inherit;
+}
+.field input:focus-visible, .port input:focus-visible, .keep input:focus-visible, .primary:focus-visible, .ghost:focus-visible, .more:focus-visible, .close:focus-visible {
+  outline: 2px solid var(--accent-primary, #a855f7);
+  outline-offset: 1px;
+}
+.ports { margin: 0 0 12px; padding: 10px 10px 6px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
+.ports legend { padding: 0 4px; font-weight: 600; color: #fff; }
+.hint { margin: 0 0 8px; color: rgba(255, 255, 255, 0.6); line-height: 1.4; }
+.port { display: flex; align-items: center; gap: 8px; padding: 5px 4px; border-radius: 7px; cursor: pointer; }
+.port:hover { background: rgba(255, 255, 255, 0.05); }
+.portText { display: grid; }
+.portText strong { font-weight: 600; color: #fff; }
+.portText span { color: rgba(255, 255, 255, 0.55); font-size: 12px; }
+.more { margin: 4px 0 6px; border: 0; background: transparent; color: var(--accent-primary, #c084fc); font: inherit; cursor: pointer; padding: 2px 4px; }
+.keep { display: flex; gap: 8px; align-items: flex-start; padding: 8px 4px; cursor: pointer; }
+.keep > span { display: grid; gap: 2px; }
+.keep strong { color: #fff; }
+.keep > span > span { color: rgba(255, 255, 255, 0.6); line-height: 1.4; }
+.foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ghost, .primary { height: 32px; padding: 0 14px; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+.ghost { border: 1px solid rgba(255, 255, 255, 0.16); background: transparent; color: inherit; }
+.primary { border: 0; color: #fff; background: linear-gradient(135deg, #8b5cf6, #ec4899); }
+.primary:disabled { opacity: 0.45; cursor: default; }

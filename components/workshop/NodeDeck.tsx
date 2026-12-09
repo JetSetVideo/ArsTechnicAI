@@ -3,6 +3,7 @@ import { FileText, Pin, Trash2, X, Layers, GitCommitVertical, Info, Maximize2, W
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useSettingsStore } from '@/stores';
 import { LayersPanelBody, VariantInfoBody, activeVariantOf } from './LayerSystem';
@@ -21,7 +22,8 @@ export const NodeDeck: React.FC<{ node: PipelineNode; below?: boolean }> = ({ no
   const { selectVariant, removeVariant, pinVariant, toggleDeck, openEditor, resetNodePosition } = usePipelineStore.getState();
   const settings = useSettingsStore((s) => s.settings);
   const apiKey = settings.aiProvider.apiKeys?.GOOGLE_IMAGEN || settings.aiProvider.apiKey || '';
-  const textOnly = isTextOnlyNode(PIPELINE_NODE_DEFS[node.type]);
+  const nodeDef = PIPELINE_NODE_DEFS[node.type];
+  const textOnly = isTextOnlyNode(nodeDef && { ...nodeDef, outputs: nodePorts(node).outputs });
   const [tab, setTab] = useState<DeckTab>(!textOnly && node.variants.some((v) => v.image) ? 'retouch' : 'variants');
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const variant = activeVariantOf(node);

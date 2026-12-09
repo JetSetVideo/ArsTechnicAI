@@ -1,10 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Check, CornerLeftUp, FoldVertical, GalleryHorizontal, GalleryVertical, LayoutGrid,
+  BookmarkPlus, Check, CornerLeftUp, FoldVertical, GalleryHorizontal, GalleryVertical, LayoutGrid,
   MousePointer2, Move, Pencil, Scan, Trash2, UnfoldVertical, Ungroup,
 } from 'lucide-react';
 import type { GroupLayout } from '@/types/pipeline';
 import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
+import { SaveWorkflowDialog } from './SaveWorkflowDialog';
 import css from './Groups.module.css';
 
 const LAYOUTS: { id: GroupLayout; label: string; Icon: typeof Move; hint: string }[] = [
@@ -78,6 +79,8 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(title);
+  // W10: "Save as workflow" dialog (name, exposed border ports, keep values).
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => { setDraft(title); setRenaming(false); }, [title, groupId]);
   useEffect(() => { if (renaming) inputRef.current?.select(); }, [renaming]);
@@ -125,7 +128,7 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === 'Escape' && !renaming) {
+    if (event.key === 'Escape' && !renaming && !saving) {
       event.stopPropagation();
       onClose();
       return;
@@ -233,6 +236,17 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
           <CornerLeftUp size={14} />
         </button>
       )}
+      <button
+        type="button"
+        className={css.tool}
+        data-tool="save-workflow"
+        onClick={() => setSaving(true)}
+        aria-label="Save as workflow"
+        title="Save as workflow — reuse this group in any project (My workflows)"
+      >
+        <BookmarkPlus size={14} />
+      </button>
+      {saving && <SaveWorkflowDialog groupId={groupId} title={title} onClose={() => setSaving(false)} />}
       <button type="button" className={css.tool} data-tool="ungroup" onClick={onUngroup} aria-label="Ungroup" title="Ungroup — the cards stay (⇧⌘G)">
         <Ungroup size={14} />
       </button>

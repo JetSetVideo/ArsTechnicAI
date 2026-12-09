@@ -27,10 +27,13 @@ describe('linkCandidates', () => {
 
   it('offers image outputs when the drag starts on an image input', () => {
     const list = linkCandidates('image', 'output', 'visual');
-    expect(list.some((item) => item.type === 'image-import')).toBe(true);
+    // W10: the one Import node replaces image-import in the wheel (legacy types stay loadable, never offered).
+    expect(list.some((item) => item.type === 'import' && item.portId === 'out')).toBe(true);
+    expect(list.some((item) => item.type === 'image-import')).toBe(false);
     expect(list.every((item) => {
       const port = PIPELINE_NODE_DEFS[item.type].outputs.find((entry) => entry.id === item.portId);
-      return !!port && portsCompatible(port.type, 'image');
+      const types = port ? [port.type, ...Object.values(port.typeFrom?.map ?? {})] : [];
+      return types.some((t) => portsCompatible(t, 'image'));
     })).toBe(true);
     const visual = list.findIndex((item) => item.stage === 'visual');
     const later = list.findIndex((item) => item.stage !== 'visual' && item.stage !== 'storyboard');

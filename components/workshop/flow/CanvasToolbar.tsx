@@ -5,6 +5,9 @@ import {
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES, STAGE_ORDER, nodesForStage } from '@/lib/pipeline/catalog';
 import { PICTURE_EDIT_FAMILY, PICTURE_EDIT_FAMILY_LABEL } from '@/lib/pipeline/nodes/editNodes';
+import { isAddable, matchesNodeSearch } from '@/lib/pipeline/nodeDisplay';
+import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
+import { exposedHint, matchesWorkflow } from '@/lib/pipeline/customWorkflow';
 import type { PipelineStageId } from '@/types/pipeline';
 import { formatShortcut } from '@/lib/shortcuts';
 import { BUTTON_ZOOM_STEP } from '@/lib/canvas/gestures';
@@ -22,6 +25,9 @@ function CanvasAddMenu({ stageColor, laneStages, onAddNode }: {
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
   const openStages = usePipelineStore((s) => s.openStages);
+  // W10: groups saved with "Save as workflow" (lane workflows) sit on top as "My workflows".
+  const myWorkflows = useCustomWorkflowStore((s) => s.workflows);
+  useEffect(() => { if (open) void useCustomWorkflowStore.getState().load(); }, [open]);
 
   // Close on outside click and on Escape.
   useEffect(() => {
@@ -54,11 +60,37 @@ function CanvasAddMenu({ stageColor, laneStages, onAddNode }: {
             onChange={(event) => setQuery(event.target.value)}
             autoFocus
           />
+          {myWorkflows.some((wf) => matchesWorkflow(wf, q)) && (
+            <div className={styles.addMenuStage} data-add-family="my-workflows">
+              <div role="presentation" className={styles.addMenuItemSub}
+                style={{ padding: '8px 10px 2px', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 600 }}>
+                My workflows
+              </div>
+              {myWorkflows.filter((wf) => matchesWorkflow(wf, q)).map((wf) => (
+                <button
+                  key={wf.id}
+                  type="button"
+                  role="menuitem"
+                  className={styles.addMenuItem}
+                  data-add-workflow={wf.id}
+                  onClick={() => { void useCustomWorkflowStore.getState().insert(wf.id); close(); }}
+                >
+                  <span className={styles.addMenuItemIcon} aria-hidden="true">{nodeIcon((wf.icon ?? 'boxes').toLowerCase(), 14)}</span>
+                  <span className={styles.addMenuItemCopy}>
+                    <span>{wf.name}</span>
+                    <span className={styles.addMenuItemSub}>{exposedHint(wf)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           {STAGE_ORDER.map((stageId) => {
             const stage = STAGES[stageId];
             const groupMatch = !q || `${stage.title} ${stage.tagline}`.toLowerCase().includes(q);
-            const defs = nodesForStage(stageId).filter((def) => (
-              !q || groupMatch || `${def.title} ${def.subtitle} ${(PICTURE_EDIT_FAMILY as readonly string[]).includes(def.type) ? PICTURE_EDIT_FAMILY_LABEL : ''}`.toLowerCase().includes(q)
+            // W10: old import nodes are hidden (still loadable); search also reads tags + synonyms (nodeDisplay).
+            const defs = nodesForStage(stageId).filter((def) => isAddable(def) && (
+              !q || groupMatch || matchesNodeSearch(def, q)
+                || ((PICTURE_EDIT_FAMILY as readonly string[]).includes(def.type) && PICTURE_EDIT_FAMILY_LABEL.toLowerCase().includes(q))
             ));
             if (q && !groupMatch && defs.length === 0) return null;
             const opened = openStages.includes(stageId) || laneStages.includes(stageId);

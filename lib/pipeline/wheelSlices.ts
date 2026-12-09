@@ -1,4 +1,5 @@
 import { PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
+import { wirePortFor, type CustomWorkflowSummary } from '@/lib/pipeline/customWorkflow';
 
 /** One slice per workshop group. A tenth group would open from More. */
 export const WHEEL_MAX_SLICES = 9;
@@ -511,4 +512,34 @@ export function wheelPlacement(
       maxY: bottom - SPACE_EDGE - originY,
     },
   };
+}
+
+// ── W10: "My workflows" slice (lane workflows) ─────────────────────────────
+
+export const MY_WORKFLOWS_SLICE = 'my-workflows';
+
+/**
+ * The link wheel's "My workflows" slice: saved workflows with an exposed border port the dropped wire fits
+ * (`wireSide` = side of the port the wire was dragged from). Null when none fits. Picking one inserts the
+ * workflow in free space and wires it (stores/customWorkflowStore.ts `insert(id, { wire })`).
+ */
+export function workflowWheelSlice(
+  workflows: readonly CustomWorkflowSummary[],
+  wire: { type: string; side: 'in' | 'out' },
+  color = '#c084fc',
+): WheelSlice | null {
+  const options: WheelOption[] = [];
+  for (const wf of workflows) {
+    const port = wirePortFor(wf, wire.type, wire.side);
+    if (!port) continue;
+    options.push({
+      id: wf.id,
+      label: wf.name,
+      hint: `${port.side === 'in' ? 'takes' : 'sends'} ${port.label} · ${wf.nodeCount} card${wf.nodeCount === 1 ? '' : 's'}`,
+      icon: (wf.icon ?? 'boxes').toLowerCase(),
+      color,
+    });
+  }
+  if (options.length === 0) return null;
+  return { id: MY_WORKFLOWS_SLICE, label: 'My workflows', icon: 'boxes', color, options };
 }

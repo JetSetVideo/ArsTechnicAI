@@ -1,0 +1,223 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// W10 Prompt node helpers (lane `authoring`). PURE: no store, no catalog values.
+//
+// A Prompt holds hand-written words:
+//   • main text with `{name}` variables — each variable without a list becomes an optional text INPUT port
+//     `var:<name>` on the Prompt node (`params.variables`, kept in sync through `retypeNode`);
+//   • an "Avoid" text (negative), which may use the same variables;
+//   • list variables `bg = white | marble | oak` (`params.lists` / `meta.lists`): every value is one run, and
+//     several lists multiply (2 lists of 3 and 4 values → 12 runs). Only lists the text actually uses multiply.
+//
+// Generate (lane generate) reads a wired Prompt with:
+//   expandPrompt(promptPayload(source, variant), wiredPromptVars(source, nodes, edges))
+// → one PromptRun per list combination: { text, negative, values, missing }.
+// Signatures are frozen on artifacts/w10-generate/b-authoring.md.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
+
+/** Most runs one Prompt may expand to (the Generate card shows the real product before paying). */
+export const LIST_RUN_CAP = 500;
+/** Input-port prefix of variable ports (same as nodes/prompt.ts PROMPT_VAR_PORT_PREFIX; kept here to stay pure). */
+export const VAR_PORT_PREFIX = 'var:';
+
+/** `{name}`: a letter or _ first, then letters, digits, _ or - (max 32). `{__input_x}` (template internals) is ignored. */
+const VAR_RE = /\{([A-Za-z_][A-Za-z0-9_-]{0,31})\}/g;
+
+function isUserVar(name: string): boolean {
+  return !name.startsWith('__');
+}
+
+/** Variable names used in the main text (then the Avoid text), in first-seen order, unique. */
+export function promptVariables(text: string, negative = ''): string[] {
+  const seen: string[] = [];
+  for (const src of [text ?? '', negative ?? '']) {
+    for (const m of src.matchAll(VAR_RE)) {
+      const name = m[1];
+      if (isUserVar(name) && !seen.includes(name)) seen.push(name);
+    }
+  }
+  return seen;
+}
+
+/** One list line `bg = white | marble | oak` (also `bg: a | b`). Values trimmed, empties dropped, unique. */
+export function parseListLine(line: string): { name: string; values: string[] } | null {
+  const m = /^\s*\{?([A-Za-z_][A-Za-z0-9_-]{0,31})\}?\s*[=:]\s*(.*)$/.exec(line ?? '');
+  if (!m || !isUserVar(m[1])) return null;
+  const values: string[] = [];
+  for (const raw of m[2].split('|')) {
+    const v = raw.trim();
+    if (v && !values.includes(v)) values.push(v);
+  }
+  return values.length ? { name: m[1], values } : null;
+}
+
+/** Every list line of a block (one per line; `#` comments and unparsable lines are skipped; a repeated name wins last). */
+export function parseLists(src: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const line of (src ?? '').split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
+    const got = parseListLine(line);
+    if (got) out[got.name] = got.values;
+  }
+  return out;
+}
+
+/** The block form of `lists` (inverse of parseLists). */
+export function formatLists(lists: Record<string, string[]> | undefined): string {
+  return Object.entries(lists ?? {}).map(([k, vs]) => `${k} = ${vs.join(' | ')}`).join('\n');
+}
+
+/** Clean a stored lists value (params / meta may hold anything after a hand-edited draft). */
+export function cleanLists(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(k) || !isUserVar(k) || !Array.isArray(v)) continue;
+    const vals = v.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean);
+    if (vals.length) out[k] = [...new Set(vals)];
+  }
+  return out;
+}
+
+/** Variables that become input ports (`params.variables`): used in the texts, minus the ones a list fills. */
+export function portVariables(text: string, negative: string, lists: Record<string, string[]>): string[] {
+  return promptVariables(text, negative).filter((n) => !(n in (lists ?? {})));
+}
+
+/** Lists the texts actually use (only these multiply runs). */
+export function usedListNames(payload: Pick<PromptPayload, 'text' | 'negative' | 'lists'>): string[] {
+  const used = promptVariables(payload.text, payload.negative);
+  return Object.keys(payload.lists ?? {}).filter((k) => used.includes(k) && (payload.lists[k]?.length ?? 0) > 0);
+}
+
+/** Number of runs the lists give (product of their sizes; 1 with no list). Not capped. */
+export function comboCount(lists: Record<string, string[]>, only?: string[]): number {
+  const names = (only ?? Object.keys(lists ?? {})).filter((k) => (lists?.[k]?.length ?? 0) > 0);
+  return names.reduce((n, k) => n * lists[k].length, 1);
+}
+
+/**
+ * Every combination of list values, in a stable order (the FIRST list varies slowest: bg=white·light=soft,
+ * bg=white·light=hard, bg=marble·…). `[{}]` when there is no list. At most `cap` combinations.
+ */
+export function listCombos(lists: Record<string, string[]>, only?: string[], cap = LIST_RUN_CAP): Record<string, string>[] {
+  const names = (only ?? Object.keys(lists ?? {})).filter((k) => (lists?.[k]?.length ?? 0) > 0);
+  let out: Record<string, string>[] = [{}];
+  for (const name of names) {
+    const next: Record<string, string>[] = [];
+    for (const combo of out) {
+      for (const value of lists[name]) {
+        if (next.length >= cap) break;
+        next.push({ ...combo, [name]: value });
+      }
+      if (next.length >= cap) break;
+    }
+    out = next;
+  }
+  return out;
+}
+
+/** Replace `{name}` with values; names without a value stay literal and are listed in `missing` (unique). */
+export function fillTemplate(text: string, values: Record<string, string>): { text: string; missing: string[] } {
+  const missing: string[] = [];
+  const out = (text ?? '').replace(VAR_RE, (whole, name: string) => {
+    if (!isUserVar(name)) return whole;
+    const v = values?.[name];
+    if (typeof v === 'string' && v.trim() !== '') return v;
+    if (!missing.includes(name)) missing.push(name);
+    return whole;
+  });
+  return { text: out, missing };
+}
+
+export interface PromptPayload {
+  text: string;
+  negative: string;
+  lists: Record<string, string[]>;
+  /** Port variables (no list names). */
+  variables: string[];
+}
+
+function frontVariant(node: PipelineNode): NodeVariant | undefined {
+  return node.variants?.find((v) => v.id === node.activeVariantId) ?? node.variants?.[0];
+}
+
+/**
+ * What a Prompt node says: the working (front) version when there is one (`text`, `meta.negative`,
+ * `meta.lists`), else its params (a Prompt typed before its first save).
+ */
+export function promptPayload(node: PipelineNode, variant?: NodeVariant): PromptPayload {
+  const v = variant ?? frontVariant(node);
+  const p = node.params ?? {};
+  const text = typeof v?.text === 'string' ? v.text : typeof p.text === 'string' ? p.text : '';
+  const metaNeg = v?.meta?.negative;
+  const negative = typeof metaNeg === 'string' ? metaNeg : typeof p.negative === 'string' ? p.negative : '';
+  const lists = cleanLists(v?.meta && 'lists' in v.meta ? v.meta.lists : p.lists);
+  return { text, negative, lists, variables: portVariables(text, negative, lists) };
+}
+
+/**
+ * Text wired INTO a Prompt node: `var:<name>` ports → values (several wires on one port join with ", "),
+ * `context` port → extra paragraphs. Reads each source's front version text.
+ */
+export function wiredPromptVars(
+  node: PipelineNode,
+  nodes: PipelineNode[],
+  edges: PipelineEdge[],
+): { values: Record<string, string>; context: string[] } {
+  const values: Record<string, string> = {};
+  const context: string[] = [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const e of edges) {
+    if (e.to !== node.id) continue;
+    const src = byId.get(e.from);
+    if (!src) continue;
+    const text = (frontVariant(src)?.text ?? '').trim();
+    if (!text) continue;
+    if (e.toPort.startsWith(VAR_PORT_PREFIX)) {
+      const name = e.toPort.slice(VAR_PORT_PREFIX.length);
+      values[name] = values[name] ? `${values[name]}, ${text}` : text;
+    } else if (e.toPort === 'context') {
+      context.push(text);
+    }
+  }
+  return { values, context };
+}
+
+export interface PromptRun {
+  /** Main text with every known variable filled in (+ wired context paragraphs). */
+  text: string;
+  negative: string;
+  /** The values used for this run: wired variables + this run's list values (name-template tokens). */
+  values: Record<string, string>;
+  /** Variables still empty (shown as a readiness warning before paying). */
+  missing: string[];
+}
+
+/** One run per list combination (lists the text does not use never multiply). */
+export function expandPrompt(
+  payload: PromptPayload,
+  wired?: { values: Record<string, string>; context: string[] },
+  opts: { cap?: number } = {},
+): PromptRun[] {
+  const combos = listCombos(payload.lists, usedListNames(payload), opts.cap ?? LIST_RUN_CAP);
+  const base = wired?.values ?? {};
+  const ctx = (wired?.context ?? []).filter(Boolean);
+  return combos.map((combo) => {
+    const values = { ...base, ...combo };
+    const main = fillTemplate(payload.text, values);
+    const neg = fillTemplate(payload.negative, values);
+    const text = ctx.length ? [main.text.trim(), ...ctx].filter(Boolean).join('\n\n') : main.text;
+    const missing = [...main.missing, ...neg.missing.filter((m) => !main.missing.includes(m))];
+    return { text, negative: neg.text, values, missing };
+  });
+}
+
+/** Short card/panel line: "3 runs · bg × 3" / "12 runs · bg × 3 · light × 4" / "" with no list. */
+export function listSummary(payload: Pick<PromptPayload, 'text' | 'negative' | 'lists'>): string {
+  const used = usedListNames(payload);
+  if (!used.length) return '';
+  const n = comboCount(payload.lists, used);
+  return `${n} run${n === 1 ? '' : 's'} · ${used.map((k) => `${k} × ${payload.lists[k].length}`).join(' · ')}`;
+}

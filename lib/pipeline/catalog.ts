@@ -8,6 +8,7 @@
 import type {
   PipelineStageDef,
   PipelineNodeDef,
+  PipelinePort,
   PipelineStageId,
   ParamDef,
   ParamOption,
@@ -19,6 +20,12 @@ import { nb3NodeDefs } from '@/lib/pipeline/nodes/nb3Nodes';
 import { lightRoomNodeDefs } from '@/lib/pipeline/nodes/lightRoom';
 import { cameraAngleNodeDefs } from '@/lib/pipeline/nodes/cameraAngle';
 import { editNodeDefs, PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
+// W10 (lane core registers; lanes import/authoring/generate fill their own files).
+import { importNodeDefs } from '@/lib/pipeline/nodes/import';
+import { promptNodeDefs } from '@/lib/pipeline/nodes/prompt';
+import { sketchNodeDefs } from '@/lib/pipeline/nodes/sketch';
+import { annotateNodeDefs } from '@/lib/pipeline/nodes/annotate';
+import { generateNodeDefs } from '@/lib/pipeline/nodes/generate';
 
 const opts = (...values: [string, string][]): ParamOption[] =>
   values.map(([value, label]) => ({ value, label }));
@@ -281,6 +288,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   // ═══ STAGE 1 — CONCEPT / MOODBOARD ════════════════════════════════════════
 
   'moodboard-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'moodboard-import', stage: 'concept',
     title: 'Import References', subtitle: 'Drop inspiration images', icon: 'upload',
     execution: 'import',
@@ -356,6 +364,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   // ═══ STAGE 2 — SCRIPT ════════════════════════════════════════════════════
 
   'script-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'script-import', stage: 'script',
     title: 'Import Script', subtitle: 'Paste or upload screenplay', icon: 'file-text',
     execution: 'import',
@@ -442,7 +451,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'prompt-craft': {
     type: 'prompt-craft', stage: 'script',
-    title: 'Prompt Lab', subtitle: 'Craft image prompts from story', icon: 'flask',
+    title: 'Prompt Lab (AI)', subtitle: 'The AI writes image prompts from your story', icon: 'flask',
+    tags: ['ai', 'prompt', 'write prompts', 'story'],
     execution: 'banana-text',
     inputs: [
       { id: 'script', label: 'Script', type: 'script', optional: true },
@@ -598,6 +608,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   },
 
   'model3d-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'model3d-import', stage: 'world',
     title: 'Import 3D Model', subtitle: 'GLB / OBJ real geometry', icon: 'boxes',
     execution: 'import',
@@ -667,7 +678,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'animatic': {
     type: 'animatic', stage: 'storyboard',
-    title: 'Animatic', subtitle: 'Timed frame sequence', icon: 'gallery-horizontal',
+    title: 'Animatic', subtitle: 'Timed frame sequence · plan only', icon: 'gallery-horizontal',
+    specOnly: 'Plan only — no video processed',
     execution: 'compose',
     inputs: [
       { id: 'frames', label: 'Frames', type: 'image', multi: true },
@@ -687,6 +699,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   // ═══ STAGE 5 — VISUALS ═══════════════════════════════════════════════════
 
   'image-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'image-import', stage: 'visual',
     title: 'Import Image', subtitle: 'Bring your own frame', icon: 'image-plus',
     execution: 'import',
@@ -697,7 +710,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'sketch-gen': {
     type: 'sketch-gen', stage: 'visual',
-    title: 'Rough Sketch', subtitle: 'Explore composition fast', icon: 'pencil',
+    title: 'AI rough sketch', subtitle: 'The AI draws a quick composition sketch', icon: 'pencil',
+    tags: ['ai', 'rough', 'thumbnail', 'composition', 'generate'],
     execution: 'banana-image',
     inputs: [
       { id: 'prompt', label: 'Prompt', type: 'text', optional: true },
@@ -724,6 +738,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   'keyframe-gen': {
     type: 'keyframe-gen', stage: 'visual',
     title: 'Key Visual', subtitle: 'banana2 hero frame', icon: 'sparkles',
+    tags: ['generate', 'hero', 'key art', 'picture', 'render'],
     execution: 'banana-image',
     inputs: [
       { id: 'prompt', label: 'Prompt', type: 'text', optional: true },
@@ -820,6 +835,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   // ═══ STAGE 6 — MOTION ════════════════════════════════════════════════════
 
   'video-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'video-import', stage: 'motion',
     title: 'Import Video', subtitle: 'Bring your own footage', icon: 'file-video',
     execution: 'import',
@@ -878,7 +894,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'frame-interpolate': {
     type: 'frame-interpolate', stage: 'motion',
-    title: 'Interpolate', subtitle: 'Smooth / slow-mo', icon: 'gauge',
+    title: 'Interpolate', subtitle: 'Smooth / slow-mo · plan only', icon: 'gauge',
+    specOnly: 'Plan only — no video processed',
     execution: 'local',
     inputs: [{ id: 'video', label: 'Video', type: 'video' }],
     outputs: [{ id: 'video', label: 'Video', type: 'video' }],
@@ -892,7 +909,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'stabilize': {
     type: 'stabilize', stage: 'motion',
-    title: 'Stabilize', subtitle: 'Remove shake', icon: 'anchor',
+    title: 'Stabilize', subtitle: 'Remove shake · plan only', icon: 'anchor',
+    specOnly: 'Plan only — no video processed',
     execution: 'local',
     inputs: [{ id: 'video', label: 'Video', type: 'video' }],
     outputs: [{ id: 'video', label: 'Video', type: 'video' }],
@@ -906,6 +924,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
   // ═══ STAGE 7 — AUDIO ═════════════════════════════════════════════════════
 
   'audio-import': {
+    legacy: true, // W10: replaced by `import` in Add node / wheel; old projects still load it.
     type: 'audio-import', stage: 'audio',
     title: 'Import Audio', subtitle: 'Music, VO or SFX file', icon: 'file-audio',
     execution: 'import',
@@ -1129,7 +1148,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'transcode': {
     type: 'transcode', stage: 'delivery',
-    title: 'Transcode', subtitle: 'Codec & container', icon: 'cog',
+    title: 'Transcode', subtitle: 'Codec & container · plan only', icon: 'cog',
+    specOnly: 'Plan only — no video processed',
     execution: 'local',
     inputs: [{ id: 'format', label: 'Format', type: 'format', multi: true }],
     outputs: [{ id: 'file', label: 'File', type: 'video' }],
@@ -1196,6 +1216,9 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
 // ── Node definitions owned outside this file (W7: lib/pipeline/nodes/*) ─────
 // Builders get the shared option sets here, after they exist; see nodes/kit.ts.
+/** W10 hand-built generation nodes, in Add-node order (top of Visuals). */
+export const W10_VISUAL_NODES = ['import', 'prompt', 'sketch', 'annotate', 'generate'] as const;
+
 const NODE_KIT: NodeKit = {
   opts, seedParam, variantCountParam, ASPECT_RATIOS, ART_STYLES, CAMERA_SHOTS, CAMERA_ANGLES,
   LIGHTING, MOODS, TIME_OF_DAY, WEATHER,
@@ -1206,6 +1229,8 @@ const NODE_KIT: NodeKit = {
   const external = {
     ...resizeNodeDefs(NODE_KIT), ...nb3NodeDefs(NODE_KIT), ...lightRoomNodeDefs(NODE_KIT), ...cameraAngleNodeDefs(NODE_KIT),
     ...editNodeDefs(NODE_KIT),
+    ...importNodeDefs(NODE_KIT), ...promptNodeDefs(NODE_KIT), ...sketchNodeDefs(NODE_KIT), ...annotateNodeDefs(NODE_KIT),
+    ...generateNodeDefs(NODE_KIT),
   };
   const ordered: Record<string, PipelineNodeDef> = {};
   // W9: the 12 picture-edit nodes sit together, in family order, where Color Grade was
@@ -1213,6 +1238,10 @@ const NODE_KIT: NodeKit = {
   const all: Record<string, PipelineNodeDef> = { ...PIPELINE_NODE_DEFS, ...external };
   const family = new Set<string>(PICTURE_EDIT_FAMILY);
   for (const [key, def] of Object.entries(PIPELINE_NODE_DEFS)) {
+    // W10: Import + the hand-built generation nodes open Visuals, in job order.
+    if (key === 'image-import') {
+      for (const k of W10_VISUAL_NODES) if (external[k]) ordered[k] = external[k];
+    }
     if (key === 'color-grade') {
       if (external['image-expand']) ordered['image-expand'] = external['image-expand'];
       for (const k of PICTURE_EDIT_FAMILY) if (all[k]) ordered[k] = all[k];
@@ -1396,10 +1425,15 @@ export function linkCandidates(
   const catalog = Object.values(PIPELINE_NODE_DEFS);
   const found: LinkCandidate[] = [];
   for (const def of catalog) {
+    if (def.legacy) continue; // W10: old import nodes stay loadable but are never offered
+    // Type-level: static port types (= each typeFrom port's default; see lib/pipeline/nodePorts.ts typePorts).
     const ports = seeking === 'input' ? def.inputs : def.outputs;
-    const port = ports.find((item) => (
-      seeking === 'input' ? portsCompatible(portType, item.type) : portsCompatible(item.type, portType)
-    ));
+    // W10: a port whose type follows a param (Import kind, Generate mode) fits when ANY of its types fits;
+    // spawnLinkedNode then sets that param (nodePorts.paramsToFit).
+    const types = (item: PipelinePort) => [item.type, ...Object.values(item.typeFrom?.map ?? {})];
+    const port = ports.find((item) => types(item).some((t) => (
+      seeking === 'input' ? portsCompatible(portType, t) : portsCompatible(t, portType)
+    )));
     if (!port) continue;
     found.push({ type: def.type, title: def.title, stage: def.stage, icon: def.icon, portId: port.id });
   }

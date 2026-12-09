@@ -1,4 +1,4 @@
-import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
 import type { PipelineEdge, PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { LANE_WIDTH, laneX } from '@/stores/pipelineStore';
 import { COLLAPSED_HEADER } from './laneFrames';
@@ -42,12 +42,12 @@ export function wiringFor(
 
   for (const nodeId of memberIds) {
     const node = byId.get(nodeId);
-    const def = node ? PIPELINE_NODE_DEFS[node.type] : undefined;
-    if (!def) continue;
-    for (const port of def.inputs) {
+    if (!node) continue;
+    const ports = nodePorts(node);
+    for (const port of ports.inputs) {
       inputs.push(cycleFor(nodeId, port.id, port.type, 'in', members, edges));
     }
-    for (const port of def.outputs) {
+    for (const port of ports.outputs) {
       outputs.push(cycleFor(nodeId, port.id, port.type, 'out', members, edges));
     }
   }

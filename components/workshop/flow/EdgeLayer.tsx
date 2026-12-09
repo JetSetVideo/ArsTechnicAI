@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { findPort } from '@/lib/pipeline/nodePorts';
+import { displayTitle } from '@/lib/pipeline/nodeDisplay';
 import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
 import { chainOf, foldedPlateSize } from '@/lib/pipeline/groupTree';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
@@ -120,10 +122,10 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
     if (!stored) return null;
     const node = live(stored);
     const def = PIPELINE_NODE_DEFS[node.type];
-    const port = (side === 'out' ? def?.outputs : def?.inputs)?.find((p) => p.id === portId);
+    const port = findPort(node, portId, side);
     const at = side === 'out' ? outputPortPos(node, portId) : inputPortPos(node, portId);
     if (!at || !port) return null;
-    return { ...at, type: port.type, label: port.label, cardTitle: node.title || def?.title || node.type };
+    return { ...at, type: port.type, label: port.label, cardTitle: def ? displayTitle(node) : node.title || node.type };
   };
   const ports = layoutGroupPorts({
     links: edges.map((e) => ({ id: e.id, from: e.from, fromPort: e.fromPort, to: e.to, toPort: e.toPort, type: e.type })),

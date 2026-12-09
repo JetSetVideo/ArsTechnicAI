@@ -5,6 +5,7 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { PIPELINE_NODE_DEFS, portsCompatible } from '@/lib/pipeline/catalog';
+import { nodeOutputs, typePorts } from '@/lib/pipeline/nodePorts';
 import { MASK_PARAMS } from '@/lib/nb3/nodeOps';
 import { pictureSize, saveMaskCanvas } from '@/lib/nb3/client';
 import { filterToDef } from './editTools';
@@ -23,8 +24,8 @@ export async function spawnEditNode(
   const store = usePipelineStore.getState();
   const def = PIPELINE_NODE_DEFS[type];
   if (!def) return { error: `The “${type}” node is not available in this build yet.` };
-  const out = PIPELINE_NODE_DEFS[node.type]?.outputs.find((o) => portsCompatible(o.type, 'image'));
-  const inPort = def.inputs.find((i) => portsCompatible('image', i.type) && i.type === 'image')?.id ?? 'image';
+  const out = nodeOutputs(node).find((o) => portsCompatible(o.type, 'image'));
+  const inPort = typePorts(type).inputs.find((i) => portsCompatible('image', i.type) && i.type === 'image')?.id ?? 'image';
   const id = out ? store.spawnLinkedNode({ type, newPortId: inPort, sourceId: node.id, sourcePortId: out.id, sourceSide: 'out' }) : null;
   if (!id) return { error: 'This node has no picture output to wire from.' };
   const { kept, dropped } = filterToDef(def, params, ALWAYS);

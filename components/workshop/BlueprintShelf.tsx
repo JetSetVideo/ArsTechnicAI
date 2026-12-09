@@ -76,7 +76,7 @@ export const BlueprintShelf: React.FC<{
   const saveCurrent = () => {
     const { nodes, edges } = usePipelineStore.getState();
     if (nodes.length === 0) return;
-    const name = window.prompt('Name this blueprint');
+    const name = window.prompt('Name this saved version of the canvas');
     if (!name?.trim()) return;
     const bp = graphToBlueprint(nodes, edges, {
       name: name.trim(),
@@ -88,7 +88,7 @@ export const BlueprintShelf: React.FC<{
 
   const list = (
     <div className={styles.list}>
-      {blueprints.length === 0 && <p className={styles.meta}>No blueprints yet.</p>}
+      {blueprints.length === 0 && <p className={styles.meta}>No saved versions yet.</p>}
       {blueprints.map((bp) => (
         <div key={bp.id} className={styles.row}>
           <span className={styles.name}>{bp.name}</span>
@@ -127,7 +127,7 @@ export const BlueprintShelf: React.FC<{
           onClick={() => setOpen((value) => !value)}
         >
           <GitBranch size={12} />
-          Blueprints
+          Starting graphs
           <span className={homeStyles.chev} aria-hidden="true">
             {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           </span>
@@ -140,13 +140,13 @@ export const BlueprintShelf: React.FC<{
   return (
     <div className={styles.wrap}>
       <button type="button" className={styles.trigger} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <GitBranch size={14} /> Blueprints
+        <GitBranch size={14} /> Saved versions
       </button>
       {open && (
         <div className={styles.panel}>
           {list}
           <button type="button" className={styles.save} onClick={saveCurrent} disabled={nodeCount === 0}>
-            Save this pipeline as a blueprint
+            Save this canvas as a version
           </button>
         </div>
       )}

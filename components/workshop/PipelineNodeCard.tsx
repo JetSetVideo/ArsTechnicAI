@@ -19,7 +19,9 @@ import {
   nodeSize,
   type ResizeHandle,
 } from '@/lib/pipeline/nodeSizing';
-import { nodePanelFor } from './nodePanels/registry';
+import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
+import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { VersionScrubber } from './VersionScrubber';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import { collapsedStack } from './laneFrames';
@@ -76,8 +78,8 @@ function explainRefusedWire(args: {
     wireSide: args.wireSide,
     wireType: args.wireType,
     sameNode: args.sourceId === args.targetId,
-    targetTitle: target.title || def.title,
-    target: def,
+    targetTitle: displayTitle(target),
+    target: nodePorts(target),
     hitSide: args.hitSide,
     hitPortId: args.hitPortId,
     compatible: portsCompatible,
@@ -126,7 +128,7 @@ function importDisplayTitle(
   const metaName = typeof active?.meta?.name === 'string' ? active.meta.name : undefined;
   const format = assetFormatLabel(metaName || active?.label, active?.image);
   if (!active?.image || !format) {
-    return { title: node.title || catalogTitle, subtitle: 'Bring your own frame' };
+    return { title: displayTitle(node), subtitle: 'Bring your own frame' };
   }
   const baseName = String(metaName || active.label || '')
     .replace(/\.[a-z0-9]+$/i, '')
@@ -136,7 +138,8 @@ function importDisplayTitle(
     && node.title !== catalogTitle
     && !/^Import(\s|\.|$)/i.test(node.title);
   return {
-    title: custom ? node.title : `Import .${format.toLowerCase()}`,
+    // W10: old import nodes read "Import · <kind>" (lib/pipeline/nodeDisplay.ts).
+    title: custom ? node.title : isLegacyImportType(node.type) ? displayTitle(node) : `Import .${format.toLowerCase()}`,
     subtitle: baseName || `Bring your own .${format.toLowerCase()}`,
   };
 }
@@ -631,7 +634,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const canFanStack = picture && buriedVariants.length > 0 && !folded;
   const importLabels = picture
     ? importDisplayTitle(node, active, def.title)
-    : { title: node.title, subtitle: def.subtitle };
+    : { title: displayTitle(node), subtitle: def.subtitle };
+  const ports = nodePorts(node);
 
   return (
     <div
@@ -817,6 +821,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </span>
               )}
             </div>
+            {(() => { const CardNote = folded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
 
             <div className={styles.nodePreview}>
               {emptyPicture ? (
@@ -852,14 +857,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 <div className={styles.previewEmpty}>
                   <ImageOff size={16} />
                   <span>
-                    {def.type === 'image-import' || def.type === 'moodboard-import' ? 'Drop a picture here, or import in inspector'
+                    {def.specOnly ? def.specOnly
+                      : def.type === 'image-import' || def.type === 'moodboard-import' ? 'Drop a picture here, or import in inspector'
                       : def.execution === 'import' ? 'Import in inspector'
+                      : def.execution === 'author' ? 'Open the inspector to make it'
                       : def.execution === 'manual' ? 'Author in inspector'
                       : def.execution === 'expand' ? 'Choose pictures in the inspector'
                       : 'Not generated yet'}
                   </span>
                 </div>
               )}
+              {(() => { const Face = folded ? undefined : nodePanelFor(node.type)?.Card; return Face ? <Face node={node} active={active} /> : null; })()}
             </div>
 
             {!picture && (
@@ -871,15 +879,15 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     e.stopPropagation();
                     // Nodes whose panel owns the run (cost shown there: Light Room, Camera Angle, NB3 tools)
                     // open that panel instead of spending from the card with no price in sight.
-                    if (nodePanelFor(node.type)?.ownsRun) { usePipelineStore.getState().openInspectorTab(node.id, 'params'); return; }
+                    if (nodePanelFor(node.type)?.ownsRun || def.execution === 'author' || node.type === 'import') { usePipelineStore.getState().openInspectorTab(node.id, 'params'); return; }
                     void usePipelineStore.getState().runNode(node.id, apiKey);
                   }}
-                  title={nodePanelFor(node.type)?.ownsRun ? 'Open the settings — the cost is shown beside Run there' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
+                  title={def.execution === 'author' || node.type === 'import' ? 'Open it in the inspector — nothing runs, nothing is spent' : nodePanelFor(node.type)?.ownsRun ? 'Open the settings — the cost is shown beside Run there' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
                 >
                   {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
                   {def.execution === 'expand'
                     ? (isRunning && typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : 'Expand')
-                    : nodePanelFor(node.type)?.ownsRun ? 'Set up' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
+                    : def.execution === 'author' || node.type === 'import' ? 'Open' : nodePanelFor(node.type)?.ownsRun ? 'Set up' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
                 </button>
                 <button
                   data-deck
@@ -924,7 +932,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         ))}
 
         {/* Ports */}
-        {def.inputs.map((port, i) => {
+        {ports.inputs.map((port, i) => {
           const look = portLook(wire, node.id, 'in', port.id, port.type, portConnected('in', port.id));
           return (
             <div
@@ -950,7 +958,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             </div>
           );
         })}
-        {def.outputs.map((port, i) => {
+        {ports.outputs.map((port, i) => {
           const look = portLook(wire, node.id, 'out', port.id, port.type, portConnected('out', port.id));
           return (
             <div

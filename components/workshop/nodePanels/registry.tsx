@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type React from 'react';
-import type { PipelineNode } from '@/types/pipeline';
+import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 
 export interface NodePanelProps {
   node: PipelineNode;
@@ -21,6 +21,9 @@ export interface NodePanelEntry {
   replaceForm?: boolean;
   /** The panel has its own Run button (with cost): the inspector footer hides its generic one. */
   ownsRun?: boolean;
+  /** W10 (lane import): drawn INSIDE the card's preview box as its last child (position it absolutely) — kind
+   *  chips, counts, badges, a drop zone. Not drawn on folded cards. */
+  Card?: React.ComponentType<{ node: PipelineNode; active?: NodeVariant }>;
 }
 
 const PANELS = new Map<string, NodePanelEntry>();
@@ -31,4 +34,17 @@ export function registerNodePanel(type: string, entry: NodePanelEntry): void {
 
 export function nodePanelFor(type: string): NodePanelEntry | undefined {
   return PANELS.get(type);
+}
+
+// W10 (lane generate): a one-line note on the node CARD (e.g. Generate "40 × 5 × 1 = 200 runs · ≈ $14.00",
+// W9 Edit family "Uses 1 of 4 pictures"). Rendered by PipelineNodeCard under the header; must be cheap.
+export type CardNoteComponent = React.ComponentType<{ node: PipelineNode }>;
+const CARD_NOTES = new Map<string, CardNoteComponent>();
+
+export function registerCardNote(type: string, note: CardNoteComponent): void {
+  CARD_NOTES.set(type, note);
+}
+
+export function cardNoteFor(type: string): CardNoteComponent | undefined {
+  return CARD_NOTES.get(type);
 }

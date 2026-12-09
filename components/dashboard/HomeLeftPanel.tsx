@@ -345,7 +345,7 @@ export const HomeLeftPanel: React.FC<HomeLeftPanelProps> = ({
             onOpenChange={setWorkflowsOpen}
             renderTrigger={({ toggle, open }) => (
               <button type="button" className={`${styles.quickAction} gn-menu-item`} onClick={toggle} aria-expanded={open}>
-                <FolderClock size={12} /> Workflows
+                <FolderClock size={12} /> Saved versions
                 <span className={styles.chev} aria-hidden="true">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
               </button>
             )}

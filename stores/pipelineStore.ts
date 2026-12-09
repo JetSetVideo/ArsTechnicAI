@@ -36,7 +36,10 @@ import {
 } from '@/lib/pipeline/scriptComposition';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
-import { runnerFor, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { runnerFor, runnerOptions, type RunInput, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { droppedLinksMessage, findPort, paramsToFit, portDrivingParams, portPicture, reconcileNodeEdges } from '@/lib/pipeline/nodePorts';
+import { useToastStore } from '@/stores/toastStore';
+import { applyBlueprintGroups, shiftInserted } from '@/lib/pipeline/insertGroups';
 import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import '@/lib/pipeline/runners/index';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
@@ -150,6 +153,13 @@ interface PipelineState {
   removeNodes: (ids: string[]) => void;
   renameNode: (id: string, title: string) => void;
   setParam: (id: string, key: string, value: unknown) => void;
+  /**
+   * W10: apply `patch` to the node's params (optional) and re-check every wire on it against the RESOLVED ports
+   * (nodePorts): edge types refresh, wires that no longer fit are dropped — one state write (one undo step) and a
+   * toast "N links removed". Returns the number of dropped wires. setParam routes here for port-driving params
+   * (Import `kind`, Generate `mode`, Prompt `variables`).
+   */
+  retypeNode: (id: string, patch?: Record<string, unknown>) => number;
   moveNodeToSlot: (id: string, stage: PipelineStageId, slot: number) => void;
   setNodePosition: (id: string, x: number, y: number) => void;
   /**
@@ -865,12 +875,36 @@ export const usePipelineStore = create<PipelineState>()(
       renameNode: (id, title) =>
         set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, title } : n)) })),
 
-      setParam: (id, key, value) =>
+      setParam: (id, key, value) => {
+        const node = get().nodes.find((n) => n.id === id);
+        // W10: a param that changes the node's ports re-checks its wires (one undo step + toast).
+        if (node && portDrivingParams(node.type).includes(key)) {
+          get().retypeNode(id, { [key]: value });
+          return;
+        }
         set((s) => ({
           nodes: s.nodes.map((n) =>
             n.id === id ? { ...n, params: { ...n.params, [key]: value } } : n
           ),
-        })),
+        }));
+      },
+
+      retypeNode: (id, patch) => {
+        const state = get();
+        const node = state.nodes.find((n) => n.id === id);
+        if (!node) return 0;
+        const nodes = patch && Object.keys(patch).length
+          ? state.nodes.map((n) => (n.id === id ? { ...n, params: { ...n.params, ...patch } } : n))
+          : state.nodes;
+        const { edges, dropped } = reconcileNodeEdges(nodes, state.edges, id);
+        if (nodes === state.nodes && edges === state.edges) return 0;
+        set({ nodes, edges });
+        if (dropped.length > 0) {
+          const title = nodes.find((n) => n.id === id)?.title || PIPELINE_NODE_DEFS[node.type]?.title || 'This node';
+          useToastStore.getState().info(droppedLinksMessage(dropped.length), `${title} changed what it sends or takes — links that no longer fit were removed. Undo puts them back.`);
+        }
+        return dropped.length;
+      },
 
       moveNodeToSlot: (id, stage, slot) => {
         set((s) => {
@@ -1546,8 +1580,16 @@ export const usePipelineStore = create<PipelineState>()(
           set({ pendingEdge: null });
           return false;
         }
-        const target = PIPELINE_NODE_DEFS[nodes.find((node) => node.id === toId)?.type ?? ''];
-        const input = target?.inputs.find((port) => port.id === toPort);
+        // W10: the store re-resolves both ends (nodePorts) — a caller's stale port type cannot sneak a misfit in.
+        const fromOut = findPort(nodes.find((node) => node.id === fromId), fromPort, 'out');
+        const input = findPort(nodes.find((node) => node.id === toId), toPort, 'in');
+        if (fromOut && input) {
+          if (!portsCompatible(fromOut.type, input.type)) {
+            set({ pendingEdge: null });
+            return false;
+          }
+          edgeType = fromOut.type;
+        }
         const filtered = input?.multi
           ? edges
           : edges.filter((edge) => !(edge.to === toId && edge.toPort === toPort));
@@ -1581,14 +1623,14 @@ export const usePipelineStore = create<PipelineState>()(
         const def = PIPELINE_NODE_DEFS[type];
         const state = get();
         const source = state.nodes.find((node) => node.id === sourceId);
-        const sourceDef = source ? PIPELINE_NODE_DEFS[source.type] : undefined;
-        const newPort = (sourceSide === 'out' ? def?.inputs : def?.outputs)?.find((port) => port.id === newPortId);
-        const sourcePort = (sourceSide === 'out' ? sourceDef?.outputs : sourceDef?.inputs)?.find((port) => port.id === sourcePortId);
-        if (!def || !source || !newPort || !sourcePort) return null;
-        const compatible = sourceSide === 'out'
-          ? portsCompatible(sourcePort.type, newPort.type)
-          : portsCompatible(newPort.type, sourcePort.type);
-        if (!compatible) return null;
+        const sourcePort = findPort(source, sourcePortId, sourceSide);
+        if (!def || !source || !sourcePort) return null;
+        // W10: a new Import / Generate takes the kind / mode that makes its port fit the wire (null = cannot fit).
+        const fitParams = paramsToFit(type, newPortId, sourceSide === 'out' ? 'in' : 'out', sourcePort.type);
+        if (!fitParams) return null;
+        const startParams = { ...defaultParams(def), ...fitParams };
+        const newPort = findPort({ type, params: startParams }, newPortId, sourceSide === 'out' ? 'in' : 'out');
+        if (!newPort) return null;
 
         const id = uuidv4();
         const node: PipelineNode = {
@@ -1597,7 +1639,7 @@ export const usePipelineStore = create<PipelineState>()(
           stage: def.stage,
           title: def.title,
           slot: state.nodes.filter((item) => item.stage === def.stage && item.inLane !== false).length,
-          params: defaultParams(def),
+          params: startParams,
           status: 'idle',
           variants: [],
         };
@@ -1674,8 +1716,7 @@ export const usePipelineStore = create<PipelineState>()(
           nodes = [...nodes, node];
         }
 
-        const target = PIPELINE_NODE_DEFS[nodes.find((item) => item.id === toId)?.type ?? ''];
-        const input = target?.inputs.find((port) => port.id === toPort);
+        const input = findPort(nodes.find((item) => item.id === toId), toPort, 'in');
         const edges = input?.multi
           ? state.edges
           : state.edges.filter((item) => !(item.to === toId && item.toPort === toPort));
@@ -1859,8 +1900,17 @@ export const usePipelineStore = create<PipelineState>()(
         const def = PIPELINE_NODE_DEFS[node.type];
         if (!def) return;
 
+        // W10: hand-authored nodes (Prompt, Sketch, Annotate) are never run — no version, no runner, no cost.
+        if (def.execution === 'author') {
+          if (node.status !== 'idle' || node.error) {
+            set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, status: 'idle', error: undefined, progress: undefined } : n)) }));
+          }
+          return;
+        }
+
         // ── Batch: an upstream node set to send ALL its pictures → run once per picture ──
-        if (!pick && BATCHABLE_EXECUTIONS.has(def.execution)) {
+        // (W10: a runner registered with `ownsBatch` gets every input in ONE call and batches itself.)
+        if (!pick && BATCHABLE_EXECUTIONS.has(def.execution) && !runnerOptions(node.type).ownsBatch) {
           const batchSrc = state.edges
             .filter((e) => e.to === id)
             .map((e) => state.nodes.find((n) => n.id === e.from))
@@ -1900,12 +1950,24 @@ export const usePipelineStore = create<PipelineState>()(
           try {
             const pictures: UpstreamPicture[] = [];
             const texts: Record<string, string> = {};
+            const inputs: RunInput[] = [];
             for (const e of state.edges.filter((edge) => edge.to === id)) {
               const src = state.nodes.find((n) => n.id === e.from);
               if (!src) continue;
               const v = pickFrom(src, pick);
+              const carriesAll = PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || !!src.outputAll;
+              inputs.push({
+                edge: e,
+                port: e.toPort,
+                type: findPort(src, e.fromPort, 'out')?.type ?? e.type,
+                source: src,
+                variant: v,
+                variants: carriesAll && !pick?.[src.id] ? src.variants : v ? [v] : [],
+              });
               if (v?.text) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + v.text;
-              const picture = await pictureForGenerator(v);
+              // W10: a node with several picture outputs (Sketch `composite`) sends the one this wire leaves from.
+              const portSrc = portPicture(v, e.fromPort);
+              const picture = await pictureForGenerator(v && portSrc !== v.image ? { ...v, image: portSrc, layers: undefined } : v);
               if (picture && v) {
                 pictures.push({
                   src: picture, nodeId: src.id, variantId: v.id, port: e.toPort, title: src.title,
@@ -1934,6 +1996,8 @@ export const usePipelineStore = create<PipelineState>()(
             await runner({
               warn: (message) => { warning = warning ? `${warning} · ${message}` : message; },
               allPictures,
+              inputs,
+              graph: { nodes: get().nodes, edges: get().edges },
               node: get().nodes.find((n) => n.id === id) ?? node,
               apiKey,
               pictures,
@@ -1958,7 +2022,7 @@ export const usePipelineStore = create<PipelineState>()(
           return;
         }
 
-        if (node.type === 'image-import' || node.type === 'moodboard-import') {
+        if (node.type === 'image-import' || node.type === 'moodboard-import' || node.type === 'import') {
           // Pictures arrive by import, not by running: nothing to compute, and no duplicate version.
           if (node.status === 'done') mark({ status: 'idle', error: undefined });
           return;
@@ -2023,16 +2087,30 @@ export const usePipelineStore = create<PipelineState>()(
             return;
           }
 
+          // W10: spec-only nodes (video processing is not built): say so, and refuse without an input.
+          if (def.specOnly && !state.edges.some((e) => e.to === id)) {
+            mark({ status: 'error', error: `${def.specOnly}. Wire an input first — this node only writes a plan.` });
+            return;
+          }
           // Non-model nodes: snapshot params as a "variant" so downstream can read them
-          const summary = def.params
-            .filter((p) => node.params[p.id] !== undefined && node.params[p.id] !== '')
-            .map((p) => `${p.label}: ${Array.isArray(node.params[p.id]) ? (node.params[p.id] as unknown[]).join(', ') : String(node.params[p.id])}`)
-            .join('\n');
+          const summary = [
+            ...(def.specOnly ? [`${def.specOnly}.`] : []),
+            ...def.params
+              .filter((p) => node.params[p.id] !== undefined && node.params[p.id] !== '')
+              .map((p) => `${p.label}: ${Array.isArray(node.params[p.id]) ? (node.params[p.id] as unknown[]).join(', ') : String(node.params[p.id])}`),
+          ].join('\n');
+          const image = typeof node.params.file === 'string' ? (node.params.file as string) : undefined;
+          // W10: no junk versions — re-running with unchanged params keeps the front version.
+          const front = activeVariant(node);
+          if (front && (front.text ?? '') === summary && front.image === image) {
+            mark({ status: 'done', error: undefined });
+            return;
+          }
           get().addVariant(id, {
-            label: `${def.title} spec`,
+            label: `${def.title} ${def.specOnly ? 'plan' : 'spec'}`,
             text: summary,
             paramsSnapshot: { ...node.params },
-            image: typeof node.params.file === 'string' ? (node.params.file as string) : undefined,
+            image,
           });
           mark({ status: 'done', error: undefined });
           return;
@@ -2154,7 +2232,7 @@ export const usePipelineStore = create<PipelineState>()(
               upstreamImages.push(picture);
               pictureRefs.push({
                 title: v?.label && v.label !== src.title ? `${src.title} — ${v.label}` : src.title,
-                portLabel: def.inputs.find((p) => p.id === e.toPort)?.label,
+                portLabel: findPort(node, e.toPort, 'in')?.label,
                 sourceType: src.type,
               });
             }
@@ -2392,10 +2470,6 @@ export const usePipelineStore = create<PipelineState>()(
               x: (viewW / 2 - state.viewport.x) / zoom,
               y: (viewH / 2 - state.viewport.y) / zoom,
             };
-        const packed = packCluster(
-          compiled.nodes.map((node) => node.id),
-          compiled.edges,
-        );
         const obstacles = mode === 'replace'
           ? []
           : state.nodes.map((node) => {
@@ -2408,6 +2482,33 @@ export const usePipelineStore = create<PipelineState>()(
           w: viewW / zoom,
           h: viewH / zoom,
         };
+        // W10: a blueprint that carries its group chain (custom workflow) keeps its plates, nesting and layout;
+        // the whole thing moves together into free space.
+        if (blueprint.groups?.length && compiled.sourceIds) {
+          const grouped = applyBlueprintGroups({
+            blueprint, nodes: compiled.nodes, sourceIds: compiled.sourceIds, newId: uuidv4, sizeOf: (node) => nodeSize(node),
+          });
+          const b = grouped.bounds;
+          const at = findClusterOrigin(center, b.w, b.h, obstacles, view);
+          const placedNodes = shiftInserted(grouped.nodes, at.x - b.x, at.y - b.y);
+          const inView = at.x >= view.x + 8 && at.y >= view.y + 8 && at.x + b.w <= view.x + view.w - 8 && at.y + b.h <= view.y + view.h - 8;
+          const nextViewport = inView
+            ? state.viewport
+            : { ...state.viewport, x: viewW / 2 - (at.x + b.w / 2) * zoom, y: viewH / 2 - (at.y + b.h / 2) * zoom };
+          set({
+            nodes: mode === 'replace' ? placedNodes : [...state.nodes, ...placedNodes],
+            edges: mode === 'replace' ? compiled.edges : [...state.edges, ...compiled.edges],
+            selectedId: placedNodes[0]?.id ?? (mode === 'replace' ? null : state.selectedId),
+            pendingEdge: null,
+            ...(mode === 'replace' ? { lastCookedNodeId: null } : {}),
+            viewport: nextViewport,
+          });
+          return compiled.warnings;
+        }
+        const packed = packCluster(
+          compiled.nodes.map((node) => node.id),
+          compiled.edges,
+        );
         const origin = findClusterOrigin(center, packed.width, packed.height, obstacles, view);
         const clusterId = uuidv4();
         const clusterFrame = { x: origin.x, y: origin.y, w: packed.width, h: packed.height };

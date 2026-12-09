@@ -10,6 +10,7 @@ import { duplicateLayers, groupLayers, moveLayers, removeLayers, ungroup } from 
 import { LayerTree } from './LayerTree';
 import { ASPECT_RATIOS, PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { countWords, isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useParentScripts } from './useParentScripts';
@@ -434,7 +435,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
   const { updateVariant, transformVariant, duplicateVariant, setVariantText, disconnectScriptParent, addSceneFromNode } = usePipelineStore.getState();
   const { parents, expandedText } = useParentScripts(node.id);
   const def = PIPELINE_NODE_DEFS[node.type];
-  const textOnly = isTextOnlyNode(def);
+  const textOnly = isTextOnlyNode(def && { ...def, outputs: nodePorts(node).outputs });
   const prompt = (variant.paramsSnapshot?.__prompt as string) ?? '';
   const model = (variant.meta?.model as string) ?? '—';
   const size = useImageSize(variant.image);

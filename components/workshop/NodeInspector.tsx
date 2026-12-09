@@ -27,6 +27,8 @@ import { requestExpandStop } from '@/lib/expand/client';
 import { ImportPanel, isImportPictureNode } from './import/ImportPictures';
 import dynamic from 'next/dynamic';
 import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex, type InspectorTab } from './inspector/tabs';
+import { nodePorts } from '@/lib/pipeline/nodePorts';
+import { displayTitle } from '@/lib/pipeline/nodeDisplay';
 import { LinkedAssetsPanel } from './inspector/LinkedAssetsPanel';
 import { InspectorPreview } from './inspector/InspectorPreview';
 import insp from './inspector/Inspector.module.css';
@@ -289,10 +291,12 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const variant = activeVariantOf(node);
   // Import nodes only import; text-only nodes have no image retouch capability.
   const importNode = isImportPictureNode(node.type);
-  const textOnly = isTextOnlyNode(def);
+  const textOnly = isTextOnlyNode(def && { ...def, outputs: nodePorts(node).outputs });
   // W7 D11 / W9: picture tools (Edit / Layers) only where the node outputs a picture.
-  const pictureNode = hasPictureOutput(def);
-  const tabs = inspectorTabsFor(def, { importNode });
+  // W10: resolved ports (an Import's output type follows its kind, Generate's follows its mode).
+  const resolvedPorts = nodePorts(node);
+  const pictureNode = hasPictureOutput(resolvedPorts);
+  const tabs = inspectorTabsFor(resolvedPorts, { importNode });
   const tab = effectiveTab(tabs, storedTab);
   const isScriptNode = node.type === 'script-gen';
   // W7: node types with their own panel (components/workshop/nodePanels).
@@ -402,7 +406,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         <input
           className={styles.inspectorTitleInput}
           aria-label="Node title"
-          value={node.title}
+          value={displayTitle(node)}
           onChange={(e) => renameNode(node.id, e.target.value)}
         />
         {/* D11: Close stands alone; Delete node lives in ⋯ behind a confirm (⌘Z undoes it). */}

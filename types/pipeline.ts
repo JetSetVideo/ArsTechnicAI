@@ -24,15 +24,45 @@ export type PipelineStageId =
 export type PipelinePortType =
   | 'image' | 'image-set' | 'video' | 'audio' | 'text' | 'script'
   | 'shotlist' | 'storyboard' | 'character' | 'location' | 'palette'
-  | 'style' | 'mask' | 'subtitle' | 'timeline' | 'format' | 'data' | 'any';
+  | 'style' | 'mask' | 'subtitle' | 'timeline' | 'format' | 'data' | 'any'
+  /** W10: 3D model files (.glb .gltf .obj …) — Import kind '3d', legacy model3d-import, Key Visual props. */
+  | '3d';
+
+/**
+ * W10: a port whose TYPE (and optionally label) follows one of the node's params. The port id never changes,
+ * so wires survive; `retypeNode` re-checks them. Resolve with `nodePorts(node)` (lib/pipeline/nodePorts.ts).
+ */
+export interface PortTypeFrom {
+  /** Param id read from `node.params` (e.g. 'kind' on Import, 'mode' on Generate). */
+  param: string;
+  /** Param value → port type. */
+  map: Record<string, PipelinePortType>;
+  /** Type when the param is unset or not in `map` (an empty Import → 'data'). */
+  fallback: PipelinePortType;
+  /** Param value → port label (optional; the def label otherwise). */
+  labels?: Record<string, string>;
+}
 
 export interface PipelinePort {
   id: string;
   label: string;
+  /** Static type. When `typeFrom` is set this is the type used before any params exist (type-level menus). */
   type: PipelinePortType;
   /** Inputs may accept several upstream edges (e.g. montage takes N clips). */
   multi?: boolean;
   optional?: boolean;
+  /** W10: type resolved from a param — read ports through nodePorts(node), never def.inputs/outputs. */
+  typeFrom?: PortTypeFrom;
+}
+
+/**
+ * W10: extra INPUT ports built from a string-list param (Prompt `{variables}` → one text port each).
+ * Each name `n` in `node.params[param]` adds `{ id: idPrefix + n, label: n, type, optional: true }` after the def inputs.
+ */
+export interface ParamPorts {
+  param: string;
+  idPrefix: string;
+  type: PipelinePortType;
 }
 
 /** Widget used by the inspector to edit one parameter. */
@@ -82,7 +112,10 @@ export type NodeExecution =
   | 'import'            // User supplies the data (file / paste / pick)
   | 'compose'           // Aggregates upstream results (montage, mix, export)
   | 'manual'            // Pure authored data (profiles, notes, settings)
-  | 'nb3';              // Nano Banana 3 Interactions op, run by a registered runner (W7)
+  | 'nb3'               // Nano Banana 3 Interactions op, run by a registered runner (W7)
+  /** W10: hand-authored by the user in its panel (Prompt, Sketch, Annotate). Run / Run all never touch it:
+   *  no version, no runner call, no cost. Its versions come only from the panel (addVariant). */
+  | 'author';
 
 export interface PipelineNodeDef {
   type: string;
@@ -97,6 +130,15 @@ export interface PipelineNodeDef {
   /** Builds the model prompt from params + upstream context. */
   promptTemplate?: string;
   tags?: string[];
+  /** W10: kept so old projects load, but hidden from Add node, the wheel and link candidates (old import nodes). */
+  legacy?: boolean;
+  /** W10: extra text input ports built from a string-list param (see ParamPorts). */
+  paramPorts?: ParamPorts;
+  /**
+   * W10: the node only writes a PLAN (no media is processed). The card shows this note; Run refuses without a
+   * wired input and otherwise stores the plan as a text version. e.g. "Plan only — no video processed".
+   */
+  specOnly?: string;
 }
 
 export interface PipelineStageDef {
@@ -144,6 +186,22 @@ export type ShapeKind = 'rectangle' | 'ellipse' | 'line' | 'arrow';
 export type MaskMode = 'include' | 'exclude';
 
 /**
+ * W10 Annotate region metadata, carried by an AssetLayer of kind 'mask' (its `prompt` = the instruction, its
+ * x/y/w/h or strokes = the area). `kind`: change here / keep exactly / move-scale into `target`.
+ */
+export interface AnnotateRegion {
+  /** 1-based badge number shown on the picture and in the list ("1 · make him smaller"). */
+  n: number;
+  kind: 'change' | 'keep' | 'move';
+  /** 0..1, how strongly the change applies (default 1). */
+  strength?: number;
+  /** Shape the user drew the region with. */
+  shape?: 'box' | 'lasso' | 'brush';
+  /** kind 'move': the target box (0..1 picture coordinates). */
+  target?: { x: number; y: number; w: number; h: number };
+}
+
+/**
  * A non-destructive layer attached to a generated image variant.
  * Geometry is normalized 0..1 relative to the image so layers survive
  * any resolution change or re-generation.
@@ -183,6 +241,8 @@ export interface AssetLayer {
   maskMode?: MaskMode;
   /** Region instruction sent to banana2 (e.g. "replace the sky with aurora"). */
   prompt?: string;
+  /** W10 Annotate: a numbered region (on a `mask` layer). Notes never become pixels. */
+  region?: AnnotateRegion;
   // adjustment
   filter?: string;            // CSS/canvas filter, e.g. 'blur(4px) saturate(1.4)'
   createdAt: number;

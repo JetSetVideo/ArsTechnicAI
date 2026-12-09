@@ -1,0 +1,186 @@
+/* W10 Import node — card face + inspector panel (lane import). */
+
+/* ── Card face: fills the card's preview box (grid cell, position: relative) ── */
+.face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.86);
+  z-index: 3;
+}
+.faceEmpty {
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
+  text-align: center;
+  background: rgb(24, 24, 30);
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+}
+.faceLead { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.9); }
+.faceHint { font-size: 10.5px; color: rgba(255, 255, 255, 0.55); max-width: 240px; line-height: 1.35; }
+.faceFile { background: rgb(24, 24, 30); }
+/* Over a picture: the strip sits at the TOP (the card's version scrubber owns the bottom edge). Only the strip takes
+   the pointer, except while files are dragged (then the whole face is a drop target). */
+.faceOverlay { pointer-events: none; justify-content: flex-start; }
+.faceOverlay .strip { background: linear-gradient(to bottom, rgba(10, 10, 14, 0.9), rgba(10, 10, 14, 0.66)); }
+.faceOverlay .strip { pointer-events: auto; }
+:global(body[data-file-drag]) .faceOverlay { pointer-events: auto; }
+.faceOver { outline: 2px solid rgba(120, 170, 255, 0.9); outline-offset: -2px; background-color: rgba(60, 100, 200, 0.18); }
+
+.fileBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 8px 2px;
+  overflow: hidden;
+}
+.bigIcon { color: rgba(255, 255, 255, 0.7); display: grid; place-items: center; }
+.fileBody { position: relative; }
+/* The video poster fills the body (the card's .nodePreview img rule would otherwise squash it into a band). */
+.fileBody img.poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.85; }
+.playMark {
+  position: relative; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(10, 10, 14, 0.7); color: #fff; border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.fileBody:has(img.poster) .fileName { position: relative; padding: 1px 6px; border-radius: 5px; background: rgba(10, 10, 14, 0.7); }
+.docText {
+  flex: 1;
+  min-height: 2.8em;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 10px/1.35 Menlo, ui-monospace, monospace;
+  color: rgba(255, 255, 255, 0.78);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.fileName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px 6px;
+  background: linear-gradient(to top, rgba(10, 10, 14, 0.92), rgba(10, 10, 14, 0.72));
+}
+.stripRow { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(120, 170, 255, 0.2);
+  border: 1px solid rgba(120, 170, 255, 0.45);
+  color: rgb(205, 222, 255);
+  font-weight: 600;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.stat { color: rgba(255, 255, 255, 0.75); font-size: 10.5px; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+.warnStat { color: rgb(255, 200, 120); font-size: 10.5px; }
+.kept {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(90, 200, 140, 0.16);
+  border: 1px solid rgba(90, 200, 140, 0.45);
+  color: rgb(170, 235, 195);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.skipped {
+  color: rgb(255, 200, 120);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.pickRow { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.pickBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 11px;
+  cursor: pointer;
+}
+.pickBtn:hover { background: rgba(255, 255, 255, 0.14); }
+.pickBtn:focus-visible { outline: 2px solid rgba(120, 170, 255, 0.9); outline-offset: 1px; }
+
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Inspector panel ── */
+.panel { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 8px; font-size: 12px; }
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+}
+.dropHint { font-size: 11px; color: rgba(255, 255, 255, 0.55); text-align: center; }
+.summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: rgba(255, 255, 255, 0.8); font-size: 11px; }
+.help { font-size: 11px; line-height: 1.4; color: rgba(255, 255, 255, 0.6); }
+.skipBox { font-size: 11px; color: rgb(255, 200, 120); }
+.skipBox summary { cursor: pointer; }
+.skipBox ul { margin: 4px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; color: rgba(255, 255, 255, 0.7); }
+.items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow: auto; }
+.item { border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 4px; background: rgba(255, 255, 255, 0.03); }
+.itemOn { border-color: rgba(120, 170, 255, 0.55); }
+.itemHead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.itemPick {
+  width: 36px; height: 36px; flex: none; border-radius: 6px; overflow: hidden; padding: 0;
+  display: grid; place-items: center; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(0, 0, 0, 0.3);
+  color: rgba(255, 255, 255, 0.75); cursor: pointer;
+}
+.itemPick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.itemText { flex: 1; min-width: 0; }
+.itemName { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.itemMeta { font-size: 10.5px; color: rgba(255, 255, 255, 0.55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smallBtn, .delBtn {
+  flex: none; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.8); border-radius: 6px; font-size: 10.5px; padding: 3px 6px; cursor: pointer;
+  display: inline-flex; align-items: center;
+}
+.delBtn:hover { background: rgba(255, 90, 90, 0.2); }
+.media { width: 100%; margin-top: 4px; border-radius: 6px; max-height: 180px; background: #000; }
+.audio { width: 100%; margin-top: 4px; height: 32px; }
+.unread { font-size: 10.5px; color: rgb(255, 200, 120); margin-top: 3px; }
+.fullText {
+  margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font: 10.5px/1.4 Menlo, ui-monospace, monospace; background: rgba(0, 0, 0, 0.3); padding: 6px; border-radius: 6px;
+}
+.noteLabel { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: rgba(255, 255, 255, 0.75); }
+.noteLabel span { color: rgba(255, 255, 255, 0.45); }
+.note {
+  resize: vertical; min-height: 40px; border-radius: 7px; padding: 6px; font: inherit; font-size: 12px;
+  background: rgba(0, 0, 0, 0.3); color: rgba(255, 255, 255, 0.9); border: 1px solid rgba(255, 255, 255, 0.12);
+}
