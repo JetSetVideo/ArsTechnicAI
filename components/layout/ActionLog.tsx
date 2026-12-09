@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { History, ChevronDown, ChevronUp, Trash2, X, CheckCircle, XCircle, Clock, Sparkles, FolderPlus, Image, Move, Settings, Search, Undo2 } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { listTrash, purgeFromTrash, restoreFromTrash, TRASH_CHANGED, type TrashRecord } from '@/lib/storage/trashClient';
+import { History, ChevronDown, ChevronUp, Trash2, X, RotateCcw, CheckCircle, XCircle, Clock, Sparkles, FolderPlus, Image, Move, Settings, Search, Undo2 } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { Button } from '../ui/Button';
 import { useLogStore } from '@/stores';
@@ -146,6 +147,72 @@ const ActionEntry: React.FC<ActionEntryProps & { canReturn?: boolean }> = ({ ent
   );
 };
 
+
+/** History → Trash: files deleted from the Explorer, restorable until deleted for good. */
+const TrashSection: React.FC = () => {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<TrashRecord[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    listTrash().then((list) => { setItems(list); setError(null); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
+  useEffect(() => {
+    refresh();
+    window.addEventListener(TRASH_CHANGED, refresh);
+    return () => window.removeEventListener(TRASH_CHANGED, refresh);
+  }, [refresh]);
+
+  const act = async (id: string, fn: (id: string) => Promise<unknown>) => {
+    setBusy(id);
+    try { await fn(id); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); refresh(); }
+  };
+
+  const count = items?.length ?? 0;
+  return (
+    <div data-trash-section>
+      <button className={styles.expandButton} onClick={() => setOpen((v) => !v)} type="button" aria-expanded={open}>
+        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        <Trash2 size={12} /> Trash ({count})
+      </button>
+      {open && error && <div className={styles.empty}><span>{error}</span></div>}
+      {open && !error && count === 0 && <div className={styles.empty}><span>The Trash is empty.</span></div>}
+      {open && items?.map((item) => (
+        <div key={item.id} className={styles.entry} data-trash-item={item.id}>
+          <div className={styles.entryHeader}>
+            <span className={styles.entryBadge} style={{ background: 'var(--error-solid)' }}>BIN</span>
+            <span className={styles.entryTime}>{formatTimestamp(item.trashedAt)}</span>
+            <button
+              type="button"
+              className={styles.returnBtn}
+              disabled={busy === item.id}
+              title={`Put back in ${item.folderPath}`}
+              aria-label={`Restore ${item.name}`}
+              data-trash-restore={item.id}
+              onClick={() => void act(item.id, restoreFromTrash)}
+            >
+              <RotateCcw size={11} /> Restore
+            </button>
+            <button
+              type="button"
+              className={styles.returnBtn}
+              disabled={busy === item.id}
+              title="Delete for good"
+              aria-label={`Delete ${item.name} for good`}
+              data-trash-purge={item.id}
+              onClick={() => { if (window.confirm(`Delete "${item.name}" for good? This cannot be undone.`)) void act(item.id, purgeFromTrash); }}
+            >
+              <X size={11} />
+            </button>
+          </div>
+          <div className={styles.entryDescription} title={`${item.folderPath}/${item.name}`}>{item.name}</div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export const ActionLog: React.FC = () => {
   const { clearLog, getEntriesForCurrentProject } = useLogStore();
   // Subscribe to the raw entries so this re-renders when new/compressed
@@ -232,6 +299,7 @@ export const ActionLog: React.FC = () => {
             ))}
           </>
         )}
+        <TrashSection />
       </div>
     </div>
   );

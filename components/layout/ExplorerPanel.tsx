@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { useFileStore, useLogStore, useProjectsStore } from '@/stores';
+import { useToastStore } from '@/stores/toastStore';
+import { moveToTrash } from '@/lib/storage/trashClient';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import { useCanvasPictures } from '@/hooks/useCanvasPictures';
@@ -97,6 +99,40 @@ function filterTree(nodes: FileNode[], query: string, modes: Record<string, TriS
   return listed;
 }
 
+/** Depth-first list of rows the user can see (respects open folders). Used for Shift-range select. */
+function flattenVisible(nodes: FileNode[], expandedPaths: Set<string>): FileNode[] {
+  const rows: FileNode[] = [];
+  const walk = (list: FileNode[]) => {
+    for (const node of list) {
+      rows.push(node);
+      if (node.type === 'folder' && expandedPaths.has(node.path) && node.children?.length) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return rows;
+}
+
+type SelectMods = { shift: boolean; toggle: boolean };
+
+type ExplorerSelectionApi = {
+  selectedPaths: ReadonlySet<string>;
+  selectNode: (node: FileNode, mods: SelectMods) => void;
+};
+
+const ExplorerSelectionContext = React.createContext<ExplorerSelectionApi | null>(null);
+
+function useExplorerSelection(): ExplorerSelectionApi {
+  const api = React.useContext(ExplorerSelectionContext);
+  if (!api) throw new Error('ExplorerSelectionContext missing');
+  return api;
+}
+
+function modsFromEvent(e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }): SelectMods {
+  return { shift: e.shiftKey, toggle: e.metaKey || e.ctrlKey };
+}
+
 interface ExplorerPanelProps {
   width: number;
   onToggle: () => void;
@@ -141,7 +177,7 @@ const getFileIcon = (node: FileNode) => {
 interface FileTreeItemProps {
   node: FileNode;
   depth: number;
-  onSelect: (node: FileNode) => void;
+  onSelect: (node: FileNode, mods: SelectMods) => void;
   onToggle: (path: string) => void;
   onDragStart: (e: React.DragEvent, node: FileNode) => void;
   onDropNode: (sourcePath: string, targetPath: string) => void;
@@ -210,7 +246,7 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
         ref={rowRef}
         className={`${styles.treeItemRow} ${isSelected ? styles.selected : ''} ${isEmpty ? styles.emptyFolder : ''} ${isActiveFolder ? styles.activeFolder : ''}`}
         style={{ paddingLeft: `${2 + depth * GUIDE_STEP}px` }}
-        onClick={() => onSelect(node)}
+        onClick={(e) => onSelect(node, modsFromEvent(e))}
         data-empty={isEmpty ? 'true' : undefined}
         data-active-folder={isActiveFolder ? 'true' : undefined}
         data-join-below={joinsBelow ? 'true' : undefined}
@@ -247,8 +283,10 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
             aria-expanded={folderShowsOpen}
             onClick={(e) => {
               e.stopPropagation();
-              onSelect(node);
-              onToggle(node.path);
+              const mods = modsFromEvent(e);
+              onSelect(node, mods);
+              // Shift / ⌘·Ctrl keep the folder closed or open; only a plain click toggles.
+              if (!mods.shift && !mods.toggle) onToggle(node.path);
             }}
           >
             {folderShowsOpen ? <FolderOpen size={16} /> : <Folder size={16} />}
@@ -365,23 +403,33 @@ function retitleNode(nodes: FileNode[], path: string, name: string): FileNode[] 
 }
 
 const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighlighted?: boolean }> = ({ node, depth, parentHighlighted = false }) => {
-  const { selectedPath, expandedPaths, selectPath, toggleExpanded, moveNode, deleteNode, renameNode } = useFileStore();
+  const { expandedPaths, toggleExpanded, moveNode, deleteNode, renameNode, findNodeByPath } = useFileStore();
+  const { selectedPaths, selectNode } = useExplorerSelection();
   const log = useLogStore((s) => s.log);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
 
-  const handleSelect = useCallback((n: FileNode) => {
-    selectPath(n.path);
-  }, [selectPath]);
-
   const handleDragStart = useCallback((e: React.DragEvent, n: FileNode) => {
-    if (n.asset) {
-      e.dataTransfer.setData('application/json', JSON.stringify(n.asset));
-      e.dataTransfer.effectAllowed = 'copy';
-      log('file_import', `Started dragging ${n.name}`);
+    e.dataTransfer.setData('application/x-file-node-path', n.path);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    const paths = selectedPaths.has(n.path) && selectedPaths.size > 1
+      ? [...selectedPaths]
+      : [n.path];
+    const assets = paths
+      .map((path) => findNodeByPath(path)?.asset)
+      .filter((asset): asset is Asset => Boolean(asset));
+    if (assets.length === 1) {
+      e.dataTransfer.setData('application/json', JSON.stringify(assets[0]));
+    } else if (assets.length > 1) {
+      e.dataTransfer.setData('application/json', JSON.stringify(assets));
     }
-  }, [log]);
+    if (assets.length > 0) {
+      log('file_import', assets.length > 1
+        ? `Started dragging ${assets.length} files`
+        : `Started dragging ${n.name}`);
+    }
+  }, [findNodeByPath, log, selectedPaths]);
 
   const handleDropNode = useCallback(
     (sourcePath: string, targetPath: string) => {
@@ -433,28 +481,53 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
   const handleDelete = useCallback(
     (n: FileNode) => {
       if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
-      const ok = window.confirm(`Delete "${n.name}"?`);
+      const targets = selectedPaths.has(n.path) && selectedPaths.size > 1
+        ? [...selectedPaths].filter((path) => !path.includes(CANVAS_FILE_SEGMENT))
+        : [n.path];
+      if (targets.length === 0) return;
+      const label = targets.length === 1
+        ? `"${findNodeByPath(targets[0])?.name ?? n.name}"`
+        : `${targets.length} items`;
+      const ok = window.confirm(`Move ${label} to the Trash?\n\nYou can put it back from History → Trash.`);
       if (!ok) return;
-      if (deleteNode(n.path)) {
-        log('canvas_remove', `Deleted ${n.path}`);
-      }
+      void (async () => {
+        let moved = 0;
+        const failed: string[] = [];
+        for (const path of targets) {
+          const target = findNodeByPath(path);
+          if (!target) continue;
+          try {
+            // The file leaves public/generated first; only then the row goes, so the disk scan
+            // cannot list it again on the next load.
+            await moveToTrash(target);
+            if (deleteNode(path)) { moved++; log('canvas_remove', `Moved ${path} to the Trash`, { trashed: true }); }
+          } catch (err) {
+            failed.push(`${target.name}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        if (moved) useToastStore.getState().success('Moved to the Trash', `${moved === 1 ? label : `${moved} items`} — restore from History → Trash.`);
+        if (failed.length) useToastStore.getState().error('Could not delete', failed.join(' · '));
+      })();
     },
-    [deleteNode, log]
+    [deleteNode, findNodeByPath, log, selectedPaths]
   );
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, n: FileNode) => {
       e.preventDefault();
-      handleSelect(n);
+      // Right-click on an already-picked row keeps the multi-select (Finder-style).
+      if (!selectedPaths.has(n.path)) {
+        selectNode(n, { shift: false, toggle: false });
+      }
     },
-    [handleSelect]
+    [selectNode, selectedPaths]
   );
 
   return (
     <FileTreeItem
       node={node}
       depth={depth}
-      onSelect={handleSelect}
+      onSelect={selectNode}
       onToggle={toggleExpanded}
       onDragStart={handleDragStart}
       onDropNode={handleDropNode}
@@ -470,7 +543,7 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
         setEditingProjectId(null);
         setEditingName('');
       }}
-      isSelected={selectedPath === node.path}
+      isSelected={selectedPaths.has(node.path)}
       isExpanded={expandedPaths.has(node.path)}
       parentHighlighted={parentHighlighted}
     />
@@ -542,12 +615,9 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   const {
     rootNodes,
     selectedPath,
-    initializeFileStructure,
+    selectPath,
+    expandedPaths,
     importFiles,
-    createFolder,
-    findNodeByPath,
-    deleteNode,
-    renameNode,
   } = useFileStore();
   const log = useLogStore((s) => s.log);
   const { data: session } = useSession();
@@ -557,12 +627,14 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   const [kindFilters, setKindFilters] = useState<Record<FilterId, TriState>>(NEUTRAL_FILTERS);
   const [sortBy, setSortBy] = useState<'name' | 'date'>('name');
   const [tab, setTab] = useState<Tab>('local');
+  const [selectedPaths, setSelectedPaths] = useState<string[]>(() => (selectedPath ? [selectedPath] : []));
+  const anchorRef = useRef<string | null>(selectedPath);
 
   const { assets: cloudAssets, loading: cloudLoading, refresh: refreshCloud } = useAssetLibrary();
 
   useEffect(() => {
     if (rootNodes.length === 0) loadDemoFiles();
-  }, [rootNodes.length, loadDemoFiles]);
+  }, [rootNodes.length]);
 
   const handleImportClick = useCallback(() => fileInputRef.current?.click(), []);
 
@@ -611,6 +683,69 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, liveNodes]);
 
   const filteredNodes = sortNodes(filterTree(projectTree, filter, kindFilters));
+  const visibleRows = useMemo(
+    () => flattenVisible(filteredNodes, expandedPaths),
+    [filteredNodes, expandedPaths],
+  );
+  const visiblePaths = useMemo(() => visibleRows.map((row) => row.path), [visibleRows]);
+  const pathIndex = useMemo(
+    () => new Map(visiblePaths.map((path, index) => [path, index])),
+    [visiblePaths],
+  );
+
+  // Drop paths that left the visible tree (filter, collapse, delete).
+  useEffect(() => {
+    setSelectedPaths((current) => {
+      const next = current.filter((path) => pathIndex.has(path));
+      if (next.length === current.length && next.every((path, index) => path === current[index])) {
+        return current;
+      }
+      if (anchorRef.current && !pathIndex.has(anchorRef.current)) {
+        anchorRef.current = next[0] ?? null;
+      }
+      return next;
+    });
+  }, [pathIndex]);
+
+  // Keep the multi-select in step when something outside only sets selectedPath.
+  useEffect(() => {
+    if (!selectedPath) return;
+    setSelectedPaths((current) => (current.includes(selectedPath) ? current : [selectedPath]));
+    if (!anchorRef.current) anchorRef.current = selectedPath;
+  }, [selectedPath]);
+
+  const selectNode = useCallback((node: FileNode, mods: SelectMods) => {
+    const path = node.path;
+    const anchor = anchorRef.current;
+    if (mods.shift && anchor && pathIndex.has(anchor) && pathIndex.has(path)) {
+      const from = pathIndex.get(anchor)!;
+      const to = pathIndex.get(path)!;
+      const range = visiblePaths.slice(Math.min(from, to), Math.max(from, to) + 1);
+      setSelectedPaths(range);
+      selectPath(path);
+      return;
+    }
+    if (mods.toggle) {
+      setSelectedPaths((current) => {
+        const next = current.includes(path)
+          ? current.filter((item) => item !== path)
+          : [...current, path];
+        selectPath(next.includes(path) ? path : next[next.length - 1] ?? null);
+        return next;
+      });
+      anchorRef.current = path;
+      return;
+    }
+    setSelectedPaths([path]);
+    selectPath(path);
+    anchorRef.current = path;
+  }, [pathIndex, selectPath, visiblePaths]);
+
+  const selectionApi = useMemo<ExplorerSelectionApi>(() => ({
+    selectedPaths: new Set(selectedPaths),
+    selectNode,
+  }), [selectedPaths, selectNode]);
+
   const activeFilters = Object.values(kindFilters).filter((state) => state !== 'neutral').length;
   const filtersClear = activeFilters === 0;
 
@@ -621,6 +756,7 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   });
 
   return (
+    <ExplorerSelectionContext.Provider value={selectionApi}>
     <aside id="explorer-panel-left-sidebar" className={styles.explorer} style={{ width }} data-density="compact">
       <div className={styles.header}>
         <div className={styles.headerTitleRow}>
@@ -728,7 +864,13 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
 
       {/* Local tab */}
       {tab === 'local' && (
-        <div id="explorer-file-tree-virtualized" className={styles.tree}>
+        <div
+          id="explorer-file-tree-virtualized"
+          className={styles.tree}
+          role="tree"
+          aria-multiselectable="true"
+          aria-label="Project files"
+        >
           {filteredNodes.map((node) => (
             <FileTreeItemWrapper key={node.id} node={node} depth={0} />
           ))}
@@ -783,5 +925,6 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
         onChange={handleFileChange}
       />
     </aside>
+    </ExplorerSelectionContext.Provider>
   );
 };

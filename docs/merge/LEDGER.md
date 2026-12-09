@@ -795,3 +795,31 @@ satisfaction.
   reference picture (camera orbit) ($0.07).
 - **Not verified**  Safari; real trackpad; a full paid Light Room relight and Split Layers/Cut Out/SVG/Depth node
   runs (their request builders were exercised in the earlier NB3 round and with mocks).
+
+## R8 — Explorer multi-select plan (2026-12-09)
+
+### R8.0 conductor — Explorer Shift/Cmd multi-select (advise)
+- **What**  Lean plan: keep `fileStore.selectedPath` as the singular primary/focus path; add panel-local multi-select (`Set` + shift-anchor) in `ExplorerPanel`, mirroring LayerTree’s Shift-range / Cmd-toggle and AssetsGrid’s local Set. Do not widen the store unless a second consumer needs the set.
+- **Why**  User cannot Shift+click or Cmd/Ctrl+click pictures in `#explorer-file-tree-virtualized`; cause is singular `selectedPath` + `onClick={() => onSelect(node)}` with no modifiers. Evidence: `stores/fileStore.ts` `selectPath` / `selectedPath: string | null`; `ExplorerPanel.tsx` `handleSelect` → `selectPath` only; LayerTree `select()` at ~302; AssetsGrid local Set ~185/543.
+- **When**  Round 8 intake; unblocks parent implement of U15.
+- **Where**  Primary: `components/layout/ExplorerPanel.tsx` (+ CSS module if selected style needs multi). Touch store only if promoting primary path rewrite on bulk delete later. Tests optional small unit for range helper if extracted.
+- **Who**  Parent builds; `ergonomist` for modifier semantics; `accessibilist` for `aria-multiselectable` / keyboard; `breaker` + `evidence` before done; `steward` on diff. Skip `porter`/`surveyor` (no donor feature). Skip store/`guardian` unless bulk ops write paths.
+- **How**  Flatten visible rows (expanded folders) for Shift indices; plain click → replace set + `selectPath`; Cmd/Ctrl → toggle; Shift → range from anchor; keep `selectedPath` = last activated path for folder create / persist.
+- **Result**  built in `ExplorerPanel.tsx` (panel-local `selectedPaths` + `flattenVisible`); canvas drop accepts asset arrays in `useCanvasInput.ts`. Verified mouse path live. U15 → built.
+
+### R8.1 advocate — Explorer multi-select close (2026-12-09)
+- **Criteria**  Shift selects contiguous visible rows from first click to next; ⌘/Ctrl multi-selects; plain click singles. Live browser: click → 1; Shift+click three down → 4; plain → 1; Meta → 2; Meta again → off. **Met** for mouse path; Safari/trackpad not re-checked here.
+- **Standing**  Explorer selection should match Layers/Assets: Shift = range, ⌘/Ctrl = toggle; author verifies with mouse clicks in the open project.
+- **User still**  Optional: one Shift/⌘ pass in Safari on the laptop if they care about that browser specifically.
+
+## Explorer delete → Trash with restore (2026-12-09)
+
+- **What**  Deleting a file in the Explorer moves it (and its `.<name>.owner.json` sidecar) from `public/generated` to
+  `.ars-data/trash/<id>/` with a manifest (name, folder, asset); History → Trash lists it with Restore (back on disk,
+  listed in the same folder, renamed `x (restored).png` if the name was reused) and delete-for-good.
+  `lib/storage/trash.ts`, `pages/api/trash/index.ts` (machine owner only), `lib/storage/trashClient.ts`,
+  `ExplorerPanel.tsx` handleDelete, `ActionLog.tsx` TrashSection.
+- **Why**  User report: Delete on `Portrait_…_expanded_158x210.png` did nothing. Cause: delete removed the row from the
+  file store only; the file stayed on disk and `useDiskReconciliation` listed it again on the next load.
+- **Result**  tests/lib/trash.test.ts 5/5; Playwright on :3010: delete → `/generated/…` 404 and row gone, still gone after
+  reopening the project, Trash shows it, Restore → 200 and row back. tsc 423 (unchanged).
