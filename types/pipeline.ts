@@ -245,6 +245,11 @@ export interface PipelineNode {
   collapsed?: boolean;
   /** Deck fanned open showing all variants. */
   deckOpen?: boolean;
+  /**
+   * What the output port sends: the front version (default) or EVERY pictured version — then a
+   * downstream AI node runs once per picture (batch), one new version each.
+   */
+  outputAll?: boolean;
   /** Workflow plate this node was dropped in. Nodes that share an id draw one colored group. */
   clusterId?: string;
   /** Name painted on that plate, such as "Remove background". */

@@ -8,7 +8,16 @@ import type {
 import type { Blueprint } from '@/types/blueprint';
 import { compileBlueprint, workflowIcon } from '@/lib/pipeline/blueprintBridge';
 import { rectsOverlap, showStageLane } from '@/lib/pipeline/lanes';
-import { CLUSTER_PAD_TOP, CLUSTER_PAD_X, findClusterOrigin, packCluster, placeCluster, type ClusterRect } from '@/lib/pipeline/clusterLayout';
+import {
+  CLUSTER_PAD_TOP,
+  CLUSTER_PAD_X,
+  ensureFrameContains,
+  findClusterOrigin,
+  packCluster,
+  placeCluster,
+  plateAround,
+  type ClusterRect,
+} from '@/lib/pipeline/clusterLayout';
 import { groupIntoPlate, nextGroupTitle, removeFromPlates, renamePlate, ungroupPlate } from '@/lib/pipeline/nodeGroups';
 import {
   PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
@@ -271,7 +280,13 @@ interface PipelineState {
   closeStage: (stage: PipelineStageId) => void;
 
   // execution
-  runNode: (id: string, apiKey: string) => Promise<void>;
+  /**
+   * `pick` (internal): use this version of an upstream node instead of its front one — set by the
+   * batch loop when an upstream node sends all its pictures (`outputAll`).
+   */
+  runNode: (id: string, apiKey: string, pick?: Record<string, string>) => Promise<void>;
+  /** Output port sends every pictured version (batch) instead of the front one. */
+  setOutputAll: (id: string, all: boolean) => void;
   runAll: (apiKey: string) => Promise<void>;
   stopRun: () => void;
   /** Drops errors left by retired Gemini ids so the node can be run again. */
@@ -336,6 +351,15 @@ function variantCap(node: PipelineNode): number {
 function activeVariant(node: PipelineNode): NodeVariant | undefined {
   return node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
 }
+
+/** The upstream version a run reads: the batch pick when there is one, else the front version. */
+function pickFrom(node: PipelineNode, pick?: Record<string, string>): NodeVariant | undefined {
+  const id = pick?.[node.id];
+  return (id && node.variants.find((v) => v.id === id)) || activeVariant(node);
+}
+
+/** Executions that make one new version from one input picture — these run once per picture in a batch. */
+const BATCHABLE_EXECUTIONS = new Set(['banana-image', 'banana-image-edit', 'nb3']);
 
 function scriptParentIdsOf(nodeId: string, nodes: PipelineNode[], edges: PipelineEdge[]): string[] {
   const seen = new Set<string>();
@@ -525,6 +549,7 @@ function nodeEdited(before: PipelineNode, after: PipelineNode): boolean {
     || before.activeVariantId !== after.activeVariantId
     || before.collapsed !== after.collapsed
     || before.deckOpen !== after.deckOpen
+    || before.outputAll !== after.outputAll
     || before.clusterFrame?.x !== after.clusterFrame?.x
     || before.clusterFrame?.y !== after.clusterFrame?.y
     || before.clusterFrame?.w !== after.clusterFrame?.w
@@ -873,8 +898,8 @@ export const usePipelineStore = create<PipelineState>()(
         })),
 
       setNodeRect: (id, rect) =>
-        set((s) => ({
-          nodes: compactInLane(s.nodes.map((n) => {
+        set((s) => {
+          const updated = compactInLane(s.nodes.map((n) => {
             if (n.id !== id) return n;
             const currentPos = nodePosition(n);
             const nextX = rect.x !== undefined ? Math.round(rect.x) : currentPos.x;
@@ -890,8 +915,31 @@ export const usePipelineStore = create<PipelineState>()(
               width: nextW,
               height: nextH,
             };
-          })),
-        })),
+          }));
+          const target = updated.find((n) => n.id === id);
+          if (!target?.clusterId) return { nodes: updated };
+          const members = updated.filter((n) => n.clusterId === target.clusterId);
+          const childrenPlate = plateAround(members.map((member) => {
+            const at = nodePosition(member);
+            const size = nodeSize(member);
+            return { x: at.x, y: at.y, w: size.w, h: size.h };
+          }));
+          const stored = members.find((m) => m.clusterFrame)?.clusterFrame ?? childrenPlate;
+          const nextFrame = ensureFrameContains(stored, childrenPlate);
+          if (
+            nextFrame.x === stored.x
+            && nextFrame.y === stored.y
+            && nextFrame.w === stored.w
+            && nextFrame.h === stored.h
+          ) {
+            return { nodes: updated };
+          }
+          return {
+            nodes: updated.map((n) => (
+              n.clusterId === target.clusterId ? { ...n, clusterFrame: nextFrame } : n
+            )),
+          };
+        }),
 
       resetNodeSize: (id) =>
         set((s) => ({
@@ -957,11 +1005,19 @@ export const usePipelineStore = create<PipelineState>()(
           nodes: s.nodes.map((n) => (n.id === id ? { ...n, x: undefined, y: undefined } : n)),
         })),
 
+      setOutputAll: (id, all) =>
+        set((s) => ({
+          nodes: s.nodes.map((n) => (n.id === id && !!n.outputAll !== all ? { ...n, outputAll: all || undefined } : n)),
+        })),
+
       toggleDeck: (id) =>
         set((s) => ({
           selectedId: id,
-          inspectorTab: s.selectedId === id && s.inspectorTab === 'layers' ? 'params' : 'layers',
-          nodes: s.nodes.map((n) => (n.deckOpen ? { ...n, deckOpen: false } : n)),
+          // Fan the on-card version stack open/closed; only one node stays fanned.
+          nodes: s.nodes.map((n) => {
+            if (n.id === id) return { ...n, deckOpen: !n.deckOpen };
+            return n.deckOpen ? { ...n, deckOpen: false } : n;
+          }),
         })),
 
       setCollapsed: (id, collapsed) =>
@@ -1550,7 +1606,12 @@ export const usePipelineStore = create<PipelineState>()(
             .map((item) => ({ ...item, clusterCollapsed: false as const }));
           const ids = [...members.map((item) => item.id), id];
           const internal = [...state.edges.filter((item) => ids.includes(item.from) && ids.includes(item.to)), edge];
-          const packed = packCluster(ids, internal);
+          const sizeOf = (memberId: string) => {
+            if (memberId === id) return nodeSize(node);
+            const member = members.find((item) => item.id === memberId);
+            return member ? nodeSize(member) : { w: NODE_W, h: NODE_H };
+          };
+          const packed = packCluster(ids, internal, sizeOf);
           const origin = frame
             ? { x: frame.x, y: frame.y }
             : {
@@ -1558,7 +1619,7 @@ export const usePipelineStore = create<PipelineState>()(
                 y: nodePosition(source).y - CLUSTER_PAD_TOP,
               };
           const plate = { x: origin.x, y: origin.y, w: packed.width, h: packed.height };
-          const placed = placeCluster(ids, internal, plate);
+          const placed = placeCluster(ids, internal, plate, sizeOf);
           const at = placed.get(id);
           if (at) {
             node.x = at.x;
@@ -1768,12 +1829,38 @@ export const usePipelineStore = create<PipelineState>()(
             : [...s.collapsedStages, stage],
         })),
 
-      runNode: async (id, apiKey) => {
+      runNode: async (id, apiKey, pick) => {
         const state = get();
         const node = state.nodes.find((n) => n.id === id);
         if (!node) return;
         const def = PIPELINE_NODE_DEFS[node.type];
         if (!def) return;
+
+        // ── Batch: an upstream node set to send ALL its pictures → run once per picture ──
+        if (!pick && BATCHABLE_EXECUTIONS.has(def.execution)) {
+          const batchSrc = state.edges
+            .filter((e) => e.to === id)
+            .map((e) => state.nodes.find((n) => n.id === e.from))
+            .find((n): n is PipelineNode => !!n && !!n.outputAll && n.variants.filter((v) => v.image).length > 1);
+          if (batchSrc) {
+            const shots = batchSrc.variants.filter((v) => v.image);
+            const errors: string[] = [];
+            clearExpandStop(id);
+            for (let i = 0; i < shots.length; i++) {
+              if (consumeExpandStop(id)) break;
+              await get().runNode(id, apiKey, { [batchSrc.id]: shots[i].id });
+              const after = get().nodes.find((n) => n.id === id);
+              if (after?.status === 'error') errors.push(`${shots[i].label || `#${i + 1}`}: ${after.error ?? 'failed'}`);
+            }
+            if (errors.length) {
+              set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? {
+                ...n, status: errors.length === shots.length ? 'error' : 'done',
+                error: `${shots.length - errors.length}/${shots.length} pictures done · ${errors.join(' · ')}`,
+              } : n)) }));
+            }
+            return;
+          }
+        }
 
         const mark = (patch: Partial<PipelineNode>) =>
           set((s) => ({
@@ -1793,7 +1880,7 @@ export const usePipelineStore = create<PipelineState>()(
             for (const e of state.edges.filter((edge) => edge.to === id)) {
               const src = state.nodes.find((n) => n.id === e.from);
               if (!src) continue;
-              const v = activeVariant(src);
+              const v = pickFrom(src, pick);
               if (v?.text) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + v.text;
               const picture = await pictureForGenerator(v);
               if (picture && v) {
@@ -1809,7 +1896,7 @@ export const usePipelineStore = create<PipelineState>()(
             const allPictures: UpstreamPicture[] = [];
             for (const e of state.edges.filter((edge) => edge.to === id)) {
               const src = state.nodes.find((n) => n.id === e.from);
-              if (!src || PIPELINE_NODE_DEFS[src.type]?.execution !== 'import') continue;
+              if (!src || (PIPELINE_NODE_DEFS[src.type]?.execution !== 'import' && !src.outputAll)) continue;
               for (const v of src.variants) {
                 if (!v.image) continue;
                 allPictures.push({
@@ -1892,7 +1979,7 @@ export const usePipelineStore = create<PipelineState>()(
             const stems: Record<string, string[]> = { dialogue: [], music: [], sfx: [] };
             for (const e of inEdges) {
               const src = state.nodes.find((n) => n.id === e.from);
-              const v = src ? activeVariant(src) : undefined;
+              const v = src ? pickFrom(src, pick) : undefined;
               if (v?.text && stems[e.toPort]) stems[e.toPort].push(`${src!.title}: ${v.text.split('\n')[0].slice(0, 80)}`);
             }
             const sheet = [
@@ -1940,7 +2027,7 @@ export const usePipelineStore = create<PipelineState>()(
             for (const e of state.edges.filter((edge) => edge.to === id)) {
               const src = state.nodes.find((n) => n.id === e.from);
               if (!src) continue;
-              const v = activeVariant(src);
+              const v = pickFrom(src, pick);
               if (e.toPort === 'prompt' && v?.text) upstreamPrompt += ` ${v.text}`;
               if (e.toPort === 'image' && wired.length === 0) {
                 const all = PIPELINE_NODE_DEFS[src.type]?.execution === 'import'
@@ -2032,7 +2119,7 @@ export const usePipelineStore = create<PipelineState>()(
           for (const e of inEdges) {
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
-            const v = activeVariant(src);
+            const v = pickFrom(src, pick);
             const resolvedText = src.type === 'script-gen'
               ? resolveExpandedScriptText(src, state.nodes)
               : (v?.text ?? '');
@@ -2339,10 +2426,15 @@ export const usePipelineStore = create<PipelineState>()(
         if (members.length === 0) return;
         const ids = members.map((node) => node.id);
         const idSet = new Set(ids);
+        const sizeOf = (memberId: string) => {
+          const member = members.find((node) => node.id === memberId);
+          return member ? nodeSize(member) : { w: NODE_W, h: NODE_H };
+        };
         const placed = placeCluster(
           ids,
           state.edges.filter((edge) => idSet.has(edge.from) && idSet.has(edge.to)),
           frame,
+          sizeOf,
         );
         set({
           nodes: state.nodes.map((node) => {

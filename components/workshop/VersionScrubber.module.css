@@ -1,0 +1,77 @@
+.scrub {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  cursor: ew-resize;
+}
+.scrub .peek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover; /* same framing as the front picture it replaces */
+  pointer-events: none;
+}
+.bar {
+  position: absolute;
+  left: 6px;
+  right: 34px; /* clear of the card's version-count badge in the corner */
+  bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: rgba(8, 8, 16, 0.78);
+  backdrop-filter: blur(6px);
+  cursor: default;
+}
+.ticks {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+}
+.tick {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.tick[data-sent='true'] { background: color-mix(in srgb, var(--stage-color, #a855f7) 55%, rgba(255, 255, 255, 0.25)); }
+.tick[data-active='true'] { background: var(--stage-color, #a855f7); }
+.tick[data-hover='true'] { background: #fff; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.label {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.62rem;
+  color: #e8e8f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.switch {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.switch button {
+  border: 0;
+  padding: 2px 6px;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: #b8b8cc;
+  background: transparent;
+  cursor: pointer;
+}
+.switch button[aria-pressed='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--stage-color, #a855f7) 60%, transparent);
+}

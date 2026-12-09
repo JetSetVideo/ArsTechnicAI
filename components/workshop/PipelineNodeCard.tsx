@@ -7,7 +7,7 @@ import {
   GalleryHorizontal, ImagePlus, Wand2, Maximize, SlidersHorizontal, FileVideo,
   Move, Gauge, Anchor, FileAudio, Mic, Waves, ClipboardCheck, Captions, Type,
   Heading, Proportions, Cog, GalleryThumbnails, Sliders, FlaskConical, Pencil, Boxes,
-  Maximize2, Lamp, Rotate3d, Scissors, PenTool, Eye, type LucideIcon,
+  Maximize2, Minimize2, Lamp, Rotate3d, Scissors, PenTool, Eye, type LucideIcon,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES, linkCandidates, portsCompatible } from '@/lib/pipeline/catalog';
@@ -20,6 +20,7 @@ import {
   type ResizeHandle,
 } from '@/lib/pipeline/nodeSizing';
 import { nodePanelFor } from './nodePanels/registry';
+import { VersionScrubber } from './VersionScrubber';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import { collapsedStack } from './laneFrames';
 import { insertionIndex, laneMembers, stageAtPoint } from '@/lib/pipeline/lanes';
@@ -33,7 +34,7 @@ import { LayerOverlay } from './LayerSystem';
 import { ScriptTagEditor } from './ScriptTagEditor';
 import { useParentScripts } from './useParentScripts';
 import styles from './WorkshopFlow.module.css';
-import { isImportPictureNode, requestImport } from './import/ImportPictures';
+import { assetFormatLabel, isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
 
 const ICONS: Record<string, LucideIcon> = {
@@ -115,6 +116,29 @@ function friendlyNodeError(error?: string): string {
   return error;
 }
 
+function importDisplayTitle(
+  node: PipelineNode,
+  active: PipelineNode['variants'][number] | undefined,
+  catalogTitle: string,
+): { title: string; subtitle: string } {
+  const metaName = typeof active?.meta?.name === 'string' ? active.meta.name : undefined;
+  const format = assetFormatLabel(metaName || active?.label, active?.image);
+  if (!active?.image || !format) {
+    return { title: node.title || catalogTitle, subtitle: 'Bring your own frame' };
+  }
+  const baseName = String(metaName || active.label || '')
+    .replace(/\.[a-z0-9]+$/i, '')
+    .trim();
+  // Keep a user rename if they moved away from the catalog / Import-* pattern.
+  const custom = node.title
+    && node.title !== catalogTitle
+    && !/^Import(\s|\.|$)/i.test(node.title);
+  return {
+    title: custom ? node.title : `Import .${format.toLowerCase()}`,
+    subtitle: baseName || `Bring your own .${format.toLowerCase()}`,
+  };
+}
+
 export interface WireHint {
   nodeId: string;
   portId: string;
@@ -193,6 +217,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const [dragging, setDragging] = React.useState(false);
   const [resizing, setResizing] = React.useState(false);
   const [hasOverflow, setHasOverflow] = React.useState(false);
+  const [peekVariantId, setPeekVariantId] = React.useState<string | null>(null);
 
   const isScriptNode = node.type === 'script-gen';
   const { parents: scriptParents, rawText: scriptRawText } = useParentScripts(node.id);
@@ -274,14 +299,28 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       return;
     }
 
-    if (hasImageContent && imgRef.current && imgRef.current.naturalWidth > 0) {
-      const opt = computeOptimalNodeSize(node, {
-        hasContent: true,
-        imageNaturalW: imgRef.current.naturalWidth,
-        imageNaturalH: imgRef.current.naturalHeight,
-      });
-      store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: opt.w, height: opt.h });
-      return;
+    if (hasImageContent) {
+      const metaW = typeof active?.meta?.width === 'number' ? active.meta.width
+        : typeof active?.meta?.originalWidth === 'number' ? active.meta.originalWidth
+        : undefined;
+      const metaH = typeof active?.meta?.height === 'number' ? active.meta.height
+        : typeof active?.meta?.originalHeight === 'number' ? active.meta.originalHeight
+        : undefined;
+      const imageNaturalW = (imgRef.current && imgRef.current.naturalWidth > 0)
+        ? imgRef.current.naturalWidth
+        : metaW;
+      const imageNaturalH = (imgRef.current && imgRef.current.naturalHeight > 0)
+        ? imgRef.current.naturalHeight
+        : metaH;
+      if (imageNaturalW && imageNaturalH) {
+        const opt = computeOptimalNodeSize(node, {
+          hasContent: true,
+          imageNaturalW,
+          imageNaturalH,
+        });
+        store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: opt.w, height: opt.h });
+        return;
+      }
     }
 
     const textSource = isScriptNode ? scriptRawText : (active?.text ?? '');
@@ -328,7 +367,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       }
       requestAnimationFrame(() => measureOverflow());
     });
-  }, [isScriptNode, scriptRawText, scriptParents, active?.image, active?.text, node, pos.x, pos.y, measureOverflow]);
+  }, [isScriptNode, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, measureOverflow]);
 
   useEffect(() => {
     const onFit = (ev: Event) => {
@@ -581,8 +620,16 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     side === 'in' ? edge.to === node.id && edge.toPort === portId : edge.from === node.id && edge.fromPort === portId
   ));
 
-  // Closed-deck ghost cards — variants literally stack above/behind the node
-  const ghostCount = folded ? 0 : Math.min(3, Math.max(0, node.variants.length - 1));
+  // Buried versions sit under the front card; expand fans the whole list.
+  const buriedVariants = folded
+    ? []
+    : node.variants.filter((v) => v.id !== (active?.id ?? node.activeVariantId));
+  const stackOpen = !!node.deckOpen && buriedVariants.length > 0;
+  const stackCards = stackOpen ? buriedVariants : buriedVariants.slice(0, 3);
+  const canFanStack = picture && buriedVariants.length > 0 && !folded;
+  const importLabels = picture
+    ? importDisplayTitle(node, active, def.title)
+    : { title: node.title, subtitle: def.subtitle };
 
   return (
     <div
@@ -590,6 +637,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       data-node
       data-node-id={node.id}
       data-folded-card={folded ? '' : undefined}
+      data-stack-open={stackOpen ? 'true' : undefined}
       className={[
         styles.nodeWrap,
         picture ? styles.nodePicture : '',
@@ -615,25 +663,58 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       onClick={(e) => {
         // An empty import node opens the picture chooser on a plain click (not after a drag).
         if (!emptyPicture || draggedRef.current) return;
-        if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-resize-handle], button')) return;
+        if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-deck-card], [data-resize-handle], button')) return;
         requestImport(node.id, 'files');
       }}
       title={emptyPicture ? 'Click to choose pictures' : undefined}
     >
-      {/* Variant stack ghosts (3D deck behind the card) */}
-      {Array.from({ length: ghostCount }).map((_, i) => (
-        <div
-          key={i}
-          className={styles.deckGhost}
-          style={{
-            transform: `translate(${(i + 1) * 7}px, ${-(i + 1) * 7}px) scale(${1 - (i + 1) * 0.02})`,
-            opacity: 0.75 - i * 0.22,
-            zIndex: -1 - i,
-          }}
-        />
-      ))}
+      {/* Interactive version stack — hover peeks a card; click brings it to front */}
+      {stackCards.map((variant, i) => {
+        const peek = peekVariantId === variant.id;
+        const stepX = stackOpen ? Math.min(56, Math.max(28, Math.round(size.w * 0.14))) : 7;
+        const stepY = stackOpen ? 18 : 7;
+        const baseX = (i + 1) * stepX;
+        const baseY = -(i + 1) * stepY;
+        const pullX = peek ? baseX + (stackOpen ? 12 : 16) : baseX;
+        const pullY = peek ? baseY - (stackOpen ? 10 : 12) : baseY;
+        const scale = stackOpen ? 0.92 : 1 - Math.min(0.1, (i + 1) * 0.02);
+        return (
+          <button
+            key={variant.id}
+            type="button"
+            data-deck-card
+            className={styles.deckCard}
+            data-peek={peek ? 'true' : undefined}
+            title={`Show ${variant.label || `version ${variant.version ?? i + 1}`}`}
+            aria-label={`Bring ${variant.label || `version ${variant.version ?? i + 1}`} to front`}
+            style={{
+              transform: `translate(${pullX}px, ${pullY}px) scale(${scale})`,
+              opacity: stackOpen ? 0.95 : 0.78 - i * 0.18,
+              // Front card stays above the stack; only a hovered peek rises over it.
+              zIndex: peek ? 5 : stackOpen ? 0 : -1 - i,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerEnter={() => setPeekVariantId(variant.id)}
+            onPointerLeave={() => setPeekVariantId((cur) => (cur === variant.id ? null : cur))}
+            onClick={(e) => {
+              e.stopPropagation();
+              usePipelineStore.getState().selectVariant(node.id, variant.id);
+              setPeekVariantId(null);
+            }}
+          >
+            {variant.image ? (
+              <img src={variant.image} alt="" draggable={false} />
+            ) : (
+              <span className={styles.deckCardLabel}>{variant.label || `v${variant.version ?? i + 1}`}</span>
+            )}
+            {stackOpen && (
+              <span className={styles.deckCardLabel}>{variant.label || `v${variant.version ?? i + 1}`}</span>
+            )}
+          </button>
+        );
+      })}
 
-      <div className={styles.node}>
+      <div className={styles.node} style={{ zIndex: 2 }}>
         {isScriptNode ? (
           <>
             <div className={styles.scriptNodeHeader}>
@@ -697,10 +778,26 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             <div className={styles.nodeHeader}>
               <span className={styles.nodeIcon}>{nodeIcon(def.icon)}</span>
               <div className={styles.nodeTitleBox}>
-                <div className={styles.nodeTitle}>{node.title}</div>
-                <div className={styles.nodeSubtitle}>{def.subtitle}</div>
+                <div className={styles.nodeTitle}>{importLabels.title}</div>
+                <div className={styles.nodeSubtitle}>{importLabels.subtitle}</div>
               </div>
-              {hasOverflow && !folded && (
+              {canFanStack && (
+                <button
+                  type="button"
+                  className={styles.scriptHeaderBtn}
+                  title={stackOpen ? 'Collapse version stack' : 'Expand version stack'}
+                  aria-label={stackOpen ? 'Collapse version stack' : 'Expand version stack'}
+                  aria-pressed={stackOpen}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    usePipelineStore.getState().toggleDeck(node.id);
+                  }}
+                >
+                  {stackOpen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+                </button>
+              )}
+              {hasOverflow && !folded && !canFanStack && (
                 <button
                   type="button"
                   className={styles.scriptHeaderBtn}
@@ -737,6 +834,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 <>
                   <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={measureOverflow} />
                   <LayerOverlay variant={active} />
+                  {!folded && <VersionScrubber node={node} active={active} />}
                   {picture && (
                     <button type="button" className={importStyles.cardAdd} title="Add more pictures or a folder (in the inspector)"
                       onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>

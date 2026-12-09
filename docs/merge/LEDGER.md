@@ -823,3 +823,24 @@ satisfaction.
   file store only; the file stayed on disk and `useDiskReconciliation` listed it again on the next load.
 - **Result**  tests/lib/trash.test.ts 5/5; Playwright on :3010: delete → `/generated/…` 404 and row gone, still gone after
   reopening the project, Trash shows it, Restore → 200 and row back. tsc 423 (unchanged).
+
+## Picture node version stack (Import Image card) — close 2026-12-09
+
+- **Standing**  On the canvas card: buried versions peek on hover, click brings that picture to the front; header **Maximize**
+  fans the stack, **Minimize (inward)** packs it; **fit frame to asset aspect** is **corner double-click** on import/picture
+  cards with multiple versions (header Maximize is fan/collapse, not resize). Import title shows **`.format`** from the active
+  file. Group plates (e.g. REPAIR PORTRAIT) must not shrink smaller than child nodes. Author verifies with mouse in the workshop.
+
+## Version scrubber + output control on node cards (2026-12-09)
+
+- **What**  A card with several pictures (an import of many files, or a node with several versions) shows a scrubber:
+  moving the cursor across the picture flips through the versions one by one (`n/N · name`, tick strip); a click
+  makes that version the front one, which is what the output port sends. A switch "This one | All N" sets
+  `node.outputAll`: the next AI node (banana image/edit, NB3 runners) then runs once per picture, each new version
+  stamped `meta.from` with its own source (batch in `runNode`, `pick` override; runners also get them in
+  `allPictures`). `components/workshop/VersionScrubber.tsx`, `stores/pipelineStore.ts`, `types/pipeline.ts`.
+- **Why**  User: the stacked-cards preview is hard to read, and "I can't control which image is output to the next
+  node input"; goal = import one or many pictures, change them, feed them on.
+- **Result**  tests/lib/outputBatch.test.ts 4/4 (front only = 1 call; All = 3 calls, 3 versions from v1/v2/v3);
+  Playwright on :3010: hover 10 %/50 %/90 % → 1/3, 2/3, 3/3 with the hovered picture shown; clicks select sv2, sv0,
+  sv1; "All 3" sets outputAll. Full suite 72 files / 1204; tsc 423.
