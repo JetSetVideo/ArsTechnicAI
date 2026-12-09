@@ -513,7 +513,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
         </button>
       )}
       <div className={styles.mapCaption}>
-        <div>{nodes.length} nodes · {edges.length} links</div>
+        <div>{nodes.length} {nodes.length === 1 ? 'node' : 'nodes'} · {edges.length} {edges.length === 1 ? 'link' : 'links'}</div>
         {stats.imageCount > 0 && (
           <div
             className={styles.mapCaptionMedia}

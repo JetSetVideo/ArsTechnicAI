@@ -771,3 +771,27 @@ satisfaction.
   :3012): Import References free, left of the inspector; click → picker; folder of 6 → chooser → subset imported, card
   shows IMG_1; AI Edit/Upscale placed beside it, visible; output-wire drop → wheel (Visuals: Key Visual, AI Edit,
   Expand Image, Upscale, Color Grade) → node at the drop x; drag moves and stays. Not verified: Safari, real trackpad.
+
+## W7 — Nodes & right panels: expert swarm (2026-12-09)
+
+- **What**  Resize node (Expand Image's type, ratio + output size 1K–8K + save folder + name template, default
+  "Extend the subject"); Nano Banana 3 tools as nodes (Masked Edit, Split Layers, Cut Out, Layered SVG, Depth &
+  Maps, Upscale at NB3 2K/4K/8K); Light Room and Camera Angle nodes; marquee group drag; wheel submenus anchored
+  on their slice; two-way lineage (Made from / Used by); References input on Storyboard Frames and other image
+  generators; wired text into prompts; key out of the URL. Foundation: per-lane node-def builders
+  (`lib/pipeline/nodes/*`), runner registry (`lib/pipeline/runners.ts`), inspector panel registry
+  (`components/workshop/nodePanels/`), `Nb3Op.refs`, `moveNodes`, `meta.from`.
+- **Why**  User report: Expand not good enough (no quality, folder, naming; portrait got a backdrop and no body),
+  duplicate Add layer, one-way linked assets, NB3 only as a tab, bad wheel submenus, group drag broken, Character
+  Sheet could not feed Storyboard Frames; asks for Light Room and Camera Angle nodes and a multi-expert review.
+- **When**  2026-12-08 23:39 → 2026-12-09 01:20.
+- **Where**  `docs/w7-nodes/` (BRIEF, DECISIONS, RESULTS, NODE_INVENTORY, audit/).
+- **Who**  Wave A: photo, director, ux, graph, dp, critic. Wave B: resize, nb3nodes, lightroom, camera, canvas,
+  inspector, graph (ring review). Wave C: vA, vB, vC. Parent: foundation, integration, gates, paid checks.
+- **How**  Boards + votes; disjoint file ownership; mocked fetch for every AI path in tests and browser; own
+  headless Chrome / Playwright context because the harness browser draws no frames while the display sleeps.
+- **Result**  vitest 70 files / 1195 tests (from 982); tsc 492 → 423. All U1–U10 PASS in the browser (C-vA/B/C).
+  Paid: Resize on the user's 156×210 portrait → 1536×2048 with a continued body ($0.14); NB3 edit with a labelled
+  reference picture (camera orbit) ($0.07).
+- **Not verified**  Safari; real trackpad; a full paid Light Room relight and Split Layers/Cut Out/SVG/Depth node
+  runs (their request builders were exercised in the earlier NB3 round and with mocks).

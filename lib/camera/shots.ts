@@ -199,9 +199,15 @@ export function updateShot(shots: CameraShot[], id: string, patch: Partial<Camer
   let changed = false;
   const next = shots.map((s) => {
     if (s.id !== id) return s;
-    const merged = normalizeShot({ ...s, ...patch, id: s.id });
-    // A hand-edited preset shot keeps its label but is no longer "pure" for numbers; OTS flag stays.
+    let merged = normalizeShot({ ...s, ...patch, id: s.id });
     if (JSON.stringify(merged) === JSON.stringify(s)) return s;
+    // A preset shot whose camera numbers were hand-edited is no longer that preset: its name would
+    // contradict the numbers in the version label and the prompt ("Profile R · 85° L").
+    const moved = (['yaw', 'pitch', 'roll', 'distance'] as const).some((k) => merged[k] !== s[k]);
+    if (moved && s.preset && patch.label === undefined) {
+      const { preset: _preset, ...rest } = merged;
+      merged = { ...rest, label: 'Custom' };
+    }
     changed = true;
     return merged;
   });

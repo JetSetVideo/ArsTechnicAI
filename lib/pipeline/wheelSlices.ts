@@ -39,7 +39,7 @@ export interface WheelFamily {
 export const WHEEL_FAMILIES: WheelFamily[] = [
   // D4 retargets Upscale to NB3 direct upsampling, so it folds with the other Banana 3 tools.
   { id: 'family:banana-3', label: 'Banana 3', icon: 'sparkles', match: (id) => id.startsWith('nb3-') || id === 'upscale' },
-  { id: 'family:light-camera', label: 'Light & camera', icon: 'lamp', match: (id) => id === 'light-room' || id === 'camera-angle' },
+  { id: 'family:light-camera', label: 'Light & cam', icon: 'lamp', match: (id) => id === 'light-room' || id === 'camera-angle' },
 ];
 
 /** Longest submenu that stays flat; beyond it families with ≥ 2 members fold into one row each. */

@@ -82,6 +82,11 @@ The system is designed so that **inspiration assets** (reference images, sketche
 7. **Export to any format** — 9:16 mobile short, 1:1 Instagram, 16:9 YouTube, 2.35:1 cinematic, with platform presets
 8. **Publish directly** — auto-post to TikTok, Instagram, YouTube, Twitter/X via platform APIs
 9. **Track provenance** — every pixel traces back to a prompt, seed, model, version, and inspiration source
+10. **Edit pictures with Nano Banana 3 nodes** — Masked Edit, Split Layers, Cut Out, Layered SVG, Depth & Maps,
+    Upscale (2K/4K/8K), **Resize** (ratio + output quality + save folder + naming; continues a cropped subject),
+    **Light Room** (drag light sources onto a picture and relight) and **Camera Angle** (orbit the camera, up to 8
+    angles per run). Every derived version lists where it was *made from* and what it is *used by*.
+11. **Know what you spend** — the home Spend panel totals tokens and dollars per AI model.
 
 ### Core Panels
 

@@ -53,3 +53,139 @@ variant label = file stem (no more `· flattened · draft` chains; the chain liv
 
 ## Votes
 (in board-graph.md `## Votes`)
+
+
+---
+
+# Wave B · lane graph — parent-owned edits for D12/D13 (exact anchor → replacement)
+
+(Appended here: `proposals-graph.md` and `PROPOSALS-graph.md` are the SAME file on the case-insensitive Mac disk.)
+All helpers below already exist in lane-owned files (`lib/pipeline/catalog.ts`, `lib/pipeline/bananaModels.ts`) and are
+unit-tested (`tests/lib/w7-graph-catalog.test.ts`). The route already accepts `imageSize` and maps old ratios server-side
+(`tests/api/pipeline-generate-w7.test.ts`), so the edits can be applied in any order.
+
+## G1 · types/pipeline.ts — request/response carry imageSize
+Anchor:
+```ts
+  aspectRatio?: string;
+  model?: string;
+  temperature?: number;
+  apiKey: string;
+}
+```
+Replacement:
+```ts
+  aspectRatio?: string;
+  /** W7 D13: Gemini output quality '1K' | '2K' | '4K' (imageConfig.imageSize). */
+  imageSize?: string;
+  model?: string;
+  temperature?: number;
+  apiKey: string;
+}
+```
+Anchor:
+```ts
+export interface BananaResponse {
+  text?: string;
+  dataUrl?: string;
+  model?: string;
+```
+Replacement:
+```ts
+export interface BananaResponse {
+  text?: string;
+  dataUrl?: string;
+  model?: string;
+  /** What the route actually sent (absent when the model refused it). */
+  imageSize?: string;
+  aspectRatio?: string;
+```
+
+## G2 · stores/pipelineStore.ts — import the helpers
+Anchor (import from '@/lib/pipeline/catalog', line ~14):
+```ts
+  PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
+```
+Replacement:
+```ts
+  PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
+  describeReferencePictures, migrateLegacyParams, normalizeAspectRatio,
+```
+
+## G3 · stores/pipelineStore.ts — old saved ratios load as a real value (D12)
+Anchor:
+```ts
+function normalizeLoadedNode(node: PipelineNode): PipelineNode {
+  const safe = Array.isArray(node.variants) ? node : { ...node, variants: [] };
+  return withoutRetiredModelError(safe);
+}
+```
+Replacement:
+```ts
+function normalizeLoadedNode(node: PipelineNode): PipelineNode {
+  const safe = Array.isArray(node.variants) ? node : { ...node, variants: [] };
+  // W7 D12: '2.39:1' (no longer offered — Gemini refuses it) → '21:9'; same object when nothing changes.
+  const params = migrateLegacyParams(safe.type, safe.params ?? {});
+  return withoutRetiredModelError(params === safe.params ? safe : { ...safe, params });
+}
+```
+
+## G4 · stores/pipelineStore.ts runNode — labelled references (P-director-1)
+Anchor (inEdges loop):
+```ts
+          const lineage: { nodeId: string; variantId: string; port: string }[] = [];
+```
+Replacement:
+```ts
+          const lineage: { nodeId: string; variantId: string; port: string }[] = [];
+          const pictureRefs: { title: string; portLabel?: string; sourceType?: string }[] = [];
+```
+Anchor:
+```ts
+            const picture = await pictureForGenerator(v);
+            if (picture) upstreamImages.push(picture);
+```
+Replacement:
+```ts
+            const picture = await pictureForGenerator(v);
+            if (picture) {
+              upstreamImages.push(picture);
+              pictureRefs.push({
+                title: v?.label && v.label !== src.title ? `${src.title} — ${v.label}` : src.title,
+                portLabel: def.inputs.find((p) => p.id === e.toPort)?.label,
+                sourceType: src.type,
+              });
+            }
+```
+Anchor:
+```ts
+          if ((def.execution === 'banana-image-edit' || def.execution === 'banana-image') && maskDirectives.length > 0) {
+```
+Replacement (insert BEFORE the anchor, keep the anchor line):
+```ts
+          if (def.execution === 'banana-image' && pictureRefs.length > 0) {
+            // Same order and cap as `images` below, so "1)" names the first attached picture.
+            const line = describeReferencePictures(pictureRefs.slice(0, 6));
+            if (line) prompt = `${line} ${prompt}`.trim();
+          }
+          if ((def.execution === 'banana-image-edit' || def.execution === 'banana-image') && maskDirectives.length > 0) {
+```
+
+## G5 · stores/pipelineStore.ts runNode — send imageSize + a valid ratio (D12/D13)
+Anchor:
+```ts
+              aspectRatio: typeof node.params.aspectRatio === 'string' ? node.params.aspectRatio : undefined,
+```
+Replacement:
+```ts
+              aspectRatio: normalizeAspectRatio(node.params.aspectRatio),
+              imageSize: kind !== 'text' && typeof node.params.imageSize === 'string' ? node.params.imageSize : undefined,
+```
+Optional (records the real quality on the version), in the `addVariant` call just below:
+`meta: { model: result.model, ...(lineage.length ? { from: lineage } : {}) },` →
+`meta: { model: result.model, ...(result.imageSize ? { imageSize: result.imageSize } : {}), ...(lineage.length ? { from: lineage } : {}) },`
+
+## Note for lane `inspector` (not graph-owned)
+`components/workshop/LayerSystem.tsx:560` renders `ASPECT_RATIOS` for the LOCAL Reframe transform. The list is now the 10
+Gemini ratios (2.39:1 removed; 2:3, 3:4 and 5:4 added). A local crop can still do 2.39:1 exactly, so if you want it, add
+`['2.39:1', '2.39:1 — Anamorphic (local crop)']` to that select only.

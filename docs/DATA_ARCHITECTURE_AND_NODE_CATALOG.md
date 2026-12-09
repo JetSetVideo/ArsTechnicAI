@@ -160,6 +160,14 @@ type NodeType =
   | 'script-to-shot' | 'shot-to-image';
 ```
 
+#### 2.2.1 Workshop pipeline nodes (W7, 2026-12-09)
+The workshop's node catalogue is generated from `lib/pipeline/catalog.ts` plus per-family builders in
+`lib/pipeline/nodes/` — see `docs/w7-nodes/NODE_INVENTORY.md` (regenerate with the script described there).
+New in W7: `image-expand` titled **Resize**; `nb3-edit`, `nb3-layers`, `nb3-cutout`, `nb3-svg`, `nb3-depth`,
+`upscale` (NB3), `light-room`, `camera-angle` (execution `nb3`, run by registered runners in
+`lib/pipeline/runners/`, panels in `components/workshop/nodePanels/`). Derived versions carry
+`meta.from = [{nodeId, variantId, port}]`; `lib/pipeline/lineage.ts` turns wires + `meta.from` into Made from / Used by.
+
 ### 2.3 Port Types
 
 ```typescript

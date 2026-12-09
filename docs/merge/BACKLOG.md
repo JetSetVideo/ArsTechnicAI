@@ -84,3 +84,16 @@ not a plan, not an intention.
 | S4 | Settings → Data "Delete All Data" only logs; nothing is deleted | a destructive-looking button that does nothing | — | `components/layout/SettingsModal.tsx` | open | R4.5 |
 | A7 | The Mac cannot reach :3002 on the LAN (no UFW rule) | sync over the home network | — | `sudo ufw allow from 192.168.1.0/24 to any port 3002 proto tcp` | open — the user's firewall | R4.6 |
 | A8 | Files over 500 MB cannot sync through nginx; raising it needs `proxy_request_buffering off` with this app (not a forward) on 3002 | large video over the internet | — | nginx | open — after A6 | R4.4 |
+
+## W7 — nodes and right panels (2026-12-09)
+
+| # | Row | Why | Donor source | Destination target | State | Evidence |
+|---|-----|-----|--------------|--------------------|-------|----------|
+| W7-1 | Mask painter shows small pictures at native size; masks come out blocky | precise masks on old portraits | — | `components/workshop/Nb3MaskPainter.tsx`, `Nb3Panel.module.css:53` | open | C-vA D1 |
+| W7-2 | Resize panel does not show the prompt that will be sent (only dryRun returns it) | trust before paying | — | `components/workshop/nodePanels/ResizePanel.tsx` | open | C-vA |
+| W7-3 | "N nodes · M links" caption overlaps "+ Add scene" on an empty project | unreadable, maybe unclickable | — | `WorkshopFlow.module.css .mapDock` vs `SceneStrip.tsx:95` | open | C-vB D-1 |
+| W7-4 | Turnaround angle #1 (Front, yaw 0) re-shoots the original — a paid call for nothing | cost | — | `lib/camera/shots.ts:88-111` | open | C-vC |
+| W7-5 | Turnaround / rig presets replace the list without asking (undo works for lights) | lost work | — | `CameraAnglePanel.tsx`, `LightRoomPanel.tsx` | open | C-vC |
+| W7-6 | Animatic player, board all shots, implicit face from a Character | director flow | — | storyboard nodes | deferred | PROPOSALS-director P3-P5 |
+| W7-7 | Audio nodes return text but promise audio; Sequence ignores wired clips | dead promises | — | audio/assembly nodes | deferred | PROPOSALS-graph |
+| W7-8 | Keyboard path to node cards and ports | accessibility | — | canvas | open | PROPOSALS-critic |

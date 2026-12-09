@@ -19,6 +19,7 @@ import {
   nodeSize,
   type ResizeHandle,
 } from '@/lib/pipeline/nodeSizing';
+import { nodePanelFor } from './nodePanels/registry';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import { collapsedStack } from './laneFrames';
 import { insertionIndex, laneMembers, stageAtPoint } from '@/lib/pipeline/lanes';
@@ -766,13 +767,19 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 <button
                   className={`${styles.nodeBtn} ${styles.nodeBtnPrimary}`}
                   disabled={isRunning}
-                  onClick={(e) => { e.stopPropagation(); void usePipelineStore.getState().runNode(node.id, apiKey); }}
-                  title={isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    // Nodes whose panel owns the run (cost shown there: Light Room, Camera Angle, NB3 tools)
+                    // open that panel instead of spending from the card with no price in sight.
+                    if (nodePanelFor(node.type)?.ownsRun) { usePipelineStore.getState().openInspectorTab(node.id, 'params'); return; }
+                    void usePipelineStore.getState().runNode(node.id, apiKey);
+                  }}
+                  title={nodePanelFor(node.type)?.ownsRun ? 'Open the settings — the cost is shown beside Run there' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
                 >
                   {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
                   {def.execution === 'expand'
                     ? (isRunning && typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : 'Expand')
-                    : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
+                    : nodePanelFor(node.type)?.ownsRun ? 'Set up' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
                 </button>
                 <button
                   data-deck
