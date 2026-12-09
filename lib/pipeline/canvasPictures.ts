@@ -36,6 +36,13 @@ export interface HeldPicture {
   nodeId: string;
   nodeTitle: string;
   heldAt: number;
+  /**
+   * Set while the file sits in the Trash (id of the trash entry). The entry stays in the record so a
+   * restore brings the picture back into every project folder that listed it (D2).
+   */
+  trashedId?: string;
+  /** Computed by the API, never stored: the file is missing or trashed, so the row is hidden. */
+  gone?: boolean;
 }
 
 /** Records never hold more than this many pictures (oldest go first). */
@@ -106,6 +113,7 @@ export function sanitizeHeld(raw: unknown): HeldPicture[] {
       nodeId: clip(e.nodeId),
       nodeTitle: clip(e.nodeTitle, 'Untitled') || 'Untitled',
       heldAt: typeof e.heldAt === 'number' && Number.isFinite(e.heldAt) ? e.heldAt : 0,
+      ...(typeof e.trashedId === 'string' && /^[a-z0-9-]{8,64}$/.test(e.trashedId) ? { trashedId: e.trashedId } : {}),
     });
   }
   return out;
@@ -134,7 +142,7 @@ export function mergeHeld(record: HeldPicture[], incoming: HeldPicture[]): { pic
   return { pictures, changed };
 }
 
-/** Drops entries by key or src — only for an Explorer delete (the file went to the Trash). */
+/** Drops entries by key or src — an Explorer "Remove from this folder" (the file stays on disk). */
 export function forgetHeld(record: HeldPicture[], keysOrSrcs: Iterable<string>): HeldPicture[] {
   const gone = new Set(keysOrSrcs);
   return record.filter((entry) => !gone.has(entry.key) && !gone.has(entry.src));
@@ -152,12 +160,132 @@ export function keptPictures(held: HeldPicture[], onCanvas: CanvasPicture[]): He
   }
   const seen = new Set<string>();
   return held.filter((entry) => {
+    if (entry.gone || entry.trashedId) return false;
     if (seen.has(entry.key)) return false;
     seen.add(entry.key);
     if (keys.has(entry.key) || keys.has(entry.src)) return false;
     const named = fileName(entry.src);
     return !(named && names.has(named));
   });
+}
+
+/** Renames an entry's label (D9). Same array back when nothing changed. */
+export function renameHeld(record: HeldPicture[], keyOrSrc: string, name: string): HeldPicture[] {
+  const label = name.trim().slice(0, 256);
+  if (!label) return record;
+  let changed = false;
+  const next = record.map((entry) => {
+    if ((entry.key !== keyOrSrc && entry.src !== keyOrSrc) || entry.name === label) return entry;
+    changed = true;
+    return { ...entry, name: label };
+  });
+  return changed ? next : record;
+}
+
+/** The bare file name of a `/generated/<name>` (or `/api/files/generated/<name>`) URL, else ''. */
+export function generatedFileName(src: string): string {
+  const m = /^\/(?:api\/files\/)?generated\/([^/?#]+)(?:[?#].*)?$/.exec(src || '');
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch { return ''; }
+}
+
+/** Does this entry point at that generated file (or at that exact src)? */
+function sameFile(entry: { src: string; key?: string }, srcOrName: string): boolean {
+  const name = generatedFileName(srcOrName) || (srcOrName.includes('/') ? '' : srcOrName);
+  if (name && generatedFileName(entry.src) === name) return true;
+  return entry.src === srcOrName || entry.key === srcOrName;
+}
+
+/** The file went to the Trash: mark (never drop) every entry for it, so a restore can bring it back. */
+export function markHeldTrashed(record: HeldPicture[], fileName: string, trashId: string): HeldPicture[] {
+  let changed = false;
+  const next = record.map((entry) => {
+    if (!sameFile(entry, fileName) || entry.trashedId === trashId) return entry;
+    changed = true;
+    return { ...entry, trashedId: trashId };
+  });
+  return changed ? next : record;
+}
+
+/**
+ * The trash entry came back: clear its mark and point the entry at the restored file (a restore can
+ * rename `x.png` → `x (restored).png` when the name was taken meanwhile).
+ */
+export function restoreHeldFromTrash(record: HeldPicture[], trashId: string, newSrc?: string): HeldPicture[] {
+  let changed = false;
+  const next = record.map((entry) => {
+    const marked = entry.trashedId === trashId;
+    // Only marked entries follow the file: an unmarked entry for the same name was recorded after
+    // the trash and points at the NEW file of that name.
+    if (!marked) return entry;
+    const moved = !!newSrc && generatedFileName(newSrc) !== generatedFileName(entry.src);
+    changed = true;
+    const { trashedId: _drop, ...rest } = entry;
+    if (!newSrc || !moved) return rest;
+    return { ...rest, src: newSrc, key: entry.key === entry.src ? pictureKey(newSrc) : entry.key };
+  });
+  return changed ? next : record;
+}
+
+/** The trash entry was deleted for good: its record entries can never come back. */
+export function dropHeldTrashed(record: HeldPicture[], trashId: string): HeldPicture[] {
+  const next = record.filter((entry) => entry.trashedId !== trashId);
+  return next.length === record.length ? record : next;
+}
+
+export interface PictureUsage {
+  /** Other projects whose record lists the file (not trashed). */
+  records: string[];
+  /** Projects whose canvas (saved draft or the live canvas) holds the file. */
+  canvases: string[];
+  /** Explorer/Library rows (file-store paths) that list the file. */
+  listings: string[];
+}
+
+export const pictureUsageIsFree = (usage: PictureUsage): boolean => (
+  usage.records.length === 0 && usage.canvases.length === 0 && usage.listings.length === 0
+);
+
+/**
+ * Who else uses this file (D1). Moving a kept picture's FILE to the Trash is offered only when
+ * nobody does: the file is global (`/generated`), so other projects' folders, canvases and the
+ * Library would lose it too.
+ */
+export function pictureUsage(
+  src: string,
+  projectId: string,
+  records: Record<string, HeldPicture[]>,
+  canvases: Record<string, PictureNode[]>,
+): Omit<PictureUsage, 'listings'> {
+  const usedBy = (list: { src: string; key?: string }[]) => list.some((entry) => sameFile(entry, src));
+  return {
+    records: Object.entries(records)
+      .filter(([id, held]) => id !== projectId && usedBy(held.filter((entry) => !entry.trashedId)))
+      .map(([id]) => id),
+    canvases: Object.entries(canvases)
+      .filter(([, nodes]) => usedBy(picturesFromNodes(nodes)))
+      .map(([id]) => id),
+  };
+}
+
+/** File-store rows (real files, not display rows) that list this generated file (D8 / D1 Library check). */
+export function filesListingPicture(roots: FileNode[], src: string): string[] {
+  const name = generatedFileName(src) || fileName(src);
+  if (!name) return [];
+  const out: string[] = [];
+  const walk = (nodes: FileNode[]) => {
+    for (const node of nodes) {
+      if (node.type === 'folder') { walk(node.children ?? []); continue; }
+      if (node.path.includes(CANVAS_FILE_SEGMENT) || node.path.includes(KEPT_FILE_SEGMENT)) continue;
+      const asset = node.asset;
+      const refs = [asset?.thumbnail, (asset as unknown as Record<string, unknown> | undefined)?.dataUrl, (asset as unknown as Record<string, unknown> | undefined)?.url]
+        .filter((v): v is string => typeof v === 'string');
+      const diskName = typeof asset?.id === 'string' && asset.id.startsWith('disk-') ? asset.id.slice(5) : '';
+      if (refs.some((ref) => (generatedFileName(ref) || '') === name) || diskName === name) out.push(node.path);
+    }
+  };
+  walk(roots);
+  return out;
 }
 
 interface PictureVariant {
@@ -168,7 +296,7 @@ interface PictureVariant {
   createdAt?: number;
 }
 
-interface PictureNode {
+export interface PictureNode {
   id: string;
   title?: string;
   params?: Record<string, unknown>;

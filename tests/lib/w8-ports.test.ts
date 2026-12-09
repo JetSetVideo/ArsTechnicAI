@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  avoidSlots, crossingOf, hopPath, layoutGroupPorts, portScale, routePath, spreadSlots, PORT_OUTSET as O, PORT_SLOT_GAP, PORT_SLOT_TOP,
+  avoidSlots, crossingOf, hopPath, layoutGroupPorts, portScale, routePath, spreadSlots, PORT_OUTSET as O, PORT_SLOT_GAP, PORT_SLOT_TOP, PORT_STEP_X,
   type CardPort, type PortLink, type PortPlateRect, type PortSide,
 } from '@/lib/pipeline/groupPorts';
 import { chainOf, nestIntoGroup, setGroupCollapsed } from '@/lib/pipeline/groupTree';
@@ -115,7 +115,9 @@ describe('layoutGroupPorts', () => {
     const out = layoutGroupPorts({ ...base, links: [link('ac', 'a', 'c')], plates: plates() });
     const w = out.widgets[0];
     expect(w).toMatchObject({ groupId: 'G', side: 'out', x: 140 + O, y: 80, bundled: true, label: '1', types: ['image'] });
-    expect(out.routes.get('ac')!.points).toEqual([{ x: 120, y: 80 }, { x: 140 + O, y: 80 }, { x: 500, y: 80 }]);
+    expect(out.routes.get('ac')!.points.map(({ x, y }) => ({ x, y }))).toEqual([{ x: 120, y: 80 }, { x: 140 + O, y: 80 }, { x: 500, y: 80 }]);
+    // Each point knows its box (never blocks its own first px) and the plate it sits in.
+    expect(out.routes.get('ac')!.points.map((p) => [p.owner, p.region])).toEqual([['a', 'G'], ['G', null], ['c', null]]);
   });
 
   it('group to group: out-port of the source plate, then in-port (left edge) of the target plate', () => {
@@ -154,7 +156,8 @@ describe('layoutGroupPorts', () => {
     const out = layoutGroupPorts({ ...base, links: [link('ac', 'a', 'c'), link('ab', 'a', 'b')], plates: plates(false, true) });
     expect(out.hidden.has('ab')).toBe(true);
     const r = out.routes.get('ac')!;
-    expect(r.points[0]).toEqual({ x: 140 + O, y: 36 + PORT_SLOT_TOP });
+    // Centred on the folded plate's edge.
+    expect(r.points[0]).toMatchObject({ x: 140 + O, y: 160 });
     expect(r.points).toHaveLength(2);
     expect(out.widgets[0].folded).toBe(true);
   });
@@ -193,7 +196,7 @@ describe('with real group chains (groupTree)', () => {
       links: [link('ax', 'a', 'x')], plates: fp, chainOf: chain,
       portOf: (id, port, side) => ({ x: side === 'out' ? 300 : 0, y: 50, type: 'image', label: port, cardTitle: id }),
     });
-    expect(out2.routes.get('ax')!.points[0]).toEqual({ x: 380 + O, y: -40 + 36 + PORT_SLOT_TOP });
+    expect(out2.routes.get('ax')!.points[0]).toMatchObject({ x: 380 + O, y: -40 + 150 });
   });
 });
 
@@ -216,11 +219,13 @@ describe('nested borders side by side', () => {
   );
   const out = layoutGroupPorts({ links: [link('az', 'a', 'z')], plates, chainOf: (id) => chains[id] ?? null, portOf: pOf });
 
-  it('the outer widget steps off the inner one (no overlap), the inner keeps its straight wire', () => {
+  it('the outer widget lines up with the inner one and steps out in x: one straight line, no kink, no overlap', () => {
     const s = out.widgets.find((w) => w.groupId === 'S')!;
     const g = out.widgets.find((w) => w.groupId === 'G')!;
     expect(s.y).toBe(150);
-    expect(Math.abs(g.y - s.y)).toBeGreaterThanOrEqual(PORT_SLOT_GAP);
+    expect(g.y).toBe(150);
+    expect(g.x - s.x).toBeGreaterThanOrEqual(PORT_STEP_X);
+    expect(g.x).toBeGreaterThanOrEqual(400 + O); // never inside its own border
   });
 
   it('the same port named twice side by side: only the outer widget keeps its label', () => {
@@ -228,10 +233,11 @@ describe('nested borders side by side', () => {
     expect(out.widgets.find((w) => w.groupId === 'G')!.labelHidden).toBeFalsy();
   });
 
-  it('gaps grow with the counter-scale', () => {
+  it('the step grows with the counter-scale', () => {
     const big = layoutGroupPorts({ links: [link('az', 'a', 'z')], plates, chainOf: (id) => chains[id] ?? null, portOf: pOf, scale: 1.8 });
     const [s, g] = ['S', 'G'].map((id) => big.widgets.find((w) => w.groupId === id)!);
-    expect(Math.abs(g.y - s.y)).toBeGreaterThanOrEqual(PORT_SLOT_GAP * 1.8 - 0.01);
+    expect(g.y).toBe(s.y);
+    expect(g.x - s.x).toBeGreaterThanOrEqual(PORT_STEP_X * 1.8 - 0.01);
   });
 });
 
@@ -285,7 +291,7 @@ describe('folded subgroup inside an open group', () => {
     });
     const s = out.widgets.find((w) => w.groupId === 'S')!;
     const g = out.widgets.find((w) => w.groupId === 'G')!;
-    expect(s.y).toBe(40 + 36 + PORT_SLOT_TOP);
+    expect(s.y).toBe(Math.round(40 + 133 / 2)); // centred on the folded plate
     expect(g.y).toBe(s.y); // far enough apart in x: no step needed
   });
 });

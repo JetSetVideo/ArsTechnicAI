@@ -33,7 +33,9 @@ export function GroupPorts({ widgets, titleOf, scale: inv, hot, onHot }: Props) 
     <div className={styles.layer} data-group-ports="">
       {widgets.map((w) => {
         const group = titleOf(w.groupId);
-        const action = w.bundled ? 'Show each port of' : 'Bundle the ports of';
+        // Auto-bundled (no room for each port on this edge): a click bundles the plate's other side too.
+        const opens = w.bundled && !w.autoBundled;
+        const action = opens ? 'Show each port of' : 'Bundle the ports of';
         const sideName = w.side === 'in' ? (w.count === 1 ? 'input' : 'inputs') : (w.count === 1 ? 'output' : 'outputs');
         return (
           <button
@@ -44,6 +46,9 @@ export function GroupPorts({ widgets, titleOf, scale: inv, hot, onHot }: Props) 
             data-side={w.side}
             data-bundled={w.bundled ? '' : undefined}
             data-folded={w.folded ? '' : undefined}
+            data-auto-bundled={w.autoBundled ? '' : undefined}
+            data-compact={w.compact ? '' : undefined}
+            data-links={w.linkIds.join(' ')}
             data-hot={hot === w.key ? '' : undefined}
             style={{
               left: w.x,
@@ -52,7 +57,7 @@ export function GroupPorts({ widgets, titleOf, scale: inv, hot, onHot }: Props) 
               ['--port-color' as string]: colorOf(w.types[0] ?? 'any'),
               ['--port-ring' as string]: ringOf(w.types),
             }}
-            title={`${w.title}\nClick: ${w.bundled ? 'show each port' : 'bundle into one'}`}
+            title={`${w.title}\n${w.autoBundled ? 'Bundled: no room for each port here (zoom in or unfold). ' : ''}Click: ${opens ? 'show each port' : 'bundle into one'}`}
             aria-label={`${action} ${group} (${w.count} ${sideName})`}
             aria-expanded={!w.bundled}
             onPointerDown={(event) => event.stopPropagation()}
@@ -63,10 +68,10 @@ export function GroupPorts({ widgets, titleOf, scale: inv, hot, onHot }: Props) 
             onBlur={() => onHot(null)}
             onClick={(event) => {
               event.stopPropagation();
-              usePipelineStore.getState().setGroupPortsOpen(w.groupId, w.bundled);
+              usePipelineStore.getState().setGroupPortsOpen(w.groupId, opens);
             }}
           >
-            <span className={styles.socket}>{w.bundled && <span className={styles.count}>{w.count}</span>}</span>
+            <span className={styles.socket}>{w.bundled && !w.compact && <span className={styles.count}>{w.count}</span>}</span>
             {!w.bundled && !w.labelHidden && <span className={styles.label}>{w.label}</span>}
           </button>
         );

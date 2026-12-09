@@ -69,6 +69,7 @@ export function useProjectLifecycle(
           returned: entry.data?.undone === true,
         })),
       undo: () => usePipelineStore.getState().undo(),
+      redo: () => usePipelineStore.getState().redo(),
       depth: () => usePipelineStore.getState().undoDepth,
     };
     (window as unknown as Record<string, unknown>).__arsHistory = history;
@@ -81,6 +82,14 @@ export function useProjectLifecycle(
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      // Redo: ⇧⌘Z / ⇧Ctrl+Z, or Ctrl+Y (checked first: ⇧⌘Z would also match a loose undo shortcut).
+      const key = event.key.toLowerCase();
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && ((key === 'z' && event.shiftKey) || (key === 'y' && event.ctrlKey && !event.metaKey))) {
+        event.preventDefault();
+        usePipelineStore.getState().redo();
+        return;
+      }
       const shortcut = useSettingsStore.getState().settings.shortcuts?.undo ?? 'mod+z';
       if (!matchShortcut(event, shortcut)) return;
       event.preventDefault();

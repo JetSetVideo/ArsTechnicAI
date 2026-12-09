@@ -7,6 +7,51 @@ import type { PipelineNode, PipelineStageId, PipelineViewport } from '@/types/pi
 
 export type SelectionMode = 'nodes' | 'group' | 'lane' | null;
 
+/** What a delete would remove: a group (all nested cards), a lane, or cards. */
+export interface DeleteTarget { kind: 'group' | 'lane' | 'nodes'; ids: string[]; label: string }
+
+/**
+ * Must a delete ask first? A group or lane delete ALWAYS confirms (even a one-card group: the
+ * user must read that the pictures stay); several cards confirm; one card confirms only when the
+ * delete came from the keyboard (a stray Backspace must not silently remove work).
+ */
+export function deleteNeedsConfirm(target: DeleteTarget, viaKey = false): boolean {
+  return target.kind !== 'nodes' || target.ids.length > 1 || viaKey;
+}
+
+/** G2 wording (lane assets): deleting removes cards from the canvas only, never the pictures. */
+export function deleteConfirmText(target: DeleteTarget): string {
+  const cards = target.ids.length === 1 ? 'the card' : 'the cards';
+  return `Delete ${target.label} from the canvas?\n\nIts pictures stay in this project's folder in the Explorer. Undo brings ${cards} back.`;
+}
+
+/** Minimal shape of a keydown the Delete shortcut looks at (testable without a DOM). */
+export interface DeleteKeyEvent {
+  key: string;
+  metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean;
+  defaultPrevented?: boolean;
+  target: { tagName?: string; isContentEditable?: boolean; closest?: (selector: string) => unknown } | null;
+}
+
+/**
+ * Delete / Backspace on the canvas deletes the selection. Ignored in text fields, contentEditable,
+ * the layers list (its own Delete), in-canvas panels (inspector…) except the group tools, outside
+ * the canvas (unless focus is on <body>), with modifiers, or when someone already handled it.
+ */
+export function isCanvasDeleteKey(event: DeleteKeyEvent, inCanvas: (target: DeleteKeyEvent['target']) => boolean): boolean {
+  if (event.key !== 'Delete' && event.key !== 'Backspace') return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return false;
+  const t = event.target;
+  if (!t) return true;
+  const tag = (t.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return false;
+  if (t.closest?.('[data-layer-tree]')) return false;
+  if (tag === 'BODY' || tag === 'HTML') return true;
+  if (!inCanvas(t)) return false;
+  if (t.closest?.('[data-canvas-overlay]') && !t.closest?.('[data-group-tools]')) return false;
+  return true;
+}
+
 interface Options {
   canvasRef: React.RefObject<HTMLDivElement>;
   nodes: PipelineNode[];
@@ -44,22 +89,23 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
     usePipelineStore.getState().select(null);
   }, []);
 
-  const deleteTarget = useMemo(() => {
+  const deleteTarget = useMemo((): DeleteTarget | null => {
     if (selectedClusterId) {
       const members = groupMembers(nodes, selectedClusterId);
       if (members.length === 0) return null;
-      return { ids: members.map((node) => node.id), label: groupInfo(nodes, selectedClusterId)?.title || 'group' };
+      return { kind: 'group', ids: members.map((node) => node.id), label: groupInfo(nodes, selectedClusterId)?.title || 'group' };
     }
     if (selectedLane) {
       const members = nodes.filter((node) => node.stage === selectedLane && node.inLane !== false);
       if (members.length === 0) return null;
-      return { ids: members.map((node) => node.id), label: STAGES[selectedLane].title };
+      return { kind: 'lane', ids: members.map((node) => node.id), label: STAGES[selectedLane].title };
     }
-    if (selectedNode) return { ids: [selectedNode.id], label: selectedNode.title };
+    if (selectedNode) return { kind: 'nodes', ids: [selectedNode.id], label: selectedNode.title };
     if (picked.length > 0) {
       const members = nodes.filter((node) => picked.includes(node.id));
       if (members.length === 0) return null;
       return {
+        kind: 'nodes',
         ids: members.map((node) => node.id),
         label: members.length === 1 ? members[0].title : `${members.length} nodes`,
       };
@@ -111,13 +157,9 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
 
   const centerSelection = useCallback(() => focusElements(selectionElements(), 'center'), [focusElements, selectionElements]);
 
-  const deleteSelection = useCallback(() => {
+  const deleteSelection = useCallback((options?: { viaKey?: boolean }) => {
     if (!deleteTarget) return;
-    if (deleteTarget.ids.length > 1) {
-      // G2 wording (lane assets): deleting removes cards from the canvas only, never the pictures.
-      const confirmed = window.confirm(`Delete ${deleteTarget.label} from the canvas?\n\nIts pictures stay in this project's folder in the Explorer. Undo brings the cards back.`);
-      if (!confirmed) return;
-    }
+    if (deleteNeedsConfirm(deleteTarget, options?.viaKey === true) && !window.confirm(deleteConfirmText(deleteTarget))) return;
     usePipelineStore.getState().removeNodes(deleteTarget.ids);
     if (selectedLane) usePipelineStore.getState().closeStage(selectedLane);
     setSelectedClusterId(null);
@@ -181,6 +223,19 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [groupSelection, ungroupSelection, pickedOrSelected, selectedClusterId]);
+
+  // Delete / Backspace deletes the selected group, lane or cards (same path as the Delete tool).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!deleteTarget) return;
+      const inCanvas = (target: DeleteKeyEvent['target']) => !!canvasRef.current && canvasRef.current.contains(target as Node);
+      if (!isCanvasDeleteKey(event as unknown as DeleteKeyEvent, inCanvas)) return;
+      event.preventDefault();
+      deleteSelection({ viaKey: true });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canvasRef, deleteTarget, deleteSelection]);
 
   return {
     picked, setPicked, pickedRef, selectedClusterId, setSelectedClusterId, selectedLane, setSelectedLane, selectOnly,

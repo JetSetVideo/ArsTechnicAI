@@ -96,41 +96,92 @@
   background: color-mix(in srgb, var(--accent-primary, #a855f7) 60%, transparent);
 }
 
+/* The plate no longer clips: the counter-scaled header label may rise above its top edge. */
+.plate.plate { overflow: visible; }
+.plate .header { border-radius: 21px 21px 0 0; }
+
 /* The header hands its title and fold button to the tools while the group is selected. */
 .header { outline: none; }
-.header[data-tools-open] > :not(:first-child) { visibility: hidden; }
+.header[data-tools-open] .headInner > :not(:first-child) { visibility: hidden; }
 
-/* ── G4 fold button: icon + word + state, 28 px hit area ── */
+/* Header content: counter-scaled by --head-k (= max(1, 0.9/zoom) ≤ 3) from the header's bottom-left,
+   so at overview zoom it grows UP as a label above the plate (never into the cards below or the
+   border port lanes left/right). The side padding clears the counter-scaled corner targets. */
+.headInner {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: calc(100% / var(--head-k, 1));
+  height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* the corner targets straddle the plate corners: only half (8 px × k) reaches into the header */
+  padding: 0 calc(max(22px, 8px * var(--corner-k, 1) + 4px) / var(--head-k, 1));
+  transform: scale(var(--head-k, 1));
+  transform-origin: left bottom;
+}
+.headInner[data-group-head-scaled] {
+  border-radius: 10px 10px 0 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--stage-color) 22%, rgba(14, 14, 22, 0.92)), color-mix(in srgb, var(--stage-color) 10%, rgba(14, 14, 22, 0.75)));
+}
+.headInner[data-compact] .meta, .headInner[data-compact] .counts, .headInner[data-compact] .foldPill > span { display: none; }
+.headInner[data-compact] .foldPill { padding: 0 6px; }
+.headInner[data-compact='2'] { gap: 6px; }
+.headInner[data-compact='2'] > :first-child { display: none; }
+.meta { flex-shrink: 1 !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── G4 fold button: the BUTTON is the hit box (full header height × ≥ 36 px, × --head-k on screen,
+   so ≥ 32 screen px at any zoom); the pill inside is only the drawing. ── */
 .foldBtn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: flex-end;
   flex: none;
-  height: 28px;
-  min-width: 28px;
+  height: 36px;
+  min-width: 36px;
   margin-left: auto;
-  padding: 0 9px 0 7px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, transparent);
-  background: color-mix(in srgb, var(--stage-color) 12%, rgba(0, 0, 0, 0.25));
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: color-mix(in srgb, var(--stage-color) 55%, #fff);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
   cursor: pointer;
 }
-.foldBtn { position: relative; }
-/* Zoomed out, the hit area grows past the drawn pill so it stays ≥ 28 screen px. */
-.foldBtn::before {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--hit-pad, 0px));
+.foldPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, transparent);
+  background: color-mix(in srgb, var(--stage-color) 12%, rgba(0, 0, 0, 0.25));
+  pointer-events: none;
 }
-.foldBtn:hover { background: color-mix(in srgb, var(--stage-color) 26%, rgba(0, 0, 0, 0.2)); color: #fff; }
-.foldBtn[aria-expanded='false'] {
+.foldBtn:hover .foldPill { background: color-mix(in srgb, var(--stage-color) 26%, rgba(0, 0, 0, 0.2)); color: #fff; }
+.foldBtn[aria-expanded='false'] .foldPill {
   color: #0b0b12;
   border-color: transparent;
   background: color-mix(in srgb, var(--stage-color) 85%, #fff);
+}
+.foldBtn:focus-visible { outline-offset: -2px; border-radius: 10px; }
+.countBadge {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0b0b12;
+  background: color-mix(in srgb, var(--stage-color) 80%, #fff);
 }
 .counts {
   flex: none;
@@ -183,39 +234,42 @@
 .tileText { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tileTitle { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tileSub { font-size: 10.5px; color: #9a9ab0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge {
-  position: absolute;
-  top: -9px;
-  right: -7px;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #0b0b12;
-  background: color-mix(in srgb, var(--stage-color) 80%, #fff);
-  box-shadow: 0 0 0 3px rgb(16, 16, 24);
-  z-index: 5;
-}
 
 /* ── G3 corners: visible while the plate is selected (drag = resize, double-click = fit) ── */
+.corner.corner {
+  /* Counter-scaled target: 16 screen px or more at any zoom (--corner-k = max(1, 1/zoom) ≤ 3). */
+  width: calc(16px * var(--corner-k, 1));
+  height: calc(16px * var(--corner-k, 1));
+}
+/* Handles stay above their own header (z auto) but BELOW a subgroup plate (z ≥ 1, later in the
+   DOM): a subgroup's counter-scaled label that rises over its parent's top band stays clickable.
+   Corners (z 2) still win over a subgroup label at the parent's own corner. */
+.plate > .handle { z-index: 1; }
+.plate > .handle.corner { z-index: 2; }
+/* Straddle the plate corner (half outside, like a design-tool handle): a big target that eats
+   little of the header. The plate no longer clips (.plate overflow: visible). */
+.corner.corner[data-edge='nw'] { top: calc(-8px * var(--corner-k, 1)); left: calc(-8px * var(--corner-k, 1)); }
+.corner.corner[data-edge='ne'] { top: calc(-8px * var(--corner-k, 1)); right: calc(-8px * var(--corner-k, 1)); }
+.corner.corner[data-edge='sw'] { bottom: calc(-8px * var(--corner-k, 1)); left: calc(-8px * var(--corner-k, 1)); }
+.corner.corner[data-edge='se'] { bottom: calc(-8px * var(--corner-k, 1)); right: calc(-8px * var(--corner-k, 1)); }
 .corner::after {
   content: '';
   position: absolute;
-  width: 9px;
-  height: 9px;
-  border: 2px solid transparent;
-  opacity: 0;
+  /* the mark sits 3 px × k inside the plate corner (the box starts 8 px × k outside it) */
+  --m: calc(11px * var(--corner-k, 1));
+  width: calc(9px * var(--corner-k, 1));
+  height: calc(9px * var(--corner-k, 1));
+  border: calc(2px * var(--corner-k, 1)) solid transparent;
+  box-sizing: border-box;
+  /* Faint at rest so a new user sees there is something to grab / double-click. */
+  opacity: 0.35;
+  pointer-events: none; /* the mark overflows the box inward: never let it steal the header's clicks */
   transition: opacity 0.12s;
 }
-.corner[data-edge='nw']::after { top: 3px; left: 3px; border-top-color: currentColor; border-left-color: currentColor; border-top-left-radius: 5px; }
-.corner[data-edge='ne']::after { top: 3px; right: 3px; border-top-color: currentColor; border-right-color: currentColor; border-top-right-radius: 5px; }
-.corner[data-edge='sw']::after { bottom: 3px; left: 3px; border-bottom-color: currentColor; border-left-color: currentColor; border-bottom-left-radius: 5px; }
-.corner[data-edge='se']::after { bottom: 3px; right: 3px; border-bottom-color: currentColor; border-right-color: currentColor; border-bottom-right-radius: 5px; }
+.corner[data-edge='nw']::after { top: var(--m); left: var(--m); border-top-color: currentColor; border-left-color: currentColor; border-top-left-radius: calc(5px * var(--corner-k, 1)); }
+.corner[data-edge='ne']::after { top: var(--m); right: var(--m); border-top-color: currentColor; border-right-color: currentColor; border-top-right-radius: calc(5px * var(--corner-k, 1)); }
+.corner[data-edge='sw']::after { bottom: var(--m); left: var(--m); border-bottom-color: currentColor; border-left-color: currentColor; border-bottom-left-radius: calc(5px * var(--corner-k, 1)); }
+.corner[data-edge='se']::after { bottom: var(--m); right: var(--m); border-bottom-color: currentColor; border-right-color: currentColor; border-bottom-right-radius: calc(5px * var(--corner-k, 1)); }
 .corner { color: color-mix(in srgb, var(--stage-color) 70%, #fff); }
 .corner:hover::after, .selected .corner::after { opacity: 1; }
 .selected {
@@ -231,3 +285,7 @@
 @media (prefers-reduced-motion: reduce) {
   .plateAnim, .tile, .tools, .fitFlash { transition: none; animation: none; }
 }
+
+/* The header's title + Fold button sit above the plate's edge handles (z 1) and corners (z 2):
+   at overview zoom the counter-scaled header overlaps the top resize band, which ate Fold clicks. */
+.plate > .header .headInner { z-index: 3; }

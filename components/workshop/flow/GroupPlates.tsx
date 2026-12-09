@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, FoldVertical, UnfoldVertical } from 'lucide-react';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
-import { fitGroup, foldedDeck, foldedPlateSize, groupInfo, groupMembers, FOLD_MAX_PEEKS, FOLD_PEEK, FOLD_TILE_H, FOLD_TILE_W } from '@/lib/pipeline/groupTree';
+import { fitGroup, foldGroupAndRefit, foldedDeck, foldedPlateSize, groupInfo, groupMembers, FOLD_MAX_PEEKS, FOLD_PEEK, FOLD_TILE_H, FOLD_TILE_W } from '@/lib/pipeline/groupTree';
 import { CLUSTER_HEADER, CLUSTER_PAD_X, minClusterSize, plateAround, resizeClusterFrame, type ClusterEdgeName } from '@/lib/pipeline/clusterLayout';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
@@ -62,6 +62,37 @@ interface Props {
   toolsHidden?: boolean;
 }
 
+/**
+ * Overview zoom: corner targets grow so they stay ≥ 16 screen px (max(1, 1/zoom), capped at 3).
+ */
+export function cornerScale(zoom: number): number {
+  return Math.min(3, Math.max(1, 1 / (zoom || 1)));
+}
+
+/**
+ * Overview zoom: the header's icon, title, counts and fold button are counter-scaled so the title
+ * stays ≈ 10 screen px and the fold button ≥ 32 screen px (max(1, 0.9/zoom), capped at 3). They grow
+ * UPWARD from the header (a label above the plate), never into the cards or the border port lanes.
+ */
+export function headerScale(zoom: number): number {
+  return Math.min(3, Math.max(1, 0.9 / (zoom || 1)));
+}
+
+/** Header room (pre-scale px) below which the counter-scaled header goes compact ('1') / very compact ('2'). */
+export function headerCompact(plateW: number, headK: number): '1' | '2' | null {
+  if (headK <= 1) return null;
+  const room = plateW / headK;
+  return room < 170 ? '2' : room < 340 ? '1' : null;
+}
+
+/** Folds / unfolds and refits snug parents — one store write, one undo step. */
+export function foldGroupPlate(clusterId: string, collapsed?: boolean) {
+  const state = usePipelineStore.getState();
+  const want = collapsed ?? !groupInfo(state.nodes, clusterId)?.collapsed;
+  const nodes = foldGroupAndRefit(state.nodes, clusterId, want);
+  if (nodes !== state.nodes) usePipelineStore.setState({ nodes });
+}
+
 /** Snaps the plate (subgroups first) around its children — one store write, one undo step. */
 export function fitGroupPlate(clusterId: string) {
   const state = usePipelineStore.getState();
@@ -102,7 +133,9 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
   };
   const toggleFold = (clusterId: string) => {
     glide(clusterId);
-    usePipelineStore.getState().toggleClusterCollapsed(clusterId);
+    // A snug parent refits around the new deck / open plate in the same write (one undo step).
+    for (let p = clusters.find((c) => c.id === clusterId)?.parentId; p; p = clusters.find((c) => c.id === p)?.parentId) glide(p);
+    foldGroupPlate(clusterId);
   };
   /** The header that opened the tools from the keyboard (focus goes to the first tool). */
   const [keyboardFor, setKeyboardFor] = useState<string | null>(null);
@@ -217,6 +250,11 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
     const color = stageColor(cluster.stage);
     const w = cluster.collapsed ? closed.w : cluster.w;
     const h = cluster.collapsed ? closed.h : cluster.h;
+    const cornerK = cornerScale(zoom);
+    const headK = headerScale(zoom);
+    // Overview zoom on a narrow plate: the title wins the room (fold pill icon-only, chips hidden,
+    // and on very narrow plates the icon too). Full title / counts stay in the tooltip + aria.
+    const compact = headerCompact(w, headK);
     const countsLabel = `${deck.direct} item${deck.direct === 1 ? '' : 's'} inside${deck.subgroups ? ` (${deck.subgroups} subgroup${deck.subgroups === 1 ? '' : 's'})` : ''} · ${deck.cards} card${deck.cards === 1 ? '' : 's'} in all`;
 
     if (toolsOn && tools) {
@@ -252,6 +290,7 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
         key={cluster.id}
         className={[
           styles.cluster,
+          css.plate,
           cluster.collapsed ? styles.clusterCollapsed : '',
           selected ? css.selected : '',
           gliding[cluster.id] ? css.plateAnim : '',
@@ -264,8 +303,9 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
           width: w,
           height: h,
           ['--stage-color' as string]: color,
-          // Fold button hit area stays ≥ 28 screen px when zoomed out (Groups.module.css .foldBtn::before).
-          ['--hit-pad' as string]: `${Math.max(0, (28 / (zoom || 1) - 28) / 2).toFixed(1)}px`,
+          // Overview zoom: corners and header content are counter-scaled (Groups.module.css).
+          ['--corner-k' as string]: cornerK.toFixed(3),
+          ['--head-k' as string]: headK.toFixed(3),
         }}
         data-cluster-id={cluster.id}
         data-group-depth={cluster.depth ?? 0}
@@ -297,7 +337,6 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
                 opacity: front ? 1 : Math.max(0.45, 0.85 - index * 0.15),
                 animationDelay: `${index * 25}ms`,
               };
-              const badge = front ? <span className={css.badge} data-group-count={deck.direct} aria-label={countsLabel}>{deck.direct}</span> : null;
               if (item.kind === 'group') {
                 const sub = decks.get(item.id);
                 const info = groupInfo(nodes, item.id);
@@ -312,7 +351,6 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
                         </span>
                       </>
                     )}
-                    {badge}
                   </div>
                 );
               }
@@ -336,7 +374,6 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
                       </span>
                     </>
                   )}
-                  {badge}
                 </div>
               );
             })}
@@ -351,7 +388,7 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
           // [role=button] targets, and a double-click on a header must keep zooming onto the group.
           tabIndex={0}
           aria-label={`Group ${cluster.title}${cluster.collapsed ? ', folded' : ''}. Enter shows its tools.`}
-          title="Drag to move the whole group · click for its tools"
+          title={`${cluster.title} — drag to move the whole group · click for its tools · double-click a corner to fit`}
           onPointerDown={(event) => onHeaderDown(event, cluster.id)}
           onPointerMove={onHeaderMove}
           onPointerUp={onHeaderUp}
@@ -372,35 +409,44 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
             }
           }}
         >
-          <span className={styles.clusterIcon}>{nodeIcon(cluster.icon, 13)}</span>
-          <div className={styles.clusterTitle}>{cluster.title}</div>
-          {cluster.collapsed ? (
-            <span className={css.counts} title={countsLabel}>{deck.cards} card{deck.cards === 1 ? '' : 's'}</span>
-          ) : (
-            <>
-              {!!cluster.subgroupCount && (
-                <span className={styles.clusterMeta} title={`${cluster.subgroupCount} subgroup${cluster.subgroupCount === 1 ? '' : 's'}`}>
-                  {cluster.subgroupCount} sub
-                </span>
-              )}
-              {cluster.layout && cluster.layout !== 'free' && (
-                <span className={styles.clusterMeta} title={`Arranged in a ${cluster.layout}`}>{cluster.layout}</span>
-              )}
-            </>
-          )}
-          <button
-            type="button"
-            className={css.foldBtn}
-            data-group-fold={cluster.collapsed ? 'closed' : 'open'}
-            aria-label={cluster.collapsed ? `Open ${cluster.title}` : `Fold ${cluster.title}`}
-            aria-expanded={!cluster.collapsed}
-            title={cluster.collapsed ? `Open the group — ${countsLabel}` : 'Fold the group into a deck'}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => { event.stopPropagation(); toggleFold(cluster.id); }}
-          >
-            {cluster.collapsed ? <UnfoldVertical size={14} /> : <FoldVertical size={14} />}
-            <span>{cluster.collapsed ? 'Open' : 'Fold'}</span>
-          </button>
+          <div className={css.headInner} data-group-head-scaled={headK > 1 ? '' : undefined} data-compact={compact || undefined}>
+            <span className={styles.clusterIcon}>{nodeIcon(cluster.icon, 13)}</span>
+            <div className={styles.clusterTitle}>{cluster.title}</div>
+            {cluster.collapsed ? (
+              <>
+                {/* Direct children as a chip IN the header: never on the deck's borders (port lanes). */}
+                <span className={css.countBadge} data-group-count={deck.direct} aria-label={countsLabel} title={countsLabel}>{deck.direct}</span>
+                <span className={css.counts} title={countsLabel}>{deck.cards} card{deck.cards === 1 ? '' : 's'}</span>
+              </>
+            ) : (
+              <>
+                {!!cluster.subgroupCount && (
+                  <span className={`${styles.clusterMeta} ${css.meta}`} title={`${cluster.subgroupCount} subgroup${cluster.subgroupCount === 1 ? '' : 's'}`}>
+                    {cluster.subgroupCount} sub
+                  </span>
+                )}
+                {cluster.layout && cluster.layout !== 'free' && (
+                  <span className={`${styles.clusterMeta} ${css.meta}`} title={`Arranged in a ${cluster.layout}`}>{cluster.layout}</span>
+                )}
+              </>
+            )}
+            {/* The button IS the hit box (full header height, ≥ 36 px wide); the pill inside is the drawing. */}
+            <button
+              type="button"
+              className={css.foldBtn}
+              data-group-fold={cluster.collapsed ? 'closed' : 'open'}
+              aria-label={cluster.collapsed ? `Open ${cluster.title}` : `Fold ${cluster.title}`}
+              aria-expanded={!cluster.collapsed}
+              title={cluster.collapsed ? `Open the group — ${countsLabel}` : 'Fold the group into a deck'}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => { event.stopPropagation(); toggleFold(cluster.id); }}
+            >
+              <span className={css.foldPill}>
+                {cluster.collapsed ? <UnfoldVertical size={14} /> : <FoldVertical size={14} />}
+                <span>{cluster.collapsed ? 'Open' : 'Fold'}</span>
+              </span>
+            </button>
+          </div>
         </div>
         {!cluster.collapsed && EDGES.map((edge) => {
           const corner = CORNERS.has(edge);
@@ -412,7 +458,7 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
               title={corner ? 'Drag to resize · double-click to fit the plate around its cards' : undefined}
               data-edge={edge}
               data-group-corner={corner ? edge : undefined}
-              className={`${styles.clusterHandle} ${HANDLE_CLASS[edge]} ${corner ? css.corner : ''}`}
+              className={`${styles.clusterHandle} ${HANDLE_CLASS[edge]} ${css.handle} ${corner ? css.corner : ''}`}
               onPointerDown={(event) => onResizeDown(event, cluster.id, edge, cluster)}
               onPointerMove={onResizeMove}
               onPointerUp={onResizeUp}

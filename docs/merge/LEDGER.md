@@ -862,3 +862,25 @@ satisfaction.
   plate inside parent; header drag Δ(145,78) on all 4 cards, 1 undo step; Row/Column/Grid via real toolbar clicks,
   no page errors; bar 511×38 inside the canvas. Found + fixed during the walk: bar wrapped/slid under the top bar,
   then a render loop in its first self-positioning version. Full suite 73 files / 1211; tsc 423.
+
+## W8 — Groups as process blocks (2026-12-09)
+
+- **What**  G1 group tools centered in the group header (Rename, Free/Row/Column/Grid, Fit, Fold, Select cards, Parent,
+  Ungroup, Delete; keyboard: Enter/arrows/Esc; clamped inside the canvas; counter-scaled at overview zoom).
+  G2 deleting a group/nodes removes them from the canvas only; their pictures stay in the project folder
+  (`.ars-data/held-pictures-<projectId>.json`); a kept row's delete only drops it from the folder, Trash is a separate
+  action offered only when nothing else uses the file; trash/restore keeps project entries. G3 double-click a plate
+  corner fits it (subgroups first, one undo). G4 fold button with state; folded deck + child count in the header;
+  a snug parent refits when a subgroup folds. G5 border port widgets: crossing wires pass through in/out ports on every
+  border (bundled ring or one diamond per inner port), obstacle routing (backward links go round plates, inner wires stay
+  inside), labels as pills outside the plate. Plus Delete/Backspace on a selection (always confirmed for groups) and
+  redo (⇧⌘Z / Ctrl+Y, toolbar button; a new edit clears redo).
+- **Who / How**  Build lanes header (interaction designer), ports (node-graph designer), assets (data engineer), each
+  with screenshots judged by itself; then judges j-ux, j-graph, j-critic built their own scenes and scored with
+  screenshots; a fix round addressed every judged defect. Reports: `docs/w8-groups/reports/`.
+- **Result**  Judges: G1/G3/G4 PASS-with-defects, G5 6/10, G2 PASS with 2 data-safety defects → all fixed. Ports probe:
+  border crossings on a widget 13/27 → 11/11 (expanded), inner wires leaving plate 6 → 0, label overlaps 4 → 0. Fold
+  click at 52 % hit by the resize band → fixed (header content above handles; real click folds). vitest 80 files / 1324+;
+  tsc 423.
+- **Open**  Folded decks are a fixed 332 px wide (titles truncate at overview zoom); plates grow only on drop; port
+  toggles count as undo steps; empty canvas save is refused by save.ts so a fully cleared canvas comes back on reload.

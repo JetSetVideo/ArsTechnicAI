@@ -4,7 +4,8 @@ import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
 import { chainOf, foldedPlateSize } from '@/lib/pipeline/groupTree';
-import { hopPath, layoutGroupPorts, portScale, routePath, type CardPort, type PortPlateRect, type PortSide } from '@/lib/pipeline/groupPorts';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
+import { hopWire, layoutGroupPorts, portScale, wirePath, type CardBox, type CardPort, type PortPlateRect, type PortSide, type WirePoint, type WireWorld } from '@/lib/pipeline/groupPorts';
 import { COLLAPSED_HEADER } from '../laneFrames';
 import { cyclePointForStage } from '../groupCycles';
 import { inputPortPos, outputPortPos, edgePath, PORT_COLORS } from '../geometry';
@@ -86,8 +87,34 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
       collapsed: c.collapsed,
       open,
       depth: c.depth ?? 0,
+      parentId: c.parentId ?? null,
     });
   }
+  // Innermost drawn plate of a card; undefined = hidden inside a folded plate (or on a folded lane).
+  const regionOf = (node: PipelineNode): string | null | undefined => {
+    if (laneFolded(node)) return undefined;
+    const chain = chainOf(node).map((g) => g.id).filter((id) => plates.has(id));
+    if (chain.slice(0, -1).some((id) => plates.get(id)!.collapsed)) return undefined;
+    const last = chain[chain.length - 1];
+    if (last && plates.get(last)!.collapsed) return undefined;
+    return last ?? null;
+  };
+  // Drawn cards: wires that live inside a plate do not run behind them.
+  const cards: CardBox[] = [];
+  if (plates.size > 0) {
+    for (const stored of nodes) {
+      if (stored.x === undefined || stored.y === undefined) continue;
+      const node = live(stored);
+      const region = regionOf(node);
+      if (region === undefined) continue;
+      const at = nodePosition(node);
+      const size = nodeSize(node);
+      cards.push({ id: node.id, x: at.x, y: at.y, w: size.w, h: size.h, region });
+    }
+  }
+  const scale = portScale(zoom);
+  // Free canvas wires only avoid plates (the canvas keeps its usual curves between free cards).
+  const freeWorld: WireWorld = { plates, scale };
   const portOf = (nodeId: string, portId: string, side: PortSide): CardPort | null => {
     const stored = byId.get(nodeId);
     if (!stored) return null;
@@ -103,8 +130,10 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
     chainOf: (id) => { const n = byId.get(id); return n ? (laneFolded(n) ? [] : chainOf(n).map((g) => g.id)) : null; },
     plates,
     portOf,
-    scale: portScale(zoom),
+    cards,
+    scale,
   });
+  const world: WireWorld = { plates, cards, widgets: ports.widgets, scale };
   const titleOf = (id: string) => clusters.find((c) => c.id === id)?.title ?? 'group';
 
   return (
@@ -127,19 +156,29 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
             const pts = route.points.map((p) => ({ ...p }));
             const a = fromFolded ? foldedLaneEnd(from, edge.id, 'out') : null;
             const b = toFolded ? foldedLaneEnd(to, edge.id, 'in') : null;
-            if (a) pts[0] = a;
-            if (b) pts[pts.length - 1] = b;
-            d = routePath(pts, hopPath);
+            if (a) pts[0] = { ...pts[0], ...a };
+            if (b) pts[pts.length - 1] = { ...pts[pts.length - 1], ...b };
+            d = wirePath(pts, world);
           } else {
             const p1 = fromFolded ? foldedLaneEnd(from, edge.id, 'out') : outputPortPos(from, edge.fromPort);
             const p2 = toFolded ? foldedLaneEnd(to, edge.id, 'in') : inputPortPos(to, edge.toPort);
             if (!p1 || !p2) return null;
-            d = edgePath(p1.x, p1.y, p2.x, p2.y);
+            const ra = plates.size > 0 && !fromFolded && !toFolded ? regionOf(from) : undefined;
+            const rb = plates.size > 0 && !fromFolded && !toFolded ? regionOf(to) : undefined;
+            if (ra !== undefined && ra === rb) {
+              // Both ends in one plate (or both free): the wire stays inside it, around subplates (and cards when
+              // it lives in a plate), never out through the border.
+              const a: WirePoint = { ...p1, owner: from.id, region: ra };
+              const b: WirePoint = { ...p2, owner: to.id, region: rb };
+              d = hopWire(a, b, ra === null ? freeWorld : world, 'edge');
+            } else {
+              d = edgePath(p1.x, p1.y, p2.x, p2.y);
+            }
           }
           const color = PORT_COLORS[edge.type] ?? '#8a8aa2';
           const isHot = !!hot && !!route?.widgetKeys.includes(hot);
           return (
-            <g key={edge.id} data-edge-id={edge.id} data-routed={route ? route.widgetKeys.join(' ') : undefined}>
+            <g key={edge.id} data-edge-id={edge.id} data-routed={route ? route.widgetKeys.join(' ') : undefined} data-hot={isHot ? '' : undefined}>
               <path className={styles.edgeGlow} d={d} stroke={color} style={isHot ? { opacity: 0.35, strokeWidth: 10 } : undefined} />
               <path
                 className={styles.edgeHit}
@@ -165,7 +204,7 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
           );
         })()}
       </svg>
-      {ports.widgets.length > 0 && <GroupPorts widgets={ports.widgets} titleOf={titleOf} scale={portScale(zoom)} hot={hot} onHot={setHot} />}
+      {ports.widgets.length > 0 && <GroupPorts widgets={ports.widgets} titleOf={titleOf} scale={scale} hot={hot} onHot={setHot} />}
     </>
   );
 }

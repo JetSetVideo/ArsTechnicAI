@@ -15,6 +15,7 @@ import {
   Sparkles,
   Pencil,
   Trash2,
+  FolderMinus,
   MoreVertical,
   PanelLeft,
   Filter,
@@ -27,17 +28,28 @@ import {
 import { useSession } from 'next-auth/react';
 import { useFileStore, useLogStore, useProjectsStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
-import { moveToTrash } from '@/lib/storage/trashClient';
+import { generatedFileOf, moveToTrash } from '@/lib/storage/trashClient';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import {
   defaultHeldRecorderDeps,
   forgetHeldPicture,
+  heldPictureUsage,
+  markHeldPictureGone,
+  renameHeldPicture,
   startHeldPictureRecorder,
   useCanvasPictures,
   type HeldRecorderStore,
 } from '@/hooks/useCanvasPictures';
-import { CANVAS_FILE_SEGMENT, KEPT_FILE_SEGMENT, keptKeyFromPath, mergeProjectPictures, picturesFromNodes } from '@/lib/pipeline/canvasPictures';
+import {
+  CANVAS_FILE_SEGMENT,
+  KEPT_FILE_SEGMENT,
+  filesListingPicture,
+  keptKeyFromPath,
+  mergeProjectPictures,
+  pictureUsageIsFree,
+  picturesFromNodes,
+} from '@/lib/pipeline/canvasPictures';
 import { loadDemoFiles, uploadImportedPicture } from '@/stores/fileStore';
 import { useAssetLibrary, DbAsset } from '@/hooks/useAssetLibrary';
 import { Button } from '../ui/Button';
@@ -201,6 +213,10 @@ interface FileTreeItemProps {
   onDropNode: (sourcePath: string, targetPath: string) => void;
   onStartRename: (node: FileNode) => void;
   onDeleteNode: (node: FileNode) => void;
+  /** Kept rows only: may this picture's FILE go to the Trash (nobody else uses it)? */
+  onCheckTrash?: (node: FileNode) => Promise<boolean>;
+  /** Kept rows only: move the file itself to the Trash. */
+  onTrashFile?: (node: FileNode) => void;
   onContextMenu: (e: React.MouseEvent, node: FileNode) => void;
   editingPath: string | null;
   editingName: string;
@@ -232,7 +248,7 @@ const childFolderIsOpen = (child: FileNode, expandedPaths: Set<string>): boolean
 );
 
 const FileTreeItem: React.FC<FileTreeItemProps> = ({
-  node, depth, onSelect, onToggle, onDragStart, onDropNode, onStartRename, onDeleteNode, onContextMenu,
+  node, depth, onSelect, onToggle, onDragStart, onDropNode, onStartRename, onDeleteNode, onCheckTrash, onTrashFile, onContextMenu,
   editingPath, editingName, onEditingNameChange, onRenameSubmit, onRenameCancel, isSelected, isExpanded,
   parentHighlighted = false,
 }) => {
@@ -248,6 +264,17 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
   const joinsAbove = parentHighlighted && isActiveFolder;
   const picture = node.type !== 'folder' ? node.asset?.thumbnail : undefined;
   const editing = editingPath === node.path;
+  // A picture the canvas no longer holds, still listed in the project's folder (G2).
+  const kept = node.type !== 'folder' && node.path.includes(KEPT_FILE_SEGMENT);
+  const [trashFree, setTrashFree] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen || !kept || !onCheckTrash) { setTrashFree(false); return; }
+    let live = true;
+    setTrashFree(false);
+    onCheckTrash(node).then((free) => { if (live) setTrashFree(free); }, () => undefined);
+    return () => { live = false; };
+  }, [menuOpen, kept, node, onCheckTrash]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -284,6 +311,8 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
         }}
         role="treeitem"
         aria-selected={isSelected}
+        data-kept={kept ? 'true' : undefined}
+        title={kept ? `${node.name} — not on the canvas any more; kept in this project's folder` : undefined}
       >
         {depth > 0 && (
           <span className={styles.guides} aria-hidden>
@@ -310,7 +339,7 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
             {folderShowsOpen ? <FolderOpen size={16} /> : <Folder size={16} />}
           </button>
         ) : picture ? (
-          <span className={styles.fileThumb}>
+          <span className={styles.fileThumb} style={kept ? { opacity: 0.5 } : undefined}>
             <img src={picture} alt="" />
           </span>
         ) : (
@@ -332,7 +361,10 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
-          <span className={styles.name}>{node.name}</span>
+          <span className={styles.name} style={kept ? { opacity: 0.6, fontStyle: 'italic' } : undefined}>
+            {node.name}
+            {kept && <span className="sr-only"> (not on the canvas)</span>}
+          </span>
         )}
 
         {!editing && node.type === 'folder' && (
@@ -355,26 +387,58 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
                 >
                   <Pencil size={13} />
                 </button>
-                <button
-                  type="button"
-                  data-danger="true"
-                  title="Delete"
-                  aria-label={`Delete ${node.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    onDeleteNode(node);
-                  }}
-                >
-                  <Trash2 size={13} />
-                </button>
+                {kept ? (
+                  <>
+                    <button
+                      type="button"
+                      title="Remove from this project's folder (the file stays)"
+                      aria-label={`Remove ${node.name} from this project's folder`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                        onDeleteNode(node);
+                      }}
+                    >
+                      <FolderMinus size={13} />
+                    </button>
+                    {trashFree && onTrashFile && (
+                      <button
+                        type="button"
+                        data-danger="true"
+                        title="Move the file to the Trash (no other project, canvas or Library uses it)"
+                        aria-label={`Move the file ${node.name} to the Trash`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMenuOpen(false);
+                          onTrashFile(node);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-danger="true"
+                    title="Delete"
+                    aria-label={`Delete ${node.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuOpen(false);
+                      onDeleteNode(node);
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
               </div>
             )}
             <button
               type="button"
               className={styles.rowMenuButton}
               data-open={menuOpen ? 'true' : undefined}
-              title={menuOpen ? 'Close' : 'Rename or delete'}
+              title={menuOpen ? 'Close' : kept ? 'Rename or remove' : 'Rename or delete'}
               aria-label={menuOpen ? `Close actions for ${node.name}` : `Actions for ${node.name}`}
               aria-expanded={menuOpen}
               onPointerDown={(e) => e.stopPropagation()}
@@ -407,6 +471,10 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
 
 const PROJECT_FOLDER_PREFIX = 'project-folder:';
 
+function filesUnderNode(node: FileNode): FileNode[] {
+  return node.type === 'file' ? [node] : (node.children ?? []).flatMap(filesUnderNode);
+}
+
 function projectIdOf(node: FileNode): string | null {
   return node.id.startsWith(PROJECT_FOLDER_PREFIX) ? node.id.slice(PROJECT_FOLDER_PREFIX.length) : null;
 }
@@ -426,6 +494,7 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
   const log = useLogStore((s) => s.log);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editingKept, setEditingKept] = useState<{ projectId: string; key: string } | null>(null);
   const [editingName, setEditingName] = useState('');
 
   const handleDragStart = useCallback((e: React.DragEvent, n: FileNode) => {
@@ -462,6 +531,11 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
 
   const handleStartRename = useCallback((n: FileNode) => {
     if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
+    const keptKey = keptKeyFromPath(n.path);
+    const keptProject = n.asset?.metadata?.projectIds?.[0];
+    // Kept rows are not file-store files: Rename relabels the project's record entry (D9).
+    setEditingKept(keptKey && keptProject ? { projectId: keptProject, key: keptKey } : null);
+    if (keptKey && !keptProject) return;
     setEditingPath(n.path);
     setEditingProjectId(projectIdOf(n));
     setEditingName(n.name);
@@ -471,7 +545,13 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
     if (!editingPath) return;
     const value = editingName.trim();
     if (value) {
-      if (editingProjectId) {
+      if (editingKept) {
+        const { projectId, key } = editingKept;
+        void renameHeldPicture(projectId, key, value).then((ok) => {
+          if (ok) log('settings_change', `Renamed kept picture to ${value}`);
+          else useToastStore.getState().error('Could not rename', value);
+        });
+      } else if (editingProjectId) {
         useProjectsStore.getState().updateProject(editingProjectId, { name: value });
         useUserStore.setState((state) => ({
           currentProject: state.currentProject.id === editingProjectId
@@ -493,31 +573,75 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
     }
     setEditingPath(null);
     setEditingProjectId(null);
+    setEditingKept(null);
     setEditingName('');
-  }, [editingPath, editingProjectId, editingName, renameNode, log]);
+  }, [editingPath, editingProjectId, editingKept, editingName, renameNode, log]);
+
+  /** Who else uses a kept picture's file: other records, any canvas, any Explorer/Library row. */
+  const keptUsage = useCallback(async (n: FileNode) => {
+    const projectId = n.asset?.metadata?.projectIds?.[0];
+    const src = n.asset?.thumbnail;
+    if (!projectId || !src) return null;
+    const pipeline = usePipelineStore.getState();
+    return heldPictureUsage(projectId, src, {
+      // Only a loaded canvas may stand in for its saved draft (a blank reset while loading must not).
+      liveCanvas: pipeline.hasLoadedProject ? picturesFromNodes(pipeline.nodes as Parameters<typeof picturesFromNodes>[0]) : undefined,
+      liveProjectId: pipeline.currentProjectId,
+      listings: filesListingPicture(useFileStore.getState().rootNodes, src),
+    });
+  }, []);
+
+  const handleCheckTrash = useCallback(async (n: FileNode) => {
+    const usage = await keptUsage(n);
+    return !!usage && pictureUsageIsFree(usage);
+  }, [keptUsage]);
+
+  /** Kept row → "Move the file to the Trash": offered only when nothing else uses the file (D1). */
+  const handleTrashKeptFile = useCallback((n: FileNode) => {
+    const src = n.asset?.thumbnail ?? '';
+    void (async () => {
+      // Check again right before moving: another tab may have started using it.
+      const usage = await keptUsage(n);
+      if (!usage || !pictureUsageIsFree(usage)) {
+        useToastStore.getState().error('File kept', `"${n.name}" is used elsewhere now, so it stays on disk.`);
+        return;
+      }
+      const ok = window.confirm(`Move the file "${n.name}" to the Trash?\n\nNo other project, canvas or Library folder uses it. You can put it back from History → Trash; it then comes back into this folder.`);
+      if (!ok) return;
+      const folder = n.path.slice(0, n.path.indexOf(KEPT_FILE_SEGMENT));
+      const fileName = generatedFileOf(n.asset) ?? n.name;
+      const filePath = `${folder}/${fileName}`;
+      const target: FileNode = { ...n, name: fileName, path: filePath, asset: n.asset ? { ...n.asset, path: filePath } : n.asset };
+      try {
+        await moveToTrash(target);
+        // The record entries stay (marked by the server), so a restore lists the picture again (D2).
+        markHeldPictureGone(src);
+        log('canvas_remove', `Moved ${n.name} to the Trash`, { trashed: true });
+        useToastStore.getState().success('Moved to the Trash', `"${n.name}" — restore from History → Trash.`);
+      } catch (err) {
+        useToastStore.getState().error('Could not move to the Trash', `${n.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+  }, [keptUsage, log]);
 
   const handleDelete = useCallback(
     (n: FileNode) => {
       if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
       if (n.path.includes(KEPT_FILE_SEGMENT)) {
-        // A picture the canvas no longer holds: its file goes to the Trash (listed back in the
-        // project folder on restore) and it leaves the project's record. The only way out.
+        // A picture the canvas no longer holds (D1): only its entry leaves THIS project's list.
+        // The file is shared (/generated) and stays on disk; trashing it is a separate action.
         const projectId = n.asset?.metadata?.projectIds?.[0];
         const heldKey = keptKeyFromPath(n.path);
         if (!projectId) return;
-        const ok = window.confirm(`Move "${n.name}" to the Trash?\n\nIt leaves this project's folder. You can put it back from History → Trash.`);
+        const ok = window.confirm(`Remove "${n.name}" from this project's folder?\n\nThe file stays on disk (other projects and the Library keep it).`);
         if (!ok) return;
-        const folder = n.path.slice(0, n.path.indexOf(KEPT_FILE_SEGMENT));
-        const filePath = `${folder}/${n.name}`;
-        const target: FileNode = { ...n, path: filePath, asset: n.asset ? { ...n.asset, path: filePath } : n.asset };
         void (async () => {
           try {
-            await moveToTrash(target);
             await forgetHeldPicture(projectId, [heldKey ?? '', n.asset?.thumbnail ?? ''].filter(Boolean));
-            log('canvas_remove', `Moved ${n.name} to the Trash`, { trashed: true });
-            useToastStore.getState().success('Moved to the Trash', `"${n.name}" — restore from History → Trash.`);
+            log('canvas_remove', `Removed ${n.name} from the project folder (file kept)`);
+            useToastStore.getState().success('Removed from the folder', `"${n.name}" — the file stays on disk.`);
           } catch (err) {
-            useToastStore.getState().error('Could not delete', `${n.name}: ${err instanceof Error ? err.message : String(err)}`);
+            useToastStore.getState().error('Could not remove', `${n.name}: ${err instanceof Error ? err.message : String(err)}`);
           }
         })();
         return;
@@ -538,10 +662,20 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
           const target = findNodeByPath(path);
           if (!target) continue;
           try {
+            const generated = (target.type === 'folder' ? filesUnderNode(target) : [target])
+              .map((file) => generatedFileOf(file.asset))
+              .filter((name): name is string => !!name)
+              .map((name) => `/generated/${encodeURIComponent(name)}`);
             // The file leaves public/generated first; only then the row goes, so the disk scan
             // cannot list it again on the next load.
             await moveToTrash(target);
             if (deleteNode(path)) { moved++; log('canvas_remove', `Moved ${path} to the Trash`, { trashed: true }); }
+            // D8: other rows listing the same file (e.g. the disk scan's Library row) go too, and
+            // project folders hide it until a restore.
+            for (const src of generated) {
+              filesListingPicture(useFileStore.getState().rootNodes, src).forEach((stale) => deleteNode(stale));
+              markHeldPictureGone(src);
+            }
           } catch (err) {
             failed.push(`${target.name}: ${err instanceof Error ? err.message : String(err)}`);
           }
@@ -574,6 +708,8 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
       onDropNode={handleDropNode}
       onStartRename={handleStartRename}
       onDeleteNode={handleDelete}
+      onCheckTrash={handleCheckTrash}
+      onTrashFile={handleTrashKeptFile}
       onContextMenu={handleContextMenu}
       editingPath={editingPath}
       editingName={editingName}
@@ -582,6 +718,7 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
       onRenameCancel={() => {
         setEditingPath(null);
         setEditingProjectId(null);
+        setEditingKept(null);
         setEditingName('');
       }}
       isSelected={selectedPaths.has(node.path)}

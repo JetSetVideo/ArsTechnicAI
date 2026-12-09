@@ -63,6 +63,18 @@
   border-radius: 50%;
   background: #12121f;
 }
+/* A notch ON a nested border: the outer widget right beside it (same line) carries the socket and the label. */
+.widget[data-compact] .socket,
+.widget[data-compact][data-bundled] .socket {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 2px solid var(--port-color);
+  background: #10101e;
+  transform: rotate(45deg);
+  box-shadow: 0 0 0 1.5px #0d0d19;
+}
+.widget[data-compact][data-bundled] .socket::after { content: none; }
 .count {
   position: relative;
   z-index: 1;
@@ -71,9 +83,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Labels sit on the socket's own line, OUTSIDE the plate (in-ports left, out-ports right), as an opaque pill:
+   the widget layer is above the wires, so a wire never runs over a label and a label never reaches the
+   neighbouring socket (slot gap 24 px > pill 17 px + air). */
 .label {
   position: absolute;
-  bottom: calc(50% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
   padding: 1px 6px;
   border-radius: 6px;
   white-space: nowrap;
@@ -83,13 +99,13 @@
   font: 600 10px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
   letter-spacing: 0.01em;
   color: color-mix(in srgb, var(--port-color) 45%, #ffffff);
-  background: rgba(12, 12, 22, 0.88);
-  border: 1px solid color-mix(in srgb, var(--port-color) 40%, transparent);
+  background: #0c0c16;
+  border: 1px solid color-mix(in srgb, var(--port-color) 45%, #0c0c16);
+  box-shadow: 0 0 0 2px #0c0c16;
   pointer-events: none;
 }
-/* Labels sit OUTSIDE the plate, above the wire: in-ports to the left, out-ports to the right. */
-.widget[data-side='in'] .label { right: calc(50% + 4px); }
-.widget[data-side='out'] .label { left: calc(50% + 4px); }
+.widget[data-side='in'] .label { right: calc(50% + 13px); }
+.widget[data-side='out'] .label { left: calc(50% + 13px); }
 
 .widget:hover,
 .widget[data-hot] { transform: translate(-50%, -50%) scale(calc(var(--inv, 1) * 1.15)); }

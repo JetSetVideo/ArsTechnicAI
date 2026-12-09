@@ -298,6 +298,10 @@ interface PipelineState {
   /** Sentence for the edit Undo will return, or null when the stack is empty. */
   undoLabel: string | null;
   undo: () => void;
+  /** Re-applies the last undone edit (⇧⌘Z / Ctrl+Y). Any new edit clears what can be redone. */
+  redo: () => void;
+  redoDepth: number;
+  redoLabel: string | null;
 
   // graph helpers
   seedStarterFlow: (options?: { beside?: boolean }) => void;
@@ -473,6 +477,8 @@ const undoStack: UndoEntry[] = [];
 const undoLabels: string[] = [];
 let undoGroup: { baseline: UndoEntry; timer: ReturnType<typeof setTimeout> } | null = null;
 let restoringUndo = false;
+/** Undone edits, newest last: what redo puts back (state AFTER the edit + its label). */
+const redoStack: { entry: UndoEntry; label: string }[] = [];
 
 function describeEdit(before: UndoEntry, after: PipelineState): string {
   const beforeIds = new Set(before.nodes.map((node) => node.id));
@@ -582,9 +588,11 @@ function graphEdited(prev: PipelineState, state: PipelineState): boolean {
 function publishUndo() {
   const depth = undoStack.length + (undoGroup ? 1 : 0);
   const label = headLabel();
+  const redoDepth = redoStack.length;
+  const redoLabel = redoStack[redoStack.length - 1]?.label ?? null;
   const state = usePipelineStore.getState();
-  if (state.undoDepth !== depth || state.undoLabel !== label) {
-    usePipelineStore.setState({ undoDepth: depth, undoLabel: label });
+  if (state.undoDepth !== depth || state.undoLabel !== label || state.redoDepth !== redoDepth || state.redoLabel !== redoLabel) {
+    usePipelineStore.setState({ undoDepth: depth, undoLabel: label, redoDepth, redoLabel });
   }
 }
 
@@ -603,6 +611,7 @@ function commitUndoGroup() {
 }
 
 function rememberUndo(prev: PipelineState) {
+  redoStack.length = 0; // a new edit forks history: nothing left to redo
   if (!undoGroup) undoGroup = { baseline: undoEntryOf(prev), timer: setTimeout(commitUndoGroup, UNDO_GROUP_MS) };
   else {
     clearTimeout(undoGroup.timer);
@@ -630,6 +639,7 @@ function resetUndo() {
   undoGroup = null;
   undoStack.length = 0;
   undoLabels.length = 0;
+  redoStack.length = 0;
   publishUndo();
 }
 
@@ -649,6 +659,8 @@ export const usePipelineStore = create<PipelineState>()(
       lastCookedNodeId: null,
       undoDepth: 0,
       undoLabel: null,
+      redoDepth: 0,
+      redoLabel: null,
       collapsedStages: [],
       openStages: [],
       currentProjectId: null,
@@ -2271,18 +2283,33 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       undo: () => {
+        const current = undoEntryOf(get());
         if (undoGroup) {
           const baseline = undoGroup.baseline;
+          const label = describeEdit(baseline, get());
           clearTimeout(undoGroup.timer);
           undoGroup = null;
+          redoStack.push({ entry: current, label });
           applyUndo(baseline);
           return;
         }
         const entry = undoStack.pop();
         if (!entry) return;
-        undoLabels.pop();
+        const label = undoLabels.pop() ?? 'Edited the pipeline';
+        redoStack.push({ entry: current, label });
         noteReturned();
         applyUndo(entry);
+      },
+
+      redo: () => {
+        const next = redoStack.pop();
+        if (!next) return;
+        if (undoGroup) commitUndoGroup();
+        undoStack.push(undoEntryOf(get()));
+        undoLabels.push(next.label);
+        if (undoStack.length > UNDO_LIMIT) { undoStack.shift(); undoLabels.shift(); }
+        useLogStore.getState().log('workshop_edit', `Redid: ${next.label}`, undefined, true);
+        applyUndo(next.entry);
       },
 
       seedStarterFlow: (options) => {

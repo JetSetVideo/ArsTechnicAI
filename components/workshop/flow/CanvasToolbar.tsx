@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Plus, ChevronDown, Play, Square, ZoomIn, ZoomOut, Maximize, Trash2, Scan, Undo2, FolderClock, LocateFixed, AlertTriangle, Loader2,
+  Plus, ChevronDown, Play, Square, ZoomIn, ZoomOut, Maximize, Trash2, Scan, Undo2, Redo2, FolderClock, LocateFixed, AlertTriangle, Loader2,
 } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES, STAGE_ORDER, nodesForStage } from '@/lib/pipeline/catalog';
@@ -131,6 +131,8 @@ const Divider = () => <div className={styles.divider} role="separator" aria-orie
 export function CanvasToolbar(props: Props) {
   const isRunning = usePipelineStore((s) => s.isRunning);
   const undoDepth = usePipelineStore((s) => s.undoDepth);
+  const redoDepth = usePipelineStore((s) => s.redoDepth);
+  const redoLabel = usePipelineStore((s) => s.redoLabel);
   const undoLabel = usePipelineStore((s) => s.undoLabel);
   const undoKeys = formatShortcut(props.undoShortcut);
   const fitLabel = props.viewFitted ? 'Precise view' : 'Fit whole pipeline in view';
@@ -183,6 +185,17 @@ export function CanvasToolbar(props: Props) {
         aria-label="Undo"
       >
         <Undo2 size={14} />
+      </button>
+      <button
+        type="button"
+        className={`${styles.tbtn} ${styles.tbIcon}`}
+        disabled={redoDepth === 0}
+        onClick={() => usePipelineStore.getState().redo()}
+        title={redoLabel ? `Redo: ${redoLabel} (⇧⌘Z)` : 'Redo (⇧⌘Z)'}
+        aria-label="Redo"
+        data-redo
+      >
+        <Redo2 size={14} />
       </button>
       <div className={styles.zoomGroup} role="group" aria-label="Zoom">
         <button type="button" className={`${styles.tbtn} ${styles.tbIcon}`} onClick={() => props.onZoom(BUTTON_ZOOM_STEP)} title="Zoom in (pinch out, or ⌘/Ctrl + scroll)" aria-label="Zoom in">

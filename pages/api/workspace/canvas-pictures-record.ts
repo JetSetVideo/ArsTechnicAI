@@ -1,9 +1,15 @@
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import {
+  dropHeldTrashed,
   forgetHeld,
+  markHeldTrashed,
   mergeHeld,
+  pictureUsage,
+  renameHeld,
+  restoreHeldFromTrash,
   sanitizeHeld,
   type HeldPicture,
+  type PictureNode,
 } from '@/lib/pipeline/canvasPictures';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -80,11 +86,72 @@ export function forgetHeldPictures(projectId: string, keys: string[], dir = held
   });
 }
 
+/** Relabels one entry (Explorer Rename on a kept row). */
+export function renameHeldPicture(projectId: string, key: string, name: string, dir = heldDir()): Promise<HeldPicture[]> {
+  if (!isSafeId(projectId)) return Promise.resolve([]);
+  return serial(projectId, async () => {
+    const current = await readHeld(projectId, dir);
+    const next = renameHeld(current, key, name);
+    if (next !== current) await writeHeld(projectId, next, dir);
+    return next;
+  });
+}
+
+const HELD_FILE = /^held-pictures-(.+)\.json$/;
+
+async function recordIds(dir: string): Promise<string[]> {
+  const files = await fs.readdir(dir).catch(() => [] as string[]);
+  return files.map((f) => HELD_FILE.exec(f)?.[1]).filter((id): id is string => !!id && isSafeId(id));
+}
+
+/** Applies `fn` to every project's record (trash hooks); writes only the records it changed. */
+export async function updateEveryRecord(fn: (record: HeldPicture[]) => HeldPicture[], dir = heldDir()): Promise<string[]> {
+  const touched: string[] = [];
+  for (const id of await recordIds(dir)) {
+    await serial(id, async () => {
+      const current = await readHeld(id, dir);
+      const next = fn(current);
+      if (next !== current) { await writeHeld(id, next, dir); touched.push(id); }
+    });
+  }
+  return touched;
+}
+
+/** File went to the Trash → mark its entries everywhere (D2: a restore brings them back). */
+export const markTrashedEverywhere = (fileName: string, trashId: string, dir = heldDir()) =>
+  updateEveryRecord((r) => markHeldTrashed(r, fileName, trashId), dir);
+/** Trash restore → unmark (and follow a rename on restore). */
+export const restoreTrashedEverywhere = (trashId: string, newSrc?: string, dir = heldDir()) =>
+  updateEveryRecord((r) => restoreHeldFromTrash(r, trashId, newSrc), dir);
+/** Trash purge → the entries can never come back. */
+export const dropTrashedEverywhere = (trashId: string, dir = heldDir()) =>
+  updateEveryRecord((r) => dropHeldTrashed(r, trashId), dir);
+
+/** Who else uses a file: other projects' records and every saved canvas (drafts). Read-only. */
+export async function usageOf(src: string, projectId: string, dir = heldDir()): Promise<{ records: string[]; canvases: string[] }> {
+  const records: Record<string, HeldPicture[]> = {};
+  for (const id of await recordIds(dir)) records[id] = await readHeld(id, dir);
+  const canvases: Record<string, PictureNode[]> = {};
+  const files = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const file of files) {
+    const id = /^pipeline-(.+)-draft\.json$/.exec(file)?.[1];
+    if (!id || !isSafeId(id)) continue;
+    try {
+      const draft = JSON.parse(await fs.readFile(path.join(dir, file), 'utf-8')) as { nodes?: PictureNode[] };
+      canvases[id] = Array.isArray(draft.nodes) ? draft.nodes : [];
+    } catch { /* unreadable draft: skip */ }
+  }
+  return pictureUsage(src, projectId, records, canvases);
+}
+
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'GET') {
     const projectId = String(req.query.projectId ?? '');
     if (!isSafeId(projectId)) return res.status(400).json({ error: 'Bad projectId' });
+    if (typeof req.query.usage === 'string' && req.query.usage) {
+      return res.status(200).json(await usageOf(req.query.usage.slice(0, 2048), projectId));
+    }
     return res.status(200).json({ pictures: await readHeld(projectId) });
   }
   if (req.method !== 'POST') {
@@ -98,6 +165,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if (body.action === 'forget') {
       const keys = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === 'string').slice(0, 1000) : [];
       const pictures = await forgetHeldPictures(projectId, keys);
+      return res.status(200).json({ count: pictures.length });
+    }
+    if (body.action === 'rename') {
+      if (typeof body.key !== 'string' || typeof body.name !== 'string' || !body.name.trim()) {
+        return res.status(400).json({ error: 'Bad rename' });
+      }
+      const pictures = await renameHeldPicture(projectId, body.key.slice(0, 2048), body.name);
       return res.status(200).json({ count: pictures.length });
     }
     if (body.action === 'record' || body.action === undefined) {

@@ -378,6 +378,59 @@ export function setGroupCollapsed(nodes: PipelineNode[], groupId: string, collap
   return patchGroup(nodes, groupId, (g) => (!!g.collapsed === collapsed ? g : { ...g, collapsed }));
 }
 
+/** A plate counts as snug when every side sits within this many scene px of the tight fit. */
+export const SNUG_SLACK = 24;
+
+/** Tight plate around one group's direct cards and (drawn) subgroup plates; null when empty. */
+function tightAround(tree: GroupNodeInfo[], byId: Map<string, PipelineNode>, e: GroupNodeInfo): ClusterRect | null {
+  const boxes: ClusterRect[] = e.directIds.map((id) => boxOf(byId.get(id)!));
+  for (const c of e.childIds) {
+    const child = tree.find((t) => t.id === c);
+    if (child) boxes.push(drawnBox(child));
+  }
+  if (boxes.length === 0) return null;
+  const r = plateAround(boxes);
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) };
+}
+
+/** Is the group's drawn frame within SNUG_SLACK of the tight fit on every side? */
+export function isSnug(nodes: readonly PipelineNode[], groupId: string, slack = SNUG_SLACK): boolean {
+  const tree = groupTree(nodes);
+  const e = tree.find((t) => t.id === groupId);
+  if (!e) return false;
+  const tight = tightAround(tree, new Map(nodes.map((n) => [n.id, n])), e);
+  if (!tight) return false;
+  const f = e.frame;
+  return tight.x - f.x <= slack && tight.y - f.y <= slack
+    && (f.x + f.w) - (tight.x + tight.w) <= slack && (f.y + f.h) - (tight.y + tight.h) <= slack;
+}
+
+/**
+ * Folds / unfolds a group AND refits every group above it that was snug before (innermost
+ * first, stopping at the first loose one): a parent that hugged its open subgroup hugs its deck
+ * after the fold, and vice versa. A loosely framed parent (the user's own frame) is left alone.
+ * Only the ancestors' own frames change (sibling subgroups keep theirs). One array back → one
+ * store write → one undo step. Same array back when nothing changes.
+ */
+export function foldGroupAndRefit(nodes: PipelineNode[], groupId: string, collapsed: boolean): PipelineNode[] {
+  const before = groupTree(nodes);
+  const me = before.find((e) => e.id === groupId);
+  if (!me) return nodes;
+  const ancestors: string[] = [];
+  for (let p = me.parentId; p; p = before.find((e) => e.id === p)?.parentId ?? null) ancestors.push(p);
+  const snug: string[] = [];
+  for (const id of ancestors) { if (!isSnug(nodes, id)) break; snug.push(id); }
+  let next = setGroupCollapsed(nodes, groupId, collapsed);
+  if (next === nodes) return nodes;
+  for (const id of snug) {
+    const tree = groupTree(next);
+    const e = tree.find((t) => t.id === id);
+    const tight = e && tightAround(tree, new Map(next.map((n) => [n.id, n])), e);
+    if (tight) next = patchGroup(next, id, (g) => (sameRect(g.frame, tight) ? g : { ...g, frame: tight }));
+  }
+  return next;
+}
+
 /** The outermost FOLDED group the node is hidden in (wires end on that plate), if any. */
 export function foldedGroupOf(node: PipelineNode): string | undefined {
   return chainOf(node).find((g) => g.collapsed)?.id;

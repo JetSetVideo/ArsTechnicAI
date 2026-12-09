@@ -19,6 +19,28 @@ export function toolsScreenScale(zoom: number): number {
   return Math.min(1.15, Math.max(1, zoom));
 }
 
+type Span = { left: number; right: number };
+
+/**
+ * Horizontal nudge (screen px) that keeps the tools readable: centred on the plate, sliding
+ * along it to stay in the visible part, and ALWAYS inside the canvas (canvas beats plate: a
+ * toolbar wider than a subgroup's plate is never cut at the canvas's left/right edge).
+ */
+export function toolsNudgeX(tools: Span, plate: Span, canvas: Span, pad = 8): number {
+  const width = tools.right - tools.left;
+  const cl = canvas.left + pad; const cr = canvas.right - pad;
+  const lo = Math.max(cl, plate.left); const hi = Math.min(cr, plate.right);
+  let x = 0;
+  if (width > plate.right - plate.left) x = 0; // wider than the plate: centred on it…
+  else if (width > hi - lo) x = (lo + hi) / 2 - (tools.left + tools.right) / 2;
+  else if (tools.left < lo) x = lo - tools.left;
+  else if (tools.right > hi) x = hi - tools.right;
+  // …then clamped into the canvas (left edge wins when the canvas is narrower than the tools).
+  if (tools.right + x > cr) x = cr - tools.right;
+  if (tools.left + x < cl) x = cl - tools.left;
+  return x;
+}
+
 export interface GroupToolbarProps {
   groupId: string;
   title: string;
@@ -89,15 +111,10 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
     const r = el.getBoundingClientRect(); const c = canvas.getBoundingClientRect(); const pr = plate.getBoundingClientRect();
     const pad = 8;
     const left = r.left - nudge.x; const right = r.right - nudge.x; const top = r.top - nudge.y;
-    const lo = Math.max(c.left + pad, pr.left); const hi = Math.min(c.right - pad, pr.right);
-    let x = 0;
-    if (right - left > hi - lo) x = (lo + hi) / 2 - (left + right) / 2;
-    else if (left < lo) x = lo - left;
-    else if (right > hi) x = hi - right;
-    if (right - left > pr.width) x = 0; // wider than the plate (folded deck): stay centred on it
+    const x = Math.round(toolsNudgeX({ left, right }, { left: pr.left, right: pr.right }, { left: c.left, right: c.right }, pad));
     let y = 0;
     if (top < c.top + pad) y = Math.max(0, Math.min(c.top + pad - top, pr.bottom - r.height - 8 - top));
-    x = Math.round(x); y = Math.round(y);
+    y = Math.round(y);
     if (Math.abs(x - nudge.x) > 0.5 || Math.abs(y - nudge.y) > 0.5) setNudge({ x, y });
   });
 
