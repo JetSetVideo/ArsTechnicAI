@@ -17,6 +17,8 @@ import { SceneStrip } from './SceneStrip';
 import { WorkshopOverview } from './WorkshopOverview';
 import { WorkflowPicker } from './WorkflowPicker';
 import { SelectionBar } from './SelectionBar';
+import { groupInfo, groupMembers } from '@/lib/pipeline/groupTree';
+import type { GroupLayout } from '@/types/pipeline';
 import { CanvasToolbar } from './flow/CanvasToolbar';
 import { LaneFrames, LaneCycles } from './flow/LaneFrames';
 import { GroupPlates } from './flow/GroupPlates';
@@ -302,6 +304,26 @@ export const WorkshopFlow: React.FC = () => {
               onMoveToStage={moveToStage}
               onDelete={sel.deleteTarget ? sel.deleteSelection : undefined}
               onClear={sel.clearSelection}
+              {...(() => {
+                if (selectionMode === 'nodes') {
+                  const shared = sharedPlate(nodes, pickedOrSelected);
+                  // Only a strict part of a group becomes a subgroup; picking all of it wraps it instead.
+                  return { sharedGroupTitle: shared && groupMembers(nodes, shared).length > pickedOrSelected.length ? groupInfo(nodes, shared)?.title : undefined };
+                }
+                if (selectionMode !== 'group' || !sel.selectedClusterId) return {};
+                const id = sel.selectedClusterId;
+                const plate = model.clusters.find((cluster) => cluster.id === id);
+                const parent = plate?.parentId ? groupInfo(nodes, plate.parentId) : undefined;
+                return {
+                  layout: plate?.layout ?? 'free',
+                  onLayout: (layout: GroupLayout) => usePipelineStore.getState().setGroupLayout(id, layout),
+                  folded: !!plate?.collapsed,
+                  onFold: () => usePipelineStore.getState().toggleClusterCollapsed(id),
+                  parentTitle: parent?.title,
+                  onSelectParent: parent ? () => sel.selectOnly({ cluster: parent.id }) : undefined,
+                  onSelectMembers: () => { sel.setSelectedClusterId(null); sel.setPicked(groupMembers(usePipelineStore.getState().nodes, id).map((node) => node.id)); },
+                };
+              })()}
             />
           )}
 

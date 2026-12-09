@@ -1,3 +1,4 @@
+import { groupInfo, groupMembers } from '@/lib/pipeline/groupTree';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES } from '@/lib/pipeline/catalog';
@@ -45,9 +46,9 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
 
   const deleteTarget = useMemo(() => {
     if (selectedClusterId) {
-      const members = nodes.filter((node) => node.clusterId === selectedClusterId);
+      const members = groupMembers(nodes, selectedClusterId);
       if (members.length === 0) return null;
-      return { ids: members.map((node) => node.id), label: members[0].clusterTitle || 'group' };
+      return { ids: members.map((node) => node.id), label: groupInfo(nodes, selectedClusterId)?.title || 'group' };
     }
     if (selectedLane) {
       const members = nodes.filter((node) => node.stage === selectedLane && node.inLane !== false);
@@ -151,7 +152,7 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
   const ungroupSelection = useCallback(() => {
     const clusterId = selectedClusterId ?? sharedPlate(usePipelineStore.getState().nodes, pickedOrSelected);
     if (!clusterId) return;
-    const members = usePipelineStore.getState().nodes.filter((node) => node.clusterId === clusterId).map((node) => node.id);
+    const members = groupMembers(usePipelineStore.getState().nodes, clusterId).map((node) => node.id);
     usePipelineStore.getState().ungroupCluster(clusterId);
     setSelectedClusterId(null);
     setPicked(members);

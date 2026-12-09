@@ -844,3 +844,21 @@ satisfaction.
 - **Result**  tests/lib/outputBatch.test.ts 4/4 (front only = 1 call; All = 3 calls, 3 versions from v1/v2/v3);
   Playwright on :3010: hover 10 %/50 %/90 % → 1/3, 2/3, 3/3 with the hovered picture shown; clicks select sv2, sv0,
   sv1; "All 3" sets outputAll. Full suite 72 files / 1204; tsc 423.
+
+## Groups: drag by header, subgroups, row/column/grid layouts, group toolbar (2026-12-09)
+
+- **What**  (1) Dragging a group's header moves every card, subgroup and plate inside (live preview, one store write,
+  one undo step). (2) Subgroups: grouping a strict part of a group nests the new group inside it (drawn on the parent,
+  dashed border, parent grows to contain it, "N sub" badge); grouping a whole group plus other cards wraps it;
+  Ungroup lifts children one level; Remove from group leaves the innermost group only; folding a parent hides its
+  subgroups and wires end on the outermost folded plate. (3) Layout per group: Free / Row / Column / Grid arranges the
+  direct children (cards and subgroup blocks) and fits the plate. (4) Group toolbar: breadcrumb (Parent › Group),
+  Rename, layout switch, Fold, Select the cards inside, Select the group above, Ungroup, Delete; "Subgroup" button when
+  the picked cards share a group; the bar stays on one line and slides inside the canvas.
+- **How**  Chain model: `clusterParents` (outer groups, outermost first) + the existing cluster* fields (innermost);
+  pure `lib/pipeline/groupTree.ts` (chainOf/withChain, groupTree, nestIntoGroup, dissolveGroup, leaveInnermost,
+  moveGroup, layoutGroup, foldedGroupOf); store actions moveGroup / setGroupLayout; GroupPlates header drag.
+- **Result**  tests/lib/groupTree.test.ts 7/7; Playwright on :3010: chains "Group 1 > Sub A" ×2 + "Group 1" ×2, sub
+  plate inside parent; header drag Δ(145,78) on all 4 cards, 1 undo step; Row/Column/Grid via real toolbar clicks,
+  no page errors; bar 511×38 inside the canvas. Found + fixed during the walk: bar wrapped/slid under the top bar,
+  then a render loop in its first self-positioning version. Full suite 73 files / 1211; tsc 423.

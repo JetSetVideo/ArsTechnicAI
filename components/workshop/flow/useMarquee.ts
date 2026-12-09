@@ -1,3 +1,4 @@
+import { inGroup } from '@/lib/pipeline/groupTree';
 import { useCallback, useRef, useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { panByScroll } from '@/lib/canvas/gestures';
@@ -63,7 +64,7 @@ export function useMarquee({ canvasRef, spaceRef, toScene, setViewport, pickedRe
       const stage = el.dataset.laneStage;
       const clusterId = el.dataset.clusterId;
       for (const node of all) {
-        if (stage ? node.stage === stage && node.inLane !== false && !node.clusterId : node.clusterId === clusterId) ids.add(node.id);
+        if (stage ? node.stage === stage && node.inLane !== false && !node.clusterId : !!clusterId && inGroup(node, clusterId)) ids.add(node.id);
       }
     });
     root.querySelectorAll<HTMLElement>('[data-node][data-node-id]:not([data-folded-card])').forEach((el) => {

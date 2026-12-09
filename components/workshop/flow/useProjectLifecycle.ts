@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { usePipelineStore, NODE_W } from '@/stores/pipelineStore';
+import { usePipelineStore, NODE_W, NODE_H, nodeSize } from '@/stores/pipelineStore';
 import { useSettingsStore, useLogStore } from '@/stores';
 import { useBlueprintStore } from '@/stores/blueprintStore';
 import { PENDING_BLUEPRINT_KEY } from '@/lib/pipeline/blueprintBridge';
@@ -113,21 +113,33 @@ export function useProjectLifecycle(
     for (const node of live.nodes) {
       if (!node.clusterId || seen.has(node.clusterId) || node.x === undefined) continue;
       seen.add(node.clusterId);
+      // Nested or arranged groups keep their layout: no re-pack.
+      if (node.clusterParents?.length || (node.clusterLayout && node.clusterLayout !== 'free')
+        || live.nodes.some((item) => item.clusterParents?.some((g) => g.id === node.clusterId))) continue;
       const members = live.nodes.filter((item) => item.clusterId === node.clusterId && item.x !== undefined);
-      const xs = members.map((item) => item.x ?? 0).sort((a, b) => a - b);
+      const ordered = [...members].sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
       let gap = Infinity;
-      for (let index = 1; index < xs.length; index += 1) {
-        const between = xs[index] - xs[index - 1] - NODE_W;
+      for (let index = 1; index < ordered.length; index += 1) {
+        const left = ordered[index - 1];
+        const right = ordered[index];
+        const between = (right.x ?? 0) - (left.x ?? 0) - nodeSize(left).w;
         if (between > 0) gap = Math.min(gap, between);
       }
       const previousDefault = Number.isFinite(gap) && Math.abs(gap - 52) < 3;
-      if (xs.length < 2 || !Number.isFinite(gap) || (gap >= CLUSTER_GAP_MIN_X && !previousDefault)) continue;
+      if (ordered.length < 2 || !Number.isFinite(gap) || (gap >= CLUSTER_GAP_MIN_X && !previousDefault)) continue;
       const ids = members.map((item) => item.id);
       const idSet = new Set(ids);
       const links = live.edges.filter((link) => idSet.has(link.from) && idSet.has(link.to));
       const frame = members.find((item) => item.clusterFrame)?.clusterFrame
-        ?? plateAround(members.map((item) => ({ x: item.x ?? 0, y: item.y ?? 0 })));
-      const packed = packCluster(ids, links);
+        ?? plateAround(members.map((item) => {
+          const size = nodeSize(item);
+          return { x: item.x ?? 0, y: item.y ?? 0, w: size.w, h: size.h };
+        }));
+      const sizeOf = (memberId: string) => {
+        const member = members.find((item) => item.id === memberId);
+        return member ? nodeSize(member) : { w: NODE_W, h: NODE_H };
+      };
+      const packed = packCluster(ids, links, sizeOf);
       live.resizeCluster(node.clusterId, { x: frame.x, y: frame.y, w: packed.width, h: packed.height });
     }
   }, [nodes, isLoadingProject, loadedProjectId, currentProject.id]);

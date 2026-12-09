@@ -260,6 +260,25 @@ export interface PipelineNode {
   clusterFrame?: { x: number; y: number; w: number; h: number };
   /** Closed workflow plate. The cards fold under the header, the same way a stage group does. */
   clusterCollapsed?: boolean;
+  /** How the plate arranges its direct children: free (default), row, column or grid. */
+  clusterLayout?: GroupLayout;
+  /**
+   * Groups ABOVE `clusterId`, outermost first (subgroups). Every member of a subgroup carries the
+   * same copy of its ancestors' plates, so nesting needs no separate group table.
+   */
+  clusterParents?: GroupInfo[];
+}
+
+export type GroupLayout = 'free' | 'row' | 'column' | 'grid';
+
+/** One plate in a node's group chain (the innermost one lives in the cluster* fields). */
+export interface GroupInfo {
+  id: string;
+  title?: string;
+  icon?: string;
+  frame?: { x: number; y: number; w: number; h: number };
+  collapsed?: boolean;
+  layout?: GroupLayout;
 }
 
 export interface PipelineEdge {

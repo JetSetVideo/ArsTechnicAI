@@ -5,6 +5,7 @@ import { COLLAPSED_HEADER, collapsedClusterSize } from '../laneFrames';
 import { cyclePointForStage } from '../groupCycles';
 import { inputPortPos, outputPortPos, edgePath, PORT_COLORS } from '../geometry';
 import { useDragPreview } from '../dragPreview';
+import { foldedGroupOf } from '@/lib/pipeline/groupTree';
 import type { Plate } from './GroupPlates';
 import type { Wiring } from './LaneFrames';
 import styles from '../WorkshopFlow.module.css';
@@ -56,8 +57,11 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
         const fromFolded = from.inLane !== false && collapsedNodeIds.has(from.id);
         const toFolded = to.inLane !== false && collapsedNodeIds.has(to.id);
         if (fromFolded && toFolded && from.stage === to.stage) return null;
-        const fromCluster = from.clusterCollapsed ? clusters.find((c) => c.id === from.clusterId) : undefined;
-        const toCluster = to.clusterCollapsed ? clusters.find((c) => c.id === to.clusterId) : undefined;
+        // Nested groups: the wire ends on the OUTERMOST folded plate the card is hidden in.
+        const fromFold = foldedGroupOf(from);
+        const toFold = foldedGroupOf(to);
+        const fromCluster = fromFold ? clusters.find((c) => c.id === fromFold) : undefined;
+        const toCluster = toFold ? clusters.find((c) => c.id === toFold) : undefined;
         if (fromCluster && toCluster && fromCluster.id === toCluster.id) return null;
         const foldedEnd = (node: PipelineNode, side: 'in' | 'out') => {
           const wiring = collapsedWiring.get(node.stage);

@@ -812,6 +812,70 @@
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s;
 }
 
+/* Interactive version cards under / beside the main picture node */
+.deckCard {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, rgba(255, 255, 255, 0.1));
+  background: color-mix(in srgb, var(--stage-color) 10%, rgba(14, 14, 26, 0.96));
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 22px -12px rgba(0, 0, 0, 0.7);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s,
+    box-shadow 0.22s,
+    border-color 0.2s;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.deckCard img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.deckCardLabel {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #f2f2f8;
+  font-size: 0.58rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.deckCard:hover,
+.deckCard[data-peek='true'] {
+  border-color: color-mix(in srgb, var(--stage-color) 70%, #fff);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 16px 28px -10px rgba(0, 0, 0, 0.75),
+    0 0 0 1px color-mix(in srgb, var(--stage-color) 45%, transparent);
+}
+.deckCard:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--stage-color) 80%, #fff);
+  outline-offset: 2px;
+}
+.nodeWrap[data-stack-open='true'] .node {
+  /* Keep the front card readable while the stack fans beside it */
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 10px 24px -8px rgba(0, 0, 0, 0.65);
+}
+
 .node {
   position: relative;
   width: 100%;
@@ -2658,3 +2722,54 @@
 }
 .wheelDropMark line { stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-dasharray: 3 3; }
 .wheelDropMark circle { fill: #fff; }
+
+/* W7 groups: nested plates, header drag, group toolbar */
+.clusterHeader { cursor: grab; }
+.clusterHeader:active { cursor: grabbing; }
+.clusterMeta {
+  flex: none;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--stage-color) 70%, #fff);
+  background: color-mix(in srgb, var(--stage-color) 18%, transparent);
+}
+.cluster[data-group-depth='1'],
+.cluster[data-group-depth='2'],
+.cluster[data-group-depth='3'] {
+  /* A subgroup reads as a plate ON its parent: a touch brighter, dashed border. */
+  border-style: dashed;
+  background: color-mix(in srgb, var(--stage-color) 9%, rgba(14, 14, 26, 0.55));
+}
+.selectionCrumb { opacity: 0.6; font-weight: 500; }
+.selectionSegment {
+  display: inline-flex;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.selectionSegBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: #b8b8cc;
+  cursor: pointer;
+}
+.selectionSegBtn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.selectionSegBtn[aria-checked='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--accent-primary, #a855f7) 55%, transparent);
+}
+
+/* The selection bar stays on one line and slides inside the canvas (SelectionBar nudge). */
+.selectionBar { flex-wrap: nowrap; white-space: nowrap; }
+.selectionBar > * { flex: none; }
+.selectionBar > .selectionLabel { flex: 0 1 auto; min-width: 3rem; }

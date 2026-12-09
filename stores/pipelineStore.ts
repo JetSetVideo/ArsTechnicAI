@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
-import type {
+import type { GroupLayout,
   PipelineNode, PipelineEdge, PipelineGroup, PipelineViewport,
   PipelineStageId, NodeVariant, BananaRequest, BananaResponse,
   AssetLayer, LayerKind, SceneRef, ParamTemplate,
@@ -18,7 +18,8 @@ import {
   plateAround,
   type ClusterRect,
 } from '@/lib/pipeline/clusterLayout';
-import { groupIntoPlate, nextGroupTitle, removeFromPlates, renamePlate, ungroupPlate } from '@/lib/pipeline/nodeGroups';
+import { GROUP_ICON, groupIntoPlate, nextGroupTitle } from '@/lib/pipeline/nodeGroups';
+import { dissolveGroup, groupInfo, layoutGroup, leaveInnermost, moveGroup as moveGroupNodes, nestIntoGroup, patchGroup, setGroupCollapsed } from '@/lib/pipeline/groupTree';
 import {
   PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
   describeReferencePictures, migrateLegacyParams,
@@ -317,6 +318,10 @@ interface PipelineState {
   /** Takes cards out of their group; they stay where they are. */
   removeFromGroup: (ids: string[]) => void;
   renameCluster: (clusterId: string, title: string) => void;
+  /** Moves a whole group (cards, subgroups, plates) by a scene offset — one write, one undo step. */
+  moveGroup: (clusterId: string, dx: number, dy: number) => void;
+  /** Free / row / column / grid: arranges the group's direct children and fits the plate. */
+  setGroupLayout: (clusterId: string, layout: GroupLayout) => void;
   clearAll: () => void;
 }
 
@@ -555,6 +560,8 @@ function nodeEdited(before: PipelineNode, after: PipelineNode): boolean {
     || before.clusterFrame?.w !== after.clusterFrame?.w
     || before.clusterFrame?.h !== after.clusterFrame?.h
     || before.clusterCollapsed !== after.clusterCollapsed
+    || before.clusterLayout !== after.clusterLayout
+    || before.clusterParents !== after.clusterParents
     || before.clusterId !== after.clusterId
     || before.clusterTitle !== after.clusterTitle;
 }
@@ -2423,7 +2430,14 @@ export const usePipelineStore = create<PipelineState>()(
       resizeCluster: (clusterId, frame) => {
         const state = get();
         const members = state.nodes.filter((node) => node.clusterId === clusterId);
-        if (members.length === 0) return;
+        const hasSubgroups = state.nodes.some((node) => node.clusterParents?.some((g) => g.id === clusterId));
+        const arranged = groupInfo(state.nodes, clusterId)?.layout;
+        if (hasSubgroups || members.length === 0 || (arranged && arranged !== 'free')) {
+          // Nested or arranged plates: the border moves, the cards stay (no repack over subgroups).
+          const nodes = patchGroup(state.nodes, clusterId, (g) => ({ ...g, frame }));
+          if (nodes !== state.nodes) set({ nodes });
+          return;
+        }
         const ids = members.map((node) => node.id);
         const idSet = new Set(ids);
         const sizeOf = (memberId: string) => {
@@ -2446,19 +2460,26 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       toggleClusterCollapsed: (clusterId) => {
-        const members = get().nodes.filter((node) => node.clusterId === clusterId);
-        if (members.length === 0) return;
-        const collapsed = !members.some((node) => node.clusterCollapsed);
-        set({
-          nodes: get().nodes.map((node) => (
-            node.clusterId === clusterId ? { ...node, clusterCollapsed: collapsed } : node
-          )),
-        });
+        const info = groupInfo(get().nodes, clusterId);
+        if (!info) return;
+        set({ nodes: setGroupCollapsed(get().nodes, clusterId, !info.collapsed) });
       },
 
       groupNodes: (ids, title) => {
         const state = get();
         const clusterId = uuidv4();
+        const picked = state.nodes.filter((node) => ids.includes(node.id));
+        const allFree = picked.length > 0 && picked.every((node) => node.inLane === false && node.x !== undefined && node.y !== undefined);
+        if (allFree) {
+          // Free cards (the usual case): nest inside the group they share → a subgroup, never a
+          // plate on top of another plate. A parent laid out in row/column/grid re-arranges.
+          let nested = nestIntoGroup(state.nodes, ids, { id: clusterId, title: title?.trim() || nextGroupTitle(state.nodes), icon: GROUP_ICON });
+          if (nested === state.nodes) return null;
+          const parent = nested.find((node) => node.clusterId === clusterId)?.clusterParents?.slice(-1)[0];
+          if (parent?.layout && parent.layout !== 'free') nested = layoutGroup(nested, parent.id, parent.layout);
+          set({ nodes: nested, selectedId: null });
+          return clusterId;
+        }
         const nodes = groupIntoPlate(state.nodes, ids, {
           clusterId,
           title: title?.trim() || nextGroupTitle(state.nodes),
@@ -2471,17 +2492,29 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       ungroupCluster: (clusterId) => {
-        const nodes = ungroupPlate(get().nodes, clusterId);
+        const nodes = dissolveGroup(get().nodes, clusterId);
         if (nodes !== get().nodes) set({ nodes });
       },
 
       removeFromGroup: (ids) => {
-        const nodes = removeFromPlates(get().nodes, ids);
+        const nodes = leaveInnermost(get().nodes, ids);
         if (nodes !== get().nodes) set({ nodes });
       },
 
       renameCluster: (clusterId, title) => {
-        const nodes = renamePlate(get().nodes, clusterId, title);
+        const clean = title.trim();
+        if (!clean) return;
+        const nodes = patchGroup(get().nodes, clusterId, (g) => (g.title === clean ? g : { ...g, title: clean }));
+        if (nodes !== get().nodes) set({ nodes });
+      },
+
+      moveGroup: (clusterId, dx, dy) => {
+        const nodes = moveGroupNodes(get().nodes, clusterId, dx, dy);
+        if (nodes !== get().nodes) set({ nodes });
+      },
+
+      setGroupLayout: (clusterId, layout) => {
+        const nodes = layoutGroup(get().nodes, clusterId, layout);
         if (nodes !== get().nodes) set({ nodes });
       },
 

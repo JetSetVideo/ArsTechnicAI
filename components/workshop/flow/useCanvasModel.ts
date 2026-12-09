@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
-import { plateAround } from '@/lib/pipeline/clusterLayout';
+import { groupTree } from '@/lib/pipeline/groupTree';
 import { STAGES } from '@/lib/pipeline/catalog';
 import { workflowIcon } from '@/lib/pipeline/blueprintBridge';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import type { PipelineEdge, PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { laneFrameHeight } from '../laneFrames';
 import { wiringFor } from '../groupCycles';
@@ -17,29 +18,26 @@ export function useCanvasModel(
   dragInsertIndex: number | null,
 ) {
   const clusters = useMemo<Plate[]>(() => {
-    const grouped = new Map<string, PipelineNode[]>();
-    for (const node of nodes) {
-      if (!node.clusterId || node.x === undefined || node.y === undefined) continue;
-      const members = grouped.get(node.clusterId) ?? [];
-      members.push(node);
-      grouped.set(node.clusterId, members);
-    }
-    return [...grouped.entries()].map(([id, members]) => {
+    // Nested groups: parents first (drawn under their subgroups); plates inside a folded group hide.
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    return groupTree(nodes).filter((entry) => !entry.hiddenByParent).map((entry) => {
+      const members = entry.memberIds.map((id) => byId.get(id)!).filter(Boolean);
       const counts = new Map<PipelineStageId, number>();
       for (const member of members) counts.set(member.stage, (counts.get(member.stage) ?? 0) + 1);
-      const stage = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-      const plate = members.find((member) => member.clusterFrame)?.clusterFrame
-        ?? plateAround(members.map((member) => ({ x: member.x ?? 0, y: member.y ?? 0 })));
+      const stage = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'visual';
       const ordered = [...members].sort((a, b) => (a.x ?? 0) - (b.x ?? 0) || (a.y ?? 0) - (b.y ?? 0));
       return {
-        id,
+        id: entry.id,
         stage,
-        title: members.find((member) => member.clusterTitle)?.clusterTitle || STAGES[stage].title,
-        icon: members.find((member) => member.clusterIcon)?.clusterIcon
-          || workflowIcon(undefined, members.find((member) => member.clusterTitle)?.clusterTitle),
-        collapsed: members.some((member) => member.clusterCollapsed),
+        title: entry.info.title || STAGES[stage].title,
+        icon: entry.info.icon || workflowIcon(undefined, entry.info.title),
+        collapsed: !!entry.info.collapsed,
         memberIds: ordered.map((member) => member.id),
-        ...plate,
+        depth: entry.depth,
+        parentId: entry.parentId,
+        layout: entry.info.layout ?? 'free',
+        subgroupCount: entry.childIds.length,
+        ...entry.frame,
       };
     });
   }, [nodes]);
