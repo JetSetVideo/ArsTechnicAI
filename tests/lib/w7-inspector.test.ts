@@ -31,14 +31,16 @@ describe('D11 inspector tabs by output kind', () => {
       const pic = d.outputs.some((o) => o.type === 'image' || o.type === 'image-set');
       expect(hasPictureOutput(d)).toBe(pic);
       const t = inspectorTabsFor(d).map((x) => x.id);
-      expect(t.includes('retouch')).toBe(pic);
-      expect(t.includes('nb3')).toBe(pic);
+      // W9: Retouch + Banana 3 merged into one Edit tab.
+      expect(t.includes('edit')).toBe(pic);
+      expect(t.includes('retouch' as never)).toBe(false);
+      expect(t.includes('nb3' as never)).toBe(false);
     }
   });
 
-  it('picture nodes: Params · Retouch · Banana 3 · Layers · Info', () => {
-    expect(labels('keyframe-gen')).toEqual(['Params', 'Retouch', 'Banana 3', 'Layers', 'Info']);
-    expect(labels('moodboard-import', true)).toEqual(['Pictures', 'Retouch', 'Banana 3', 'Layers', 'Info']);
+  it('picture nodes: Params · Edit · Layers · Info', () => {
+    expect(labels('keyframe-gen')).toEqual(['Params', 'Edit', 'Layers', 'Info']);
+    expect(labels('moodboard-import', true)).toEqual(['Pictures', 'Edit', 'Layers', 'Info']);
   });
 
   it('video / audio / data / manual nodes: Params · Versions · Info', () => {
@@ -53,7 +55,8 @@ describe('D11 inspector tabs by output kind', () => {
     expect(effectiveTab(video, 'retouch')).toBe('params');
     expect(effectiveTab(video, 'nb3')).toBe('params');
     expect(effectiveTab(video, 'info')).toBe('info');
-    expect(effectiveTab(inspectorTabsFor(PIPELINE_NODE_DEFS['image-import'], { importNode: true }), 'retouch')).toBe('retouch');
+    // W9: the legacy picture tab ids land on Edit.
+    expect(effectiveTab(inspectorTabsFor(PIPELINE_NODE_DEFS['image-import'], { importNode: true }), 'retouch')).toBe('edit');
   });
 
   it('roving arrows wrap, Home/End jump, other keys ignored', () => {

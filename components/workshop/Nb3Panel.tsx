@@ -5,15 +5,15 @@ import {
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { buildBaseAndMask, pictureSize, saveMaskCanvas, type Nb3Request } from '@/lib/nb3/client';
-import { MASK_PARAMS } from '@/lib/nb3/nodeOps';
-import { PIPELINE_NODE_DEFS, portsCompatible } from '@/lib/pipeline/catalog';
+import { buildBaseAndMask, pictureSize, type Nb3Request } from '@/lib/nb3/client';
 import { closestAspectRatio, type Nb3Background, type Nb3Kind, type Nb3Size, type Nb3Thinking, type PerceiveMode } from '@/lib/nb3/ops';
 import { formatUsd, formatTokens } from '@/lib/usage/pricing';
 import { estimateUsd } from '@/lib/nb3/estimate';
 import { EDIT_PRESETS } from '@/lib/nb3/presets';
 import { activeVariantOf } from './LayerSystem';
 import { Nb3MaskPainter } from './Nb3MaskPainter';
+import { nb3NodeParams } from './edit/editTools';
+import { spawnEditNode } from './edit/makeNode';
 import wf from './WorkshopFlow.module.css';
 import styles from './Nb3Panel.module.css';
 
@@ -33,20 +33,29 @@ const NODE_TYPE_OF: Record<Nb3Kind, string> = {
   edit: 'nb3-edit', layers: 'nb3-layers', cutout: 'nb3-cutout', upscale: 'upscale', svg: 'nb3-svg', perceive: 'nb3-depth',
 };
 
-/** Nano Banana 3 tab of the node inspector: interactive editing on the active picture. */
-export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ node, apiKey }) => {
+export interface Nb3PanelProps {
+  node: PipelineNode;
+  apiKey: string;
+  /** W9 Edit tab: open straight on this tool (no tool grid, no own back/header). */
+  fixedTool?: Nb3Kind;
+  /** Pre-filled form values (e.g. "No background" = edit + transparent). */
+  preset?: { prompt?: string; background?: Nb3Background; label?: string };
+  /** "Make a node" adds this type with these extra params (mode param) instead of the tool's default node. */
+  makeNodeAs?: { type: string; params?: Record<string, unknown> };
+}
+
+/** Nano Banana 3 tools on the active picture (inspector Edit tab; standalone grid when no `fixedTool`). */
+export const Nb3Panel: React.FC<Nb3PanelProps> = ({ node, apiKey, fixedTool, preset, makeNodeAs }) => {
   const nb3Run = usePipelineStore((s) => s.nb3Run);
-  const spawnLinkedNode = usePipelineStore((s) => s.spawnLinkedNode);
-  const setParam = usePipelineStore((s) => s.setParam);
-  const selectNode = usePipelineStore((s) => s.select);
   const variant = activeVariantOf(node);
   const isRunning = node.status === 'running';
-  const [tool, setTool] = useState<Nb3Kind | null>(null);
+  const [tool, setTool] = useState<Nb3Kind | null>(fixedTool ?? null);
+  const embedded = !!fixedTool;
 
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(preset?.prompt ?? '');
   const [size, setSize] = useState<Nb3Size>('2K');
   const [thinking, setThinking] = useState<Nb3Thinking>('medium');
-  const [background, setBackground] = useState<Nb3Background>('auto');
+  const [background, setBackground] = useState<Nb3Background>(preset?.background ?? 'auto');
   const [useMask, setUseMask] = useState(true);
   const [painting, setPainting] = useState(false);
   const [layerCount, setLayerCount] = useState(4);
@@ -113,6 +122,8 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
   const needsPrompt = tool === 'edit' || tool === 'svg';
   const blocked = isRunning || !apiKey || (needsPrompt && !prompt.trim()) || (tool === 'cutout' && targetList.length === 0);
   const meta = TOOLS.find((t) => t.id === tool)!;
+  const runLabel = preset?.label ?? meta.label;
+  const fid = (k: string) => `nb3-${node.id}-${tool}-${k}`.replace(/[^A-Za-z0-9_-]/g, '_');
 
   const run = async () => {
     setLocalError(null);
@@ -158,38 +169,23 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
     const result = await nb3Run(node.id, variant.id, op, apiKey, tool === 'svg' && !svgFromPicture ? { noImage: true } : masked);
     if (result) {
       const t = result.tokens;
-      setLast(`${meta.label}: ${result.images.length || 1} result${result.images.length > 1 ? 's' : ''} · `
+      setLast(`${runLabel}: ${result.images.length || 1} result${result.images.length > 1 ? 's' : ''} · `
         + `${formatTokens(t.input)} in / ${formatTokens(t.outputImage + t.outputText + t.thoughts)} out · ${formatUsd(result.cost)}`
         + `${result.estimated ? ' (estimated)' : ''}`);
-      setTool(null);
+      if (!embedded) setTool(null);
     }
   };
 
   /** Spawn the matching NB3 node wired to this one, carrying the current form values (one engine, two doors). */
   const makeNode = async () => {
     setLocalError(null);
-    const type = NODE_TYPE_OF[tool];
-    const out = PIPELINE_NODE_DEFS[node.type]?.outputs.find((o) => portsCompatible(o.type, 'image'));
-    const id = out ? spawnLinkedNode({ type, newPortId: 'image', sourceId: node.id, sourcePortId: out.id, sourceSide: 'out' }) : null;
-    if (!id) { setLocalError('This node has no picture output to wire from.'); return; }
-    const values: Record<string, unknown> = { size: tool === 'upscale' ? undefined : size, thinking };
-    if (tool === 'upscale') values.target = size === '1K' ? '2K' : size;
-    if (tool === 'edit') Object.assign(values, { prompt, onlyMasked: useMask, background, brandColors: colors.join(' '), fontStyle });
-    if (tool === 'svg') Object.assign(values, { prompt, usePicture: svgFromPicture, brandColors: colors.join(' '), fontStyle });
-    if (tool === 'layers') Object.assign(values, { layerCount: String(layerCount), names: targets });
-    if (tool === 'cutout') Object.assign(values, { objects: targets, placement });
-    if (tool === 'perceive') Object.assign(values, perceive === 'instances' ? { maps: ['instances'], segmentWhat: prompt } : { maps: [perceive], prompt });
-    for (const [k, v] of Object.entries(values)) if (v !== undefined) setParam(id, k, v);
-    if (tool === 'edit' && maskRef.current && variant?.image) {
-      const saved = await saveMaskCanvas(maskRef.current).catch(() => null);
-      const d = await pictureSize(variant.image).catch(() => null);
-      if (saved && d) {
-        setParam(id, MASK_PARAMS.url, saved.url);
-        setParam(id, MASK_PARAMS.size, `${d.w}x${d.h}`);
-        setParam(id, MASK_PARAMS.for, variant.id);
-      }
-    }
-    selectNode(id);
+    const type = makeNodeAs?.type ?? NODE_TYPE_OF[tool];
+    const values = {
+      ...(makeNodeAs?.params ?? {}),
+      ...nb3NodeParams({ tool, prompt, size, thinking, background, useMask, layerCount, targets, placement, perceive, svgFromPicture, colors, fontStyle }),
+    };
+    const made = await spawnEditNode(node, type, values, tool === 'edit' ? { mask: maskRef.current, picture: variant.image, variantId: variant.id } : {});
+    if ('error' in made) setLocalError(made.error);
   };
 
   const addColor = () => {
@@ -199,32 +195,36 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
 
   return (
     <div className={wf.retouchForm} data-nb3-form={tool}>
-      <button className={wf.retouchBack} onClick={() => setTool(null)}>
-        <ChevronLeft size={12} /> All Banana 3 tools
-      </button>
-      <div className={wf.retouchHeader}>
-        <meta.Icon size={14} />
-        <b>{meta.label}</b>
-        <small>{meta.hint}</small>
-      </div>
+      {!embedded && (
+        <>
+          <button className={wf.retouchBack} onClick={() => setTool(null)}>
+            <ChevronLeft size={12} /> All Banana 3 tools
+          </button>
+          <div className={wf.retouchHeader}>
+            <meta.Icon size={14} />
+            <b>{meta.label}</b>
+            <small>{meta.hint}</small>
+          </div>
+        </>
+      )}
 
       {tool === 'edit' && (
         <>
-          <div className={styles.presets}>
+          {!preset?.prompt && <div className={styles.presets}>
             {EDIT_PRESETS.map((p) => (
-              <button key={p.label} className={styles.chip} onClick={() => setPrompt(p.text)}>{p.label}</button>
+              <button key={p.label} type="button" className={styles.chip} onClick={() => setPrompt(p.text)}>{p.label}</button>
             ))}
-          </div>
+          </div>}
           <div className={styles.maskRow}>
             <label className={styles.check}>
               <input type="checkbox" checked={useMask} onChange={(e) => setUseMask(e.target.checked)} />
               Only the painted area
             </label>
-            <button className={styles.chip} onClick={() => setPainting(true)} data-nb3-paint>
+            <button type="button" className={styles.chip} onClick={() => setPainting(true)} data-nb3-paint>
               <Brush size={12} /> {maskRef.current ? 'Edit mask' : 'Paint mask'}
             </button>
             {maskRef.current && (
-              <button className={styles.chip} title="Forget the painted mask" onClick={() => { maskRef.current = null; setMaskVersion((v) => v + 1); }}>
+              <button type="button" className={styles.chip} title="Forget the painted mask" aria-label="Forget the painted mask" onClick={() => { maskRef.current = null; setMaskVersion((v) => v + 1); }}>
                 <X size={12} />
               </button>
             )}
@@ -241,8 +241,8 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
 
       {(tool === 'edit' || tool === 'svg') && (
         <div className={wf.field}>
-          <label className={wf.fieldLabel}>{tool === 'svg' ? 'Describe the SVG' : 'What should change'}</label>
-          <textarea className={wf.textarea} value={prompt} onChange={(e) => setPrompt(e.target.value)} data-nb3-prompt
+          <label htmlFor={fid('prompt')} className={wf.fieldLabel}>{tool === 'svg' ? 'Describe the SVG' : 'What should change'}</label>
+          <textarea id={fid('prompt')} className={wf.textarea} value={prompt} onChange={(e) => setPrompt(e.target.value)} data-nb3-prompt
             placeholder={tool === 'svg' ? 'A minimalist poster of this scene, bold title "ARS TECHNICA"…' : 'Replace the mug with a matte terracotta one…'} />
         </div>
       )}
@@ -257,16 +257,16 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
       {tool === 'layers' && (
         <>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>Layers (background + {layerCount - 1} foreground)</label>
-            <div className={styles.segment}>
+            <div id={fid('count')} className={wf.fieldLabel}>Layers (background + {layerCount - 1} foreground)</div>
+            <div className={styles.segment} role="group" aria-labelledby={fid('count')}>
               {[3, 4, 5, 6].map((n) => (
-                <button key={n} className={`${styles.chip} ${layerCount === n ? styles.chipOn : ''}`} onClick={() => setLayerCount(n)}>{n}</button>
+                <button key={n} type="button" aria-pressed={layerCount === n} className={`${styles.chip} ${layerCount === n ? styles.chipOn : ''}`} onClick={() => setLayerCount(n)}>{n}</button>
               ))}
             </div>
           </div>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>Name each foreground layer (one per line, optional — gives cleaner splits)</label>
-            <textarea className={wf.textarea} value={targets} onChange={(e) => setTargets(e.target.value)} placeholder={'the red torii gate\nthe cat and the lantern\nthe title lettering'} />
+            <label htmlFor={fid('names')} className={wf.fieldLabel}>Name each foreground layer (one per line, optional — gives cleaner splits)</label>
+            <textarea id={fid('names')} className={wf.textarea} value={targets} onChange={(e) => setTargets(e.target.value)} placeholder={'the red torii gate\nthe cat and the lantern\nthe title lettering'} />
           </div>
         </>
       )}
@@ -274,12 +274,12 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
       {tool === 'cutout' && (
         <>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>Objects to cut out (one per line)</label>
-            <textarea className={wf.textarea} value={targets} onChange={(e) => setTargets(e.target.value)} placeholder={'the red espresso machine\nthe potted plant'} data-nb3-targets />
+            <label htmlFor={fid('objects')} className={wf.fieldLabel}>Objects to cut out (one per line)</label>
+            <textarea id={fid('objects')} className={wf.textarea} value={targets} onChange={(e) => setTargets(e.target.value)} placeholder={'the red espresso machine\nthe potted plant'} data-nb3-targets />
           </div>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>Placement</label>
-            <select className={wf.selectInput} value={placement} onChange={(e) => setPlacement(e.target.value as 'in-place' | 'centered')}>
+            <label htmlFor={fid('placement')} className={wf.fieldLabel}>Placement</label>
+            <select id={fid('placement')} className={wf.selectInput} value={placement} onChange={(e) => setPlacement(e.target.value as 'in-place' | 'centered')}>
               <option value="in-place">Keep original position (re-composite)</option>
               <option value="centered">Centred sticker / catalogue cut-out</option>
             </select>
@@ -290,16 +290,16 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
       {tool === 'perceive' && (
         <>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>Map</label>
-            <select className={wf.selectInput} value={perceive} onChange={(e) => setPerceive(e.target.value as PerceiveMode)}>
+            <label htmlFor={fid('map')} className={wf.fieldLabel}>Map</label>
+            <select id={fid('map')} className={wf.selectInput} value={perceive} onChange={(e) => setPerceive(e.target.value as PerceiveMode)}>
               <option value="depth">Metric depth (rainbow, black = 0 m)</option>
               <option value="normals">3D surface normals</option>
               <option value="instances">Instance segmentation</option>
             </select>
           </div>
           <div className={wf.field}>
-            <label className={wf.fieldLabel}>{perceive === 'instances' ? 'What to segment' : 'Extra guidance (optional)'}</label>
-            <input className={wf.input} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+            <label htmlFor={fid('guide')} className={wf.fieldLabel}>{perceive === 'instances' ? 'What to segment' : 'Extra guidance (optional)'}</label>
+            <input id={fid('guide')} className={wf.input} value={prompt} onChange={(e) => setPrompt(e.target.value)}
               placeholder={perceive === 'instances' ? 'each person and each car' : 'treat the window glass as opaque'} />
           </div>
         </>
@@ -307,16 +307,16 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
 
       {(tool === 'edit' || tool === 'svg') && (
         <div className={wf.field}>
-          <label className={wf.fieldLabel}>Brand colours (hex) and font style</label>
+          <div className={wf.fieldLabel}>Brand colours (hex) and font style</div>
           <div className={styles.colors}>
             {colors.map((c) => (
-              <button key={c} className={styles.swatch} style={{ background: c }} title={`${c} — click to remove`} onClick={() => setColors(colors.filter((x) => x !== c))} />
+              <button key={c} className={styles.swatch} style={{ background: c }} title={`${c} — click to remove`} aria-label={`Remove colour ${c}`} onClick={() => setColors(colors.filter((x) => x !== c))} />
             ))}
             <input type="color" value={colorDraft} onChange={(e) => setColorDraft(e.target.value)} aria-label="Pick a brand colour" className={styles.colorPick} />
             <input className={`${wf.input} ${styles.hexInput}`} value={colorDraft} onChange={(e) => setColorDraft(e.target.value)} aria-label="Hex code" />
-            <button className={styles.chip} onClick={addColor} title="Add colour"><Plus size={12} /></button>
+            <button type="button" className={styles.chip} onClick={addColor} title="Add colour" aria-label="Add colour"><Plus size={12} /></button>
           </div>
-          <input className={wf.input} value={fontStyle} onChange={(e) => setFontStyle(e.target.value)} placeholder="Font style: geometric sans, bold, all caps…" />
+          <input className={wf.input} value={fontStyle} onChange={(e) => setFontStyle(e.target.value)} aria-label="Font style" placeholder="Font style: geometric sans, bold, all caps…" />
         </div>
       )}
 
@@ -342,7 +342,7 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
             Background
             <select className={wf.selectInput} value={background} onChange={(e) => setBackground(e.target.value as Nb3Background)}>
               <option value="auto">Auto</option>
-              <option value="transparent">Transparent PNG</option>
+              <option value="transparent">Transparent</option>
               <option value="opaque">Opaque</option>
             </select>
           </label>
@@ -363,13 +363,14 @@ export const Nb3Panel: React.FC<{ node: PipelineNode; apiKey: string }> = ({ nod
         onClick={() => void run()}
       >
         {isRunning ? <Loader2 size={12} className={wf.spin} /> : <Play size={12} />}
-        {isRunning ? 'Nano Banana 3 is working… (layer splits can take minutes)' : `Run ${meta.label}${apiKey ? '' : ' (needs API key)'}`}
+        {isRunning ? 'Nano Banana 3 is working… (layer splits can take minutes)' : `Run ${runLabel}${apiKey ? '' : ' (needs API key)'}`}
       </button>
-      <button className={styles.chip} onClick={() => void makeNode()} data-nb3-make-node
-        title="Add the matching Banana 3 node wired to this one, with these settings (runs again on every new upstream picture)">
-        <GitBranchPlus size={12} /> Make a node
+      <button type="button" className={styles.chip} onClick={() => void makeNode()} data-nb3-make-node data-make-node
+        title="Add the matching node wired after this one, with these settings (and the painted mask) — it runs again on every new upstream picture">
+        <GitBranchPlus size={12} aria-hidden /> Make a node
       </button>
-      {localError && <div className={wf.errorText}>{localError}</div>}
+      {embedded && last && <p className={styles.lastRun} role="status" data-nb3-last>{last}</p>}
+      {localError && <div className={wf.errorText} role="alert">{localError}</div>}
       {node.status === 'error' && node.error && <div className={wf.errorText}>{node.error}</div>}
       {typeof variant.meta?.svg === 'string' && (
         <a className={styles.chip} href={String(variant.meta.svg)} download target="_blank" rel="noreferrer"><Download size={12} /> Download layered SVG</a>

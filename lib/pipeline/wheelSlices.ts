@@ -1,3 +1,5 @@
+import { PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
+
 /** One slice per workshop group. A tenth group would open from More. */
 export const WHEEL_MAX_SLICES = 9;
 
@@ -35,11 +37,13 @@ export interface WheelFamily {
   match: (optionId: string) => boolean;
 }
 
-/** W7: the NB3 tools and the light/camera nodes (D4-D6) fold under Visuals when it gets crowded. */
+/**
+ * W9: the 12 picture-edit nodes (Edit a part … Layered SVG, docs/w9-edit/BRIEF.md) fold under Visuals as ONE
+ * "Edit ▸" row — it replaced W7's "Banana 3 ▸" and absorbed "Light & cam": measured at 1440×900, the 12-row child
+ * column (474 px) fits beside the wheel, and Visuals drops to 5 rows (no second column).
+ */
 export const WHEEL_FAMILIES: WheelFamily[] = [
-  // D4 retargets Upscale to NB3 direct upsampling, so it folds with the other Banana 3 tools.
-  { id: 'family:banana-3', label: 'Banana 3', icon: 'sparkles', match: (id) => id.startsWith('nb3-') || id === 'upscale' },
-  { id: 'family:light-camera', label: 'Light & cam', icon: 'lamp', match: (id) => id === 'light-room' || id === 'camera-angle' },
+  { id: 'family:edit', label: 'Edit', icon: 'wand', match: (id) => (PICTURE_EDIT_FAMILY as readonly string[]).includes(id) },
 ];
 
 /** Longest submenu that stays flat; beyond it families with ≥ 2 members fold into one row each. */

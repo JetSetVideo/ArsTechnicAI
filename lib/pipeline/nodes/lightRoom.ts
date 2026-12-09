@@ -11,7 +11,7 @@ const LIGHTS_WIDGET: ParamWidget = 'lights';
 export const lightRoomNodeDefs: NodeDefBuilder = (kit) => ({
   'light-room': {
     type: 'light-room', stage: 'visual',
-    title: 'Light Room', subtitle: 'Place lights on the picture · Banana 3 relights', icon: 'lamp',
+    title: 'Light Room', subtitle: 'Place lights, or pick a quick setup · Banana 3 relights', icon: 'lamp',
     // A registered runner (lib/pipeline/runners/lightRoom.ts) replaces the banana branch;
     // 'banana-image-edit' keeps the card/inspector labels ("Generate") honest about spend.
     execution: 'nb3',
@@ -23,6 +23,10 @@ export const lightRoomNodeDefs: NodeDefBuilder = (kit) => ({
     outputs: [{ id: 'image', label: 'Relit', type: 'image' }],
     params: [
       { id: 'lights', label: 'Lights', widget: LIGHTS_WIDGET, section: 'Lights', default: [] },
+      // W9: Retouch "Lighting" merged in. With no light switched on, Relight uses this setup (+ notes)
+      // with Retouch's wording; once a light is on, the rig wins. '' = no quick setup (pre-W9 behaviour).
+      { id: 'setup', label: 'Quick setup (when no light is placed)', widget: 'select', section: 'Lights', default: '',
+        options: [{ value: '', label: 'None — place lights' }, ...kit.LIGHTING] },
       { id: 'existing', label: 'Existing light', widget: 'select', section: 'Lights', default: 'reduce',
         options: kit.opts(['keep', 'Keep it, add mine'], ['reduce', 'Dim it (−1 stop)'], ['kill', 'Lights out — only mine']) },
       { id: 'notes', label: 'Notes for the gaffer', widget: 'textarea', section: 'Lights',

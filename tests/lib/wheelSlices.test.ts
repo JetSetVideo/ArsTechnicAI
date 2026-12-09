@@ -260,19 +260,23 @@ describe('groupWheelOptions (Visuals families)', () => {
     expect(groupWheelOptions(options)).toEqual(options);
   });
 
-  it('folds Banana 3 and Light & camera into one drill row each when the slice is long', () => {
+  it('W9: folds the 12 picture-edit nodes into ONE "Edit" drill row (Banana 3 + Light & cam merged)', () => {
     const ids = ['image-gen', 'image-edit', 'nb3-edit', 'nb3-layers', 'nb3-cutout', 'nb3-svg', 'nb3-depth', 'upscale', 'light-room', 'camera-angle'];
     const grouped = groupWheelOptions(ids.map(opt));
-    expect(grouped.map((item) => item.id)).toEqual(['image-gen', 'image-edit', 'family:banana-3', 'family:light-camera']);
-    expect(grouped[2].children?.map((item) => item.id)).toEqual(['nb3-edit', 'nb3-layers', 'nb3-cutout', 'nb3-svg', 'nb3-depth', 'upscale']);
-    expect(grouped[2].label).toBe('Banana 3');
-    expect(grouped[3].children?.map((item) => item.id)).toEqual(['light-room', 'camera-angle']);
+    expect(grouped.map((item) => item.id)).toEqual(['image-gen', 'image-edit', 'family:edit']);
+    expect(grouped[2].label).toBe('Edit');
+    expect(grouped[2].children?.map((item) => item.id)).toEqual(ids.slice(2));
   });
 
-  it('the real Visuals slice for a picture wire (measured in the browser) folds to 6 rows', () => {
-    const ids = ['keyframe-gen', 'image-edit', 'image-expand', 'upscale', 'color-grade', 'nb3-edit', 'nb3-layers', 'nb3-cutout', 'nb3-svg', 'nb3-depth', 'light-room', 'camera-angle'];
+  it('W9: the real Visuals slice for a picture wire folds to 4 rows, Edit holding all 12 in family order', () => {
+    // catalog order of the Visuals link candidates after W9 (image-import / sketch-gen take no picture)
+    const family = ['nb3-edit', 'light-room', 'camera-angle', 'color-grade', 'upscale', 'nb3-cutout', 'nb3-depth',
+      'edit-time-weather', 'edit-character', 'edit-restyle', 'nb3-layers', 'nb3-svg'];
+    const ids = ['keyframe-gen', 'image-edit', 'image-expand', ...family];
     const grouped = groupWheelOptions(ids.map(opt));
-    expect(grouped.map((item) => item.id)).toEqual(['keyframe-gen', 'image-edit', 'image-expand', 'family:banana-3', 'color-grade', 'family:light-camera']);
+    expect(grouped.map((item) => item.id)).toEqual(['keyframe-gen', 'image-edit', 'image-expand', 'family:edit']);
+    expect(grouped[3].children?.map((item) => item.id)).toEqual(family);
+    expect(grouped[3].hint).toBe('12 choices');
   });
 
   it('leaves a lone family member flat', () => {

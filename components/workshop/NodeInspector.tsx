@@ -13,12 +13,11 @@ import {
   isTextOnlyNode,
   type ScriptFormatId,
 } from '@/lib/pipeline/scriptComposition';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { usePipelineStore, type InspectorTabId } from '@/stores/pipelineStore';
 import { nodeIcon } from './PipelineNodeCard';
 import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from './LayerSystem';
 import { useParentScripts } from './useParentScripts';
-import { RetouchPanel } from './RetouchPanel';
-import { Nb3Panel } from './Nb3Panel';
+import { EditPanel } from './edit/EditPanel';
 import { nodePanelFor } from './nodePanels';
 import { ScriptNodeInspector } from './ScriptNodeInspector';
 import styles from './WorkshopFlow.module.css';
@@ -27,7 +26,7 @@ import expandStyles from './expand/ExpandFields.module.css';
 import { requestExpandStop } from '@/lib/expand/client';
 import { ImportPanel, isImportPictureNode } from './import/ImportPictures';
 import dynamic from 'next/dynamic';
-import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex } from './inspector/tabs';
+import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex, type InspectorTab } from './inspector/tabs';
 import { LinkedAssetsPanel } from './inspector/LinkedAssetsPanel';
 import { InspectorPreview } from './inspector/InspectorPreview';
 import insp from './inspector/Inspector.module.css';
@@ -262,7 +261,10 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const def = PIPELINE_NODE_DEFS[node.type];
   const paramTemplates = usePipelineStore((s) => s.paramTemplates);
   const storedTab = usePipelineStore((s) => s.inspectorTab);
-  const setTab = usePipelineStore((s) => s.setInspectorTab);
+  const setStoreTab = usePipelineStore((s) => s.setInspectorTab);
+  // W9: the store's InspectorTabId still lists the legacy 'retouch' | 'nb3' (parent-owned file; proposal in
+  // artifacts/w9-edit/tab-HANDOFF.md). 'edit' is stored as-is; effectiveTab maps the legacy ids on read.
+  const setTab = useCallback((t: InspectorTab) => setStoreTab(t as InspectorTabId), [setStoreTab]);
   const edges = usePipelineStore((s) => s.edges);
   const allNodes = usePipelineStore((s) => s.nodes);
   const {
@@ -288,7 +290,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   // Import nodes only import; text-only nodes have no image retouch capability.
   const importNode = isImportPictureNode(node.type);
   const textOnly = isTextOnlyNode(def);
-  // W7 D11: picture tools (Retouch / Banana 3 / Layers) only where the node outputs a picture.
+  // W7 D11 / W9: picture tools (Edit / Layers) only where the node outputs a picture.
   const pictureNode = hasPictureOutput(def);
   const tabs = inspectorTabsFor(def, { importNode });
   const tab = effectiveTab(tabs, storedTab);
@@ -566,17 +568,10 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         )}
       </div>
 
-      {tab === 'retouch' && pictureNode && (
-        <div className={styles.inspectorBody} {...panelProps('retouch')}>
+      {tab === 'edit' && pictureNode && (
+        <div className={styles.inspectorBody} {...panelProps('edit')}>
           {variant?.image && <InspectorPreview variant={variant} onOpen={() => openEditor(node.id)} />}
-          <RetouchPanel node={node} apiKey={apiKey} />
-        </div>
-      )}
-
-      {tab === 'nb3' && pictureNode && (
-        <div className={styles.inspectorBody} {...panelProps('nb3')}>
-          {variant?.image && <InspectorPreview variant={variant} onOpen={() => openEditor(node.id)} />}
-          <Nb3Panel node={node} apiKey={apiKey} />
+          <EditPanel key={node.id} node={node} apiKey={apiKey} />
         </div>
       )}
 

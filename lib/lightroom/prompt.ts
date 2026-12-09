@@ -12,6 +12,7 @@ import {
   type ExistingLight, type LightHeight, type LightPlace, type LightSource, type LightSpread,
 } from './lights';
 import { hexColorName, kelvinWords } from './color';
+import { buildRetouchInstructionLoose, retouchOp } from '@/lib/pipeline/retouch';
 
 export const GUIDE_LABEL = 'light plan';
 export const REFERENCE_LABEL = 'lighting reference';
@@ -142,4 +143,26 @@ export function buildRelightPrompt(input: RelightPromptInput): RelightPrompt {
   const notes = (input.notes ?? '').trim();
   if (notes) parts.push(/[.!?]$/.test(notes) ? notes : `${notes}.`);
   return { ok: true, prompt: tidy(parts.join(' ')), lights: on };
+}
+
+// ── W9: Quick setup (Retouch "Lighting" merged into Light Room) ─────────────
+
+export type QuickSetupPrompt = { ok: true; prompt: string; setup: string } | { ok: false; error: string };
+
+/**
+ * No light switched on + a Quick setup picked → today's Retouch Lighting prompt
+ * ("Relight the scene with {setup} lighting. {notes}. …"); a wired lighting reference is Image 2.
+ */
+export function buildQuickSetupPrompt(input: { setup?: string; notes?: string; reference?: boolean }): QuickSetupPrompt {
+  const setup = (input.setup ?? '').trim();
+  if (!setup) return { ok: false, error: 'Add at least one light, or pick a quick setup' };
+  const notes = (input.notes ?? '').trim().replace(/[.!?]+$/, '');
+  const base = buildRetouchInstructionLoose(retouchOp('lighting'), { setup, notes });
+  const ref = input.reference ? ' Image 2 is a lighting reference: match its light quality, contrast and colour palette, not its content.' : '';
+  return { ok: true, prompt: tidy(`${base}${ref}`), setup };
+}
+
+/** Which prompt a Light Room run uses: the rig as soon as one light is on, else the quick setup. */
+export function lightRoomUsesQuickSetup(lights: LightSource[], setup: unknown): boolean {
+  return !lights.some((l) => l.on) && typeof setup === 'string' && setup.trim() !== '';
 }

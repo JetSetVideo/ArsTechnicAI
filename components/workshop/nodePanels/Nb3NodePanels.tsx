@@ -14,6 +14,7 @@ import {
   MASK_PARAMS, NB3_NODE_TYPES, estimatePlanUsd, maskStatus, perceiveMaps, planNb3Node, upscaleTarget,
 } from '@/lib/nb3/nodeOps';
 import { EDIT_PRESETS } from '@/lib/nb3/presets';
+import { MODE_PARAMS, fieldLabel, fieldPlaceholder, fieldVisible, legacyColorGradePrompt, modeOf } from '@/lib/nb3/editModes';
 import { formatUsd } from '@/lib/usage/pricing';
 import { activeVariantOf } from '../LayerSystem';
 import { Nb3MaskPainter } from '../Nb3MaskPainter';
@@ -25,6 +26,7 @@ const NO_LAYERS: AssetLayer[] = [];
 
 /** Params hidden for the current values (e.g. "What to segment" only when Segmentation is picked). */
 function visible(type: string, p: ParamDef, params: Record<string, unknown>): boolean {
+  if (!fieldVisible(type, p.id, params)) return false;
   if (type === 'nb3-depth') {
     const maps = perceiveMaps(params);
     if (p.id === 'segmentWhat') return maps.includes('instances');
@@ -33,10 +35,57 @@ function visible(type: string, p: ParamDef, params: Record<string, unknown>): bo
   return true;
 }
 
+/** W9: a node's mode / action as a row of radio chips (Edit · Fix flaws · Add · Remove …). */
+const ModeChips: React.FC<{ type: string; p: ParamDef; params: Record<string, unknown>; onChange: (v: unknown) => void }> = ({ type, p, params, onChange }) => {
+  const current = modeOf(type, params);
+  return (
+    <div className={wf.field} role="radiogroup" aria-label={p.label} data-edit-mode={current} data-nb3-param={p.id}>
+      <span className={wf.fieldLabel}>{p.label}</span>
+      <div className={styles.chipRow}>
+        {(MODE_PARAMS[type]?.values ?? p.options ?? []).map((o) => {
+          const on = o.value === current;
+          return (
+            <button key={o.value} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1}
+              className={`${styles.chip} ${on ? styles.chipOn : ''}`} data-mode-value={o.value}
+              onClick={() => onChange(o.value)}
+              onKeyDown={(e) => {
+                const list = MODE_PARAMS[type]?.values ?? [];
+                const i = list.findIndex((x) => x.value === current);
+                const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+                if (!step || i < 0) return;
+                e.preventDefault();
+                const next = list[(i + step + list.length) % list.length];
+                onChange(next.value);
+                const row = e.currentTarget.parentElement;
+                requestAnimationFrame(() => (row?.querySelector(`[data-mode-value="${next.value}"]`) as HTMLElement | null)?.focus());
+              }}>{o.label}</button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 const Field: React.FC<{ p: ParamDef; value: unknown; onChange: (v: unknown) => void }> = ({ p, value, onChange }) => {
   const id = useId();
   const label = <label className={wf.fieldLabel} htmlFor={id}>{p.label}</label>;
   switch (p.widget) {
+    case 'slider': {
+      const n = Number(value ?? p.default ?? 0);
+      return (
+        <div className={wf.field}>{label}
+          <input id={id} type="range" min={p.min ?? 0} max={p.max ?? 1} step={p.step ?? 0.1} value={Number.isFinite(n) ? n : 0}
+            onChange={(e) => onChange(Number(e.target.value))} data-nb3-param={p.id} aria-valuetext={String(n)} />
+          <small className={styles.note}>{Number.isFinite(n) ? n : ''}</small>
+        </div>
+      );
+    }
+    case 'color':
+      return (
+        <div className={wf.field}>{label}
+          <input id={id} type="color" value={String(value ?? p.default ?? '#000000')} onChange={(e) => onChange(e.target.value)} data-nb3-param={p.id} />
+        </div>
+      );
     case 'textarea':
       return (
         <div className={wf.field}>{label}
@@ -99,9 +148,11 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const srcVariant = srcNode ? activeVariantOf(srcNode) : undefined;
   const srcImage = srcVariant?.image;
   const wiredMask = into('mask').length > 0;
-  const wiredPrompt = into('prompt')
+  const wiredText = (port: string) => into(port)
     .map((e) => { const n = nodes.find((x) => x.id === e.from); return n ? activeVariantOf(n)?.text ?? '' : ''; })
     .filter(Boolean).join('\n');
+  const wiredPrompt = wiredText('prompt');
+  const wiredPalette = node.type === 'color-grade' ? wiredText('palette') : '';
 
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
@@ -123,8 +174,11 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
     : 'none';
   const hasMask = wiredMask || mStatus === 'ok';
   const plan = useMemo(
-    () => planNb3Node(node.type, params, { hasPicture: !!srcImage, hasMask, wiredPrompt }),
-    [node.type, params, srcImage, hasMask, wiredPrompt],
+    () => planNb3Node(node.type, params, {
+      hasPicture: !!srcImage, hasMask, wiredPrompt, width: dims?.w, height: dims?.h,
+      ...(node.type === 'color-grade' ? { legacyPrompt: legacyColorGradePrompt(params, wiredPalette ? { palette: wiredPalette } : {}) } : {}),
+    }),
+    [node.type, params, srcImage, hasMask, wiredPrompt, dims?.w, dims?.h, wiredPalette],
   );
   const usd = estimatePlanUsd(plan);
   const staleBlock = node.type === 'nb3-edit' && params.onlyMasked !== false && !wiredMask && mStatus === 'stale';
@@ -160,7 +214,12 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
 
   const valueOf = (p: ParamDef) => (node.type === 'upscale' && p.id === 'target' ? upscaleTarget(params) : params[p.id] ?? p.default);
   const fields = def.params.filter((p) => visible(node.type, p, params));
-  const main = fields.filter((p) => p.section !== 'Render' && p.section !== 'Brand');
+  const modeParams = fields.filter((p) => p.section === 'Mode');
+  const main = fields.filter((p) => p.section !== 'Render' && p.section !== 'Brand' && p.section !== 'Mode')
+    .map((p) => ({ ...p, label: fieldLabel(node.type, p.id, params, p.label), placeholder: fieldPlaceholder(node.type, p.id, params, p.placeholder) }));
+  const mode = modeOf(node.type, params);
+  const sentPrompt = plan.ok && plan.calls.length === 1 && plan.calls[0].op.kind === 'edit' && (plan.calls[0].mode || !['nb3-edit'].includes(node.type))
+    ? plan.calls[0].op.prompt : undefined;
   const brand = fields.filter((p) => p.section === 'Brand');
   const render = fields.filter((p) => p.section === 'Render');
   const outputs = plan.ok ? plan.calls.reduce((s, c) => s + c.outputs, 0) : 0;
@@ -168,7 +227,7 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const blocked = isRunning || busy || !apiKey || !plan.ok || staleBlock;
 
   return (
-    <div className={styles.nodePanel} data-nb3-node={node.type}>
+    <div className={styles.nodePanel} data-nb3-node={node.type} data-edit-node={node.type} {...(mode ? { 'data-mode': mode } : {})}>
       <div className={wf.nodeSubtitle} style={{ whiteSpace: 'normal' }}>{def.subtitle} · runs on gemini-nano-banana-3 with your Google key</div>
 
       <div className={styles.nodeSource} data-nb3-source>
@@ -206,7 +265,9 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
         </div>
       )}
 
-      {node.type === 'nb3-edit' && (
+      {modeParams.map((p) => <ModeChips key={p.id} type={node.type} p={p} params={params} onChange={(v) => set(p.id, v)} />)}
+
+      {node.type === 'nb3-edit' && mode === 'edit' && (
         <div className={styles.presets} aria-label="Prompt starters">
           {EDIT_PRESETS.map((p) => (
             <button key={p.label} type="button" className={styles.chip} onClick={() => set('prompt', p.text)}>{p.label}</button>
@@ -228,6 +289,13 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
       )}
       {node.type === 'nb3-edit' && hasMask && params.onlyMasked !== false && (params.size === '4K' || params.size === '8K') && (
         <small className={styles.note}>Masked edits run at 2K (the API&apos;s limit for hard masks).</small>
+      )}
+
+      {sentPrompt && (
+        <details className={styles.note} data-edit-prompt>
+          <summary>Prompt sent to Banana 3</summary>
+          <p style={{ whiteSpace: 'pre-wrap', margin: '4px 0 0' }}>{sentPrompt}</p>
+        </details>
       )}
 
       {plan.ok

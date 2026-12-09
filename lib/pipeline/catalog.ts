@@ -18,6 +18,7 @@ import { resizeNodeDefs } from '@/lib/pipeline/nodes/resize';
 import { nb3NodeDefs } from '@/lib/pipeline/nodes/nb3Nodes';
 import { lightRoomNodeDefs } from '@/lib/pipeline/nodes/lightRoom';
 import { cameraAngleNodeDefs } from '@/lib/pipeline/nodes/cameraAngle';
+import { editNodeDefs, PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
 
 const opts = (...values: [string, string][]): ParamOption[] =>
   values.map(([value, label]) => ({ value, label }));
@@ -779,8 +780,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'color-grade': {
     type: 'color-grade', stage: 'visual',
-    title: 'Color Grade', subtitle: 'Look development', icon: 'sliders',
-    execution: 'banana-image-edit',
+    title: 'Color Grade', subtitle: 'Banana 3 · look, balance and colour direction', icon: 'sliders',
+    // W9: Retouch "Color" merged in (direction + mood); runs as a Nano Banana 3 edit (lib/pipeline/runners/editNodes.ts).
+    // The template below still builds the look + balance part, so saved projects grade as before.
+    execution: 'nb3',
     inputs: [
       { id: 'image', label: 'Image', type: 'image' },
       { id: 'palette', label: 'Palette', type: 'palette', optional: true },
@@ -788,6 +791,9 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     outputs: [{ id: 'image', label: 'Image', type: 'image' }],
     promptTemplate: 'Color grade this image: {look} look. Exposure {exposure}, contrast {contrast}, saturation {saturation}, temperature {temperature}, tint {tint}. Shadows toward {shadowColor}, highlights toward {highlightColor}. Film grain {grain}, vignette {vignette}. [[Match this palette: {__input_palette}.]] Keep content identical.',
     params: [
+      { id: 'direction', label: 'Color direction', widget: 'textarea', section: 'Look', default: '',
+        placeholder: 'teal shadows, amber highlights, muted mids — like a cold coastal morning' },
+      { id: 'mood', label: 'Mood', widget: 'select', section: 'Look', default: '', options: [{ value: '', label: 'No mood change' }, ...MOODS] },
       { id: 'look', label: 'Look preset', widget: 'select', section: 'Look', default: 'cinematic-teal-orange', promptable: true,
         options: opts(
           ['cinematic-teal-orange', 'Teal & Orange'], ['bleach-bypass', 'Bleach bypass'],
@@ -804,7 +810,11 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'highlightColor', label: 'Highlight tint', widget: 'color', section: 'Split tone', default: '#ffd9a0', promptable: true },
       { id: 'grain', label: 'Grain', widget: 'slider', section: 'Texture', default: 0.15, min: 0, max: 1, step: 0.05, promptable: true },
       { id: 'vignette', label: 'Vignette', widget: 'slider', section: 'Texture', default: 0.2, min: 0, max: 1, step: 0.05, promptable: true },
+      { id: 'size', label: 'Output', widget: 'select', section: 'Render', default: '2K', options: opts(['1K', '1K'], ['2K', '2K'], ['4K', '4K']) },
+      { id: 'thinking', label: 'Thinking', widget: 'select', section: 'Render', default: 'medium',
+        options: opts(['minimal', 'Minimal (fast)'], ['medium', 'Medium'], ['high', 'High (precise)']) },
     ],
+    tags: ['color', 'colour', 'grade', 'grading', 'look', 'lut', 'mood', 'retouch', 'banana 3', 'nb3'],
   },
 
   // ═══ STAGE 6 — MOTION ════════════════════════════════════════════════════
@@ -1195,12 +1205,19 @@ const NODE_KIT: NodeKit = {
   // (Expand/Resize and Upscale after Key Visual), new types at the end of their stage.
   const external = {
     ...resizeNodeDefs(NODE_KIT), ...nb3NodeDefs(NODE_KIT), ...lightRoomNodeDefs(NODE_KIT), ...cameraAngleNodeDefs(NODE_KIT),
+    ...editNodeDefs(NODE_KIT),
   };
   const ordered: Record<string, PipelineNodeDef> = {};
+  // W9: the 12 picture-edit nodes sit together, in family order, where Color Grade was
+  // (the Add-node menu shows them under one "Edit pictures" heading; the wheel folds them into "Edit ▸").
+  const all: Record<string, PipelineNodeDef> = { ...PIPELINE_NODE_DEFS, ...external };
+  const family = new Set<string>(PICTURE_EDIT_FAMILY);
   for (const [key, def] of Object.entries(PIPELINE_NODE_DEFS)) {
     if (key === 'color-grade') {
-      for (const k of ['image-expand', 'upscale']) if (external[k]) ordered[k] = external[k];
+      if (external['image-expand']) ordered['image-expand'] = external['image-expand'];
+      for (const k of PICTURE_EDIT_FAMILY) if (all[k]) ordered[k] = all[k];
     }
+    if (family.has(key)) continue;
     ordered[key] = def;
   }
   for (const [key, def] of Object.entries(external)) if (!ordered[key]) ordered[key] = def;

@@ -8,13 +8,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { Nb3Request } from './client';
-import { validateOp, type Nb3Background, type Nb3Size, type Nb3Thinking, type PerceiveMode } from './ops';
+import { closestAspectRatio, validateOp, type Nb3Background, type Nb3Size, type Nb3Thinking, type PerceiveMode } from './ops';
 import { estimateUsd } from './estimate';
+import { colorGradePrompt, editInstruction, isEditNodeType, modeOf } from './editModes';
 
 export const NB3_NODE_TYPES = ['nb3-edit', 'nb3-layers', 'nb3-cutout', 'nb3-svg', 'nb3-depth', 'upscale'] as const;
 export type Nb3NodeType = (typeof NB3_NODE_TYPES)[number];
 
 export const isNb3NodeType = (t: string): t is Nb3NodeType => (NB3_NODE_TYPES as readonly string[]).includes(t);
+
+/** W9: every node type planNb3Node can plan (the six NB3 nodes + the Edit family's NB3-edit nodes). */
+export const NB3_PLANNED_TYPES = [...NB3_NODE_TYPES, 'edit-time-weather', 'edit-character', 'edit-restyle', 'color-grade'] as const;
+export const isNb3PlannedType = (t: string): boolean => isNb3NodeType(t) || isEditNodeType(t) || t === 'color-grade';
 
 /** Node params that hold the painted mask (not declared as form params: the panel owns them). */
 export const MASK_PARAMS = { url: 'maskUrl', size: 'maskSize', for: 'maskFor' } as const;
@@ -30,6 +35,8 @@ export interface Nb3Call {
   /** Pictures this call returns (for the estimate). */
   outputs: number;
   perceive?: PerceiveMode;
+  /** W9: the node's mode / action when not the default (stamped as meta.mode). */
+  mode?: string;
 }
 
 export type Nb3Plan = { ok: true; calls: Nb3Call[] } | { ok: false; error: string };
@@ -41,6 +48,20 @@ export interface PlanContext {
   hasMask?: boolean;
   /** Text wired into the `prompt` port. */
   wiredPrompt?: string;
+  /** Pixel size of the wired picture, when known (W9 modes keep its shape / pick its size tier). */
+  width?: number;
+  height?: number;
+  /** Color Grade: the look + balance prompt built from its template (catalog buildPrompt). */
+  legacyPrompt?: string;
+}
+
+/** Size tier closest to a picture's long side ("enhance detail" keeps the size). */
+export function sizeTierOf(w?: number, h?: number): Nb3Size {
+  const long = Math.max(w ?? 0, h ?? 0);
+  if (!long) return '2K';
+  if (long <= 1200) return '1K';
+  if (long <= 2400) return '2K';
+  return '4K';
 }
 
 const SIZES: Nb3Size[] = ['1K', '2K', '4K', '8K'];
@@ -109,7 +130,7 @@ const DUMMY = { mime: 'image/png', data: 'AA==' };
 
 /** The calls a node of `type` makes with `params`, validated exactly as /api/nb3/run will. */
 export function planNb3Node(type: string, params: Record<string, unknown>, ctx: PlanContext): Nb3Plan {
-  if (!isNb3NodeType(type)) return { ok: false, error: `${type} is not a Nano Banana 3 node` };
+  if (!isNb3PlannedType(type)) return { ok: false, error: `${type} is not a Nano Banana 3 node` };
   const wired = ctx.wiredPrompt?.trim() ?? '';
   const own = str(params.prompt).trim();
   const prompt = [own, wired].filter(Boolean).join('\n');
@@ -119,7 +140,36 @@ export function planNb3Node(type: string, params: Record<string, unknown>, ctx: 
   }
 
   const calls: Nb3Call[] = [];
-  switch (type) {
+  // W9: Retouch-derived modes + the Edit family are NB3 `edit` calls with Retouch's wording.
+  const mode = modeOf(type, params);
+  const instr = type === 'color-grade'
+    ? { ok: true as const, label: 'Color grade', prompt: colorGradePrompt(params, ctx.legacyPrompt ?? '') }
+    : editInstruction(type, params);
+  if (instr) {
+    if (!instr.ok) return { ok: false, error: instr.error };
+    const text = [instr.prompt, type === 'color-grade' ? '' : wired].filter(Boolean).join('\n');
+    const isEdit = type === 'nb3-edit';
+    const enhance = type === 'upscale';
+    const op: Nb3Request = {
+      kind: 'edit', prompt: text,
+      size: enhance ? sizeTierOf(ctx.width, ctx.height) : sizeOf(params.size, '2K'),
+      thinking: thinkOf(params.thinking, type === 'nb3-depth' ? 'high' : 'medium'),
+    };
+    if (instr.background) op.background = instr.background;
+    else if (isEdit && ['transparent', 'opaque'].includes(str(params.background))) op.background = str(params.background) as Nb3Background;
+    if (isEdit) {
+      const colors = hexColors(params.brandColors);
+      if (colors.length) op.brandColors = colors;
+      if (str(params.fontStyle).trim()) op.fontStyle = str(params.fontStyle).trim();
+    }
+    const useMask = isEdit && params.onlyMasked !== false && !!ctx.hasMask;
+    if (useMask && op.size !== '1K') op.size = '2K';
+    if (!useMask && ctx.width && ctx.height) op.aspectRatio = closestAspectRatio(ctx.width, ctx.height) as Nb3Request['aspectRatio'];
+    calls.push({
+      op, label: useMask ? `${instr.label} (masked)` : instr.label, useMask, noImage: false, outputs: 1,
+      ...(mode && mode !== MODE_DEFAULT[type] ? { mode } : {}),
+    });
+  } else switch (type) {
     case 'nb3-edit': {
       const op: Nb3Request = {
         kind: 'edit', size: sizeOf(params.size, '2K'), thinking: thinkOf(params.thinking, 'medium'),
@@ -185,6 +235,8 @@ export function planNb3Node(type: string, params: Record<string, unknown>, ctx: 
   }
   return { ok: true, calls };
 }
+
+const MODE_DEFAULT: Record<string, string> = { 'nb3-edit': 'edit', upscale: 'upscale', 'nb3-cutout': 'cutout', 'nb3-depth': 'maps' };
 
 /** USD estimate of a whole plan (sum of its calls). */
 export function estimatePlanUsd(plan: Nb3Plan): number {

@@ -22,23 +22,32 @@ export const nb3NodeDefs: NodeDefBuilder = (kit) => {
     { id: 'fontStyle', label: 'Font style', widget: 'text', section: 'Brand', default: '', placeholder: 'geometric sans, bold, all caps…' },
   ];
   const image = { id: 'image', label: 'Image', type: 'image' as const };
+  // W9: mode params (section 'Mode', rendered as chips; first option = the default = today's behaviour)
+  // + Retouch-derived fields that use Retouch's own field ids (lib/nb3/editModes.ts).
+  const mode = (id: string, label: string, ...values: [string, string][]): ParamDef => ({
+    id, label, widget: 'select', section: 'Mode', default: values[0][0], options: kit.opts(...values),
+  });
 
   return {
     'nb3-edit': {
       type: 'nb3-edit', stage: 'visual',
-      title: 'Masked Edit', subtitle: 'Banana 3 · paint what changes, the rest stays pixel-exact', icon: 'wand',
+      title: 'Edit a part', subtitle: 'Banana 3 · edit, fix, add or remove · a mask keeps the rest', icon: 'wand',
       execution: 'nb3',
       inputs: [image, { id: 'mask', label: 'Mask', type: 'mask', optional: true }, { id: 'prompt', label: 'Prompt', type: 'text', optional: true }],
       outputs: [{ id: 'image', label: 'Image', type: 'image' }],
       params: [
+        mode('action', 'Action', ['edit', 'Edit'], ['fix', 'Fix flaws'], ['add', 'Add'], ['remove', 'Remove']),
         { id: 'prompt', label: 'What should change', widget: 'textarea', section: 'Edit', default: '', placeholder: 'Replace the mug with a matte terracotta one…' },
+        { id: 'what', label: 'What', widget: 'textarea', section: 'Edit', default: '', placeholder: 'blurry hand, banding in the sky… / a brass telescope / the power lines' },
+        { id: 'where', label: 'Where', widget: 'text', section: 'Edit', default: '', placeholder: 'lower-left foreground' },
+        { id: 'strength', label: 'Strength', widget: 'slider', section: 'Edit', default: 0.6, min: 0.2, max: 1, step: 0.1 },
         { id: 'onlyMasked', label: 'Only the painted area', widget: 'toggle', section: 'Edit', default: true },
         { id: 'background', label: 'Background', widget: 'select', section: 'Edit', default: 'auto',
           options: kit.opts(['auto', 'Auto'], ['transparent', 'Transparent PNG'], ['opaque', 'Opaque']) },
         ...brand,
         size('2K'), thinking('medium'),
       ],
-      tags: ['nb3', 'banana3', 'edit', 'mask', 'inpaint'],
+      tags: ['nb3', 'banana3', 'edit', 'mask', 'inpaint', 'retouch', 'fix', 'add object', 'remove', 'erase'],
     },
     'nb3-layers': {
       type: 'nb3-layers', stage: 'visual',
@@ -57,18 +66,20 @@ export const nb3NodeDefs: NodeDefBuilder = (kit) => {
     },
     'nb3-cutout': {
       type: 'nb3-cutout', stage: 'visual',
-      title: 'Cut Out', subtitle: 'Banana 3 · objects on transparent PNGs', icon: 'scissors',
+      title: 'Cut out & background', subtitle: 'Banana 3 · cut objects out, replace or remove the background', icon: 'scissors',
       execution: 'nb3',
       inputs: [image],
       outputs: [{ id: 'image', label: 'Image', type: 'image' }],
       params: [
+        mode('mode', 'Mode', ['cutout', 'Cut out objects'], ['replace-bg', 'Replace background'], ['remove-bg', 'Remove background']),
+        { id: 'bg', label: 'New background', widget: 'textarea', section: 'Cut out', default: '', placeholder: 'a stormy harbor at blue hour' },
         { id: 'objects', label: 'Objects to cut out (one per line)', widget: 'textarea', section: 'Cut out', default: '',
           placeholder: 'the red espresso machine\nthe potted plant' },
         { id: 'placement', label: 'Placement', widget: 'select', section: 'Cut out', default: 'in-place',
           options: kit.opts(['in-place', 'Keep original position'], ['centered', 'Centred sticker / catalogue']) },
         size('2K'),
       ],
-      tags: ['nb3', 'banana3', 'cutout', 'transparent'],
+      tags: ['nb3', 'banana3', 'cutout', 'transparent', 'background', 'remove background', 'replace background'],
     },
     'nb3-svg': {
       type: 'nb3-svg', stage: 'visual',
@@ -86,33 +97,41 @@ export const nb3NodeDefs: NodeDefBuilder = (kit) => {
     },
     'nb3-depth': {
       type: 'nb3-depth', stage: 'visual',
-      title: 'Depth & Maps', subtitle: 'Banana 3 · depth, normals, segmentation', icon: 'eye',
+      title: 'Depth & focus', subtitle: 'Banana 3 · depth / normal / segment maps, or refocus with a new depth of field', icon: 'eye',
       execution: 'nb3',
       inputs: [image],
       outputs: [{ id: 'image', label: 'Image', type: 'image' }],
       params: [
+        mode('mode', 'Mode', ['maps', 'Maps'], ['refocus', 'Refocus']),
         { id: 'maps', label: 'Maps (one version each)', widget: 'multiselect', section: 'Maps', default: ['depth'],
           options: kit.opts(['depth', 'Metric depth'], ['normals', 'Surface normals'], ['instances', 'Segmentation']) },
         { id: 'prompt', label: 'Extra guidance (depth / normals)', widget: 'text', section: 'Maps', default: '', placeholder: 'treat the window glass as opaque' },
         { id: 'segmentWhat', label: 'What to segment', widget: 'text', section: 'Maps', default: '', placeholder: 'each person and each car' },
+        { id: 'subject', label: 'Focus on', widget: 'text', section: 'Maps', default: '', placeholder: 'her eyes, the key on the table…' },
+        { id: 'dof', label: 'Depth of field', widget: 'select', section: 'Maps', default: 'shallow',
+          options: kit.opts(['razor-thin', 'Razor thin (macro)'], ['shallow', 'Shallow (portrait bokeh)'], ['medium', 'Medium'], ['deep', 'Deep focus (everything sharp)']) },
+        { id: 'bokeh', label: 'Bokeh style', widget: 'select', section: 'Maps', default: 'creamy',
+          options: kit.opts(['creamy', 'Creamy smooth'], ['swirly', 'Swirly vintage'], ['anamorphic', 'Anamorphic oval'], ['busy', 'Busy / nervous']) },
         size('2K'), thinking('high'),
       ],
-      tags: ['nb3', 'banana3', 'depth', 'normals', 'segmentation'],
+      tags: ['nb3', 'banana3', 'depth', 'normals', 'segmentation', 'focus', 'refocus', 'bokeh', 'depth of field'],
     },
     // Retargeted (P-dp-5): was a banana2 prompt "upscale"; now Nano Banana 3 direct upsampling.
     // Saved projects keep `factor` (1.5/2 → 2K, 4 → 4K: lib/nb3/nodeOps.ts upscaleTarget); the old
     // detailBoost/sharpen/denoise/faceRestore params are ignored.
     'upscale': {
       type: 'upscale', stage: 'visual',
-      title: 'Upscale', subtitle: 'Banana 3 · true 2K / 4K / 8K', icon: 'maximize',
+      title: 'Upscale & enhance', subtitle: 'Banana 3 · true 2K / 4K / 8K, or more detail at the same size', icon: 'maximize',
       execution: 'nb3',
       inputs: [image],
       outputs: [{ id: 'image', label: 'Image', type: 'image' }],
       params: [
+        mode('mode', 'Mode', ['upscale', 'Upscale'], ['enhance', 'Enhance detail']),
         { id: 'target', label: 'Target resolution', widget: 'select', section: 'Upscale', default: '2K',
           options: kit.opts(['2K', '2K'], ['4K', '4K'], ['8K', '8K (needs a ≥2K source)']) },
+        { id: 'strength', label: 'Boost', widget: 'slider', section: 'Upscale', default: 0.5, min: 0.1, max: 1, step: 0.1 },
       ],
-      tags: ['nb3', 'banana3', 'upscale', 'resolution'],
+      tags: ['nb3', 'banana3', 'upscale', 'resolution', 'enhance', 'detail', 'sharpen'],
     },
   };
 };

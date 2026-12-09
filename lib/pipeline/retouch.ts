@@ -155,3 +155,35 @@ export function buildRetouchInstruction(op: RetouchOp, values: Record<string, st
   }
   return out.replace(/\s{2,}/g, ' ').trim();
 }
+
+// ── W9 (additive): the Edit node family reuses these exact wordings ─────────
+
+/** The closing "keep everything else" sentence most ops end with. */
+export const RETOUCH_PRESERVE = PRESERVE;
+
+export function retouchOp(id: string): RetouchOp {
+  const op = RETOUCH_OPS.find((o) => o.id === id);
+  if (!op) throw new Error(`Unknown retouch op ${id}`);
+  return op;
+}
+
+/**
+ * Same wording as buildRetouchInstruction, but a sentence whose placeholder value is empty is
+ * dropped ("{notes}." with no notes, "Overall {mood} mood." with no mood) instead of leaving ". .".
+ */
+export function buildRetouchInstructionLoose(op: RetouchOp, values: Record<string, string | number | undefined>): string {
+  const sentences = op.template.split(/(?<=\.)\s+/);
+  const kept = sentences.filter((s) => op.fields.every((f) => {
+    if (!s.includes(`{${f.id}}`)) return true;
+    const v = values[f.id];
+    return v !== undefined && String(v).trim() !== '';
+  }));
+  let out = kept.join(' ');
+  for (const f of op.fields) out = out.split(`{${f.id}}`).join(String(values[f.id] ?? f.default ?? '').trim());
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+/** Instruction without the closing PRESERVE sentence (to join two ops and say it once). */
+export function withoutPreserve(text: string): string {
+  return text.split(PRESERVE).join('').replace(/\s{2,}/g, ' ').trim();
+}

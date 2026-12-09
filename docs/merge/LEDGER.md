@@ -884,3 +884,18 @@ satisfaction.
   tsc 423.
 - **Open**  Folded decks are a fixed 332 px wide (titles truncate at overview zoom); plates grow only on drop; port
   toggles count as undo steps; empty canvas save is refused by save.ts so a fully cleared canvas comes back on reload.
+
+## W9 — One "Edit" tab; every picture tool is a node (2026-12-09)
+
+- **What**  The inspector's Retouch (13 tools, banana2) and Banana 3 (6 tools) tabs are merged into one **Edit** tab:
+  12 tools in 4 groups (Fix & change · Light & camera · Look · Layers & export), quick run on the active picture plus
+  **Make a node** (wired after the node, values + painted mask carried). The 19 tools collapse into 12 nodes, all
+  listed in Add node ("Edit pictures") and the wheel (Visuals → Edit ▸, which absorbs Banana 3 ▸ and Light & cam ▸):
+  Edit a part (edit/fix/add/remove) · Light Room (+ 18 quick setups) · Camera Angle · Color Grade (now NB3) ·
+  Upscale & enhance · Cut out & background · Depth & focus (maps/refocus) · Time & weather (new) ·
+  Character & expression (new) · Restyle (new) · Split layers · Layered SVG. Old params and stored tab ids still work.
+- **Who / How**  Lanes nodes (pipeline engineer) and tab (interaction designer), browser walks with mocked AI, screenshots
+  in `artifacts/w9-edit/`. Brief + handoffs: `docs/w9-edit/`.
+- **Result**  vitest 83 files / 1377; tsc 423.
+- **Open**  Quick run of Fix flaws / Add / Remove still uses banana2 without a mask (the node uses NB3 + mask);
+  wheel child column can sit ~5 px past the canvas left edge when opened near it; `NodeDeck.tsx` keeps an unused Retouch tab.

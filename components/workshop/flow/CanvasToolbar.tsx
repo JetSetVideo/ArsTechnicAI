@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES, STAGE_ORDER, nodesForStage } from '@/lib/pipeline/catalog';
+import { PICTURE_EDIT_FAMILY, PICTURE_EDIT_FAMILY_LABEL } from '@/lib/pipeline/nodes/editNodes';
 import type { PipelineStageId } from '@/types/pipeline';
 import { formatShortcut } from '@/lib/shortcuts';
 import { BUTTON_ZOOM_STEP } from '@/lib/canvas/gestures';
@@ -57,7 +58,7 @@ function CanvasAddMenu({ stageColor, laneStages, onAddNode }: {
             const stage = STAGES[stageId];
             const groupMatch = !q || `${stage.title} ${stage.tagline}`.toLowerCase().includes(q);
             const defs = nodesForStage(stageId).filter((def) => (
-              !q || groupMatch || `${def.title} ${def.subtitle}`.toLowerCase().includes(q)
+              !q || groupMatch || `${def.title} ${def.subtitle} ${(PICTURE_EDIT_FAMILY as readonly string[]).includes(def.type) ? PICTURE_EDIT_FAMILY_LABEL : ''}`.toLowerCase().includes(q)
             ));
             if (q && !groupMatch && defs.length === 0) return null;
             const opened = openStages.includes(stageId) || laneStages.includes(stageId);
@@ -77,9 +78,17 @@ function CanvasAddMenu({ stageColor, laneStages, onAddNode }: {
                   </span>
                   <span className={styles.addMenuOpen}>{opened ? 'On canvas' : 'Add group'}</span>
                 </button>
-                {defs.map((def) => (
+                {defs.map((def, i) => (
+                  <React.Fragment key={def.type}>
+                  {/* W9: the 12 picture-edit nodes sit together under one heading. */}
+                  {(PICTURE_EDIT_FAMILY as readonly string[]).includes(def.type)
+                    && !(PICTURE_EDIT_FAMILY as readonly string[]).includes(defs[i - 1]?.type ?? '') && (
+                    <div role="presentation" className={styles.addMenuItemSub} data-add-family="edit"
+                      style={{ padding: '8px 10px 2px', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 600 }}>
+                      {PICTURE_EDIT_FAMILY_LABEL}
+                    </div>
+                  )}
                   <button
-                    key={def.type}
                     type="button"
                     role="menuitem"
                     className={styles.addMenuItem}
@@ -91,6 +100,7 @@ function CanvasAddMenu({ stageColor, laneStages, onAddNode }: {
                       <span className={styles.addMenuItemSub}>{def.subtitle}</span>
                     </span>
                   </button>
+                  </React.Fragment>
                 ))}
               </div>
             );

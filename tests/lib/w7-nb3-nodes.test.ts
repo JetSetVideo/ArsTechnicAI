@@ -60,7 +60,8 @@ describe('catalog: NB3 node types', () => {
       expect(def.subtitle.startsWith('Banana 3 ·')).toBe(true);
     }
     expect(PIPELINE_NODE_DEFS['image-edit']).toBeTruthy(); // AI Edit unchanged
-    expect(PIPELINE_NODE_DEFS.upscale.params.map((p) => p.id)).toEqual(['target']);
+    // W9: + mode (upscale | enhance, default upscale = W7 behaviour) and the enhance Boost.
+    expect(PIPELINE_NODE_DEFS.upscale.params.map((p) => p.id)).toEqual(['mode', 'target', 'strength']);
   });
   it('registers a runner for every NB3 type', () => {
     for (const t of NB3_NODE_TYPES) expect(runnerFor(t), t).toBeTypeOf('function');

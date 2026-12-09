@@ -4,3 +4,4 @@ import './nb3';
 import './lightRoom';
 import './cameraAngle';
 import './resize';
+import './editNodes';

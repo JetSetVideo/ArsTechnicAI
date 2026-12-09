@@ -1,0 +1,87 @@
+/* W9 inspector "Edit" tab — grouped picture-edit tools. Fits the 312 px inspector (body ≈ 294 px): 3 columns, no
+   horizontal scroll; workshop look (dark chips, stage-colour accent). */
+
+.edit { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+
+.empty,
+.note { margin: 4px 0; font-size: 0.64rem; line-height: 1.45; color: #8d8da6; }
+.note b { color: #c9c9dc; font-weight: 600; }
+
+.group { margin: 4px 0 2px; min-width: 0; }
+.groupTitle {
+  margin: 0 0 5px;
+  font-size: 0.58rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--stage-color, #8b8bff);
+}
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 54px;
+  padding: 8px 4px 7px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  color: #c4c4dc;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.tool:hover {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--stage-color, #8b8bff) 60%, transparent);
+  background: color-mix(in srgb, var(--stage-color, #8b8bff) 14%, transparent);
+}
+.tool:focus-visible,
+.back:focus-visible,
+.mode:focus-visible { outline: 2px solid var(--stage-color, #8b8bff); outline-offset: 1px; }
+.toolName {
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.srOnly {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+.back {
+  display: inline-flex; align-items: center; gap: 3px; align-self: flex-start;
+  border: none; background: transparent; color: #8a8aa2;
+  font-size: 0.62rem; padding: 2px 0; cursor: pointer; border-radius: 4px;
+}
+.back:hover { color: #fff; }
+.header { display: flex; align-items: center; gap: 7px; color: var(--stage-color, #8b8bff); }
+.title { margin: 0; font-size: 0.76rem; font-weight: 700; color: #f0f0fa; }
+.hint { margin: 0 0 4px; font-size: 0.62rem; color: #8d8da6; line-height: 1.4; }
+
+.modes {
+  display: flex; gap: 2px; margin: 0 0 8px; padding: 2px;
+  border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(0, 0, 0, 0.25);
+}
+.mode {
+  flex: 1 1 0; min-width: 0;
+  padding: 5px 4px; border-radius: 6px; border: none;
+  background: transparent; color: #9a9ab2;
+  font-size: 0.64rem; font-weight: 600; line-height: 1.2; text-align: center; cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.mode:hover { color: #fff; background: rgba(255, 255, 255, 0.05); }
+.mode[aria-checked='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--stage-color, #00d4aa) 30%, rgb(34, 34, 40));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stage-color, #00d4aa) 70%, transparent);
+}
+
+.form { min-width: 0; }
+.form textarea, .form input, .form select { max-width: 100%; box-sizing: border-box; }

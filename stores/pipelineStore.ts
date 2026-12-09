@@ -43,7 +43,8 @@ import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 
 export { nodeSize };
-export type InspectorTabId = 'params' | 'retouch' | 'nb3' | 'layers' | 'info';
+/** 'retouch' and 'nb3' are old ids (merged into 'edit' in W9); still accepted and opened as Edit. */
+export type InspectorTabId = 'params' | 'edit' | 'retouch' | 'nb3' | 'layers' | 'info';
 
 // ── Auto-layout constants (stage lanes → horizontal; slots → vertical) ──────
 export const LANE_WIDTH = 324;

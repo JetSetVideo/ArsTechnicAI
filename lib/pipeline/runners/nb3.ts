@@ -7,8 +7,9 @@
 // = full-canvas image layers), a cut-out returns one version per object, Depth & Maps one per map.
 import { registerRunner, type LineageRef, type NodeRunner, type RunContext } from '@/lib/pipeline/runners';
 import { asDataUrl, createLayer } from '@/lib/pipeline/layers';
-import { buildBaseAndMask, callNb3, maskToCanvas } from '@/lib/nb3/client';
+import { buildBaseAndMask, callNb3, maskToCanvas, pictureSize } from '@/lib/nb3/client';
 import { MASK_PARAMS, NB3_NODE_TYPES, maskStatus, planNb3Node, type Nb3Call } from '@/lib/nb3/nodeOps';
+import { legacyColorGradePrompt, modeOf } from '@/lib/nb3/editModes';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 
@@ -17,6 +18,8 @@ export interface Nb3RunnerDeps {
   /** Base + binary hard mask (same size, PNG data URLs); null when the mask has no editable pixel. */
   prepareMask: (pictureSrc: string, maskSrc: string) => Promise<{ base: string; mask: string } | null>;
   toDataUrl: (src: string) => Promise<string>;
+  /** Pixel size of a picture whose size the wire did not carry (W9 "enhance detail" keeps the size). */
+  measure?: (src: string) => Promise<{ w: number; h: number }>;
 }
 
 export const defaultNb3Deps: Nb3RunnerDeps = {
@@ -27,6 +30,7 @@ export const defaultNb3Deps: Nb3RunnerDeps = {
     return built ? { base: built.base, mask: built.mask } : null;
   },
   toDataUrl: (src) => asDataUrl(src),
+  measure: (src) => pictureSize(src),
 };
 
 export const STALE_MASK_ERROR = 'Mask is for a different picture — repaint it (Paint mask) or clear it.';
@@ -39,6 +43,7 @@ function addResult(ctx: RunContext, type: string, call: Nb3Call, result: Nb3Resu
     ...(op.prompt ? { prompt: op.prompt } : {}),
     ...(call.perceive ? { perceive: call.perceive } : {}),
     ...(op.kind === 'upscale' ? { target: op.size } : {}),
+    ...(call.mode ? { mode: call.mode } : {}),
   };
   const base = { paramsSnapshot: { ...ctx.node.params, __prompt: op.prompt ?? call.label }, from };
 
@@ -85,13 +90,21 @@ export function makeNb3Runner(type: string, deps: Nb3RunnerDeps = defaultNb3Deps
     if (type === 'nb3-edit' && wantsMask && !wiredMask && painted === 'stale') throw new Error(STALE_MASK_ERROR);
     const hasMask = !!wiredMask || painted === 'ok';
 
-    const plan = planNb3Node(type, params, { hasPicture: !!pic, hasMask, wiredPrompt: ctx.texts.prompt });
+    let width = pic?.width;
+    let height = pic?.height;
+    if (pic && !(width && height) && type === 'upscale' && modeOf(type, params) === 'enhance' && deps.measure) {
+      const m = await deps.measure(pic.src).catch(() => null);
+      if (m) { width = m.w; height = m.h; }
+    }
+    const legacyPrompt = type === 'color-grade' ? legacyColorGradePrompt(params, ctx.texts) : undefined;
+    const plan = planNb3Node(type, params, { hasPicture: !!pic, hasMask, wiredPrompt: ctx.texts.prompt, width, height, legacyPrompt });
     if (!plan.ok) throw new Error(plan.error);
     if (!ctx.apiKey) throw new Error('Add your Google API key in Settings → AI Provider first.');
 
     const from: LineageRef[] = [];
     if (pic) from.push({ nodeId: pic.nodeId, variantId: pic.variantId, port: 'image' });
     if (wiredMask) from.push({ nodeId: wiredMask.nodeId, variantId: wiredMask.variantId, port: 'mask' });
+    for (const p of ctx.pictures) if (p.port !== 'image' && p.port !== 'mask') from.push({ nodeId: p.nodeId, variantId: p.variantId, port: p.port });
     const title = pic?.title ?? 'Picture';
 
     let made = 0;

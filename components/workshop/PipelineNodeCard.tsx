@@ -7,7 +7,7 @@ import {
   GalleryHorizontal, ImagePlus, Wand2, Maximize, SlidersHorizontal, FileVideo,
   Move, Gauge, Anchor, FileAudio, Mic, Waves, ClipboardCheck, Captions, Type,
   Heading, Proportions, Cog, GalleryThumbnails, Sliders, FlaskConical, Pencil, Boxes,
-  Maximize2, Minimize2, Lamp, Rotate3d, Scissors, PenTool, Eye, type LucideIcon,
+  Maximize2, Minimize2, Lamp, Rotate3d, Scissors, PenTool, Eye, CloudSun, Brush, type LucideIcon,
 } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES, linkCandidates, portsCompatible } from '@/lib/pipeline/catalog';
@@ -54,6 +54,8 @@ const ICONS: Record<string, LucideIcon> = {
   clock: Clock, plus: Plus, moon: Moon,
   // W7 node types (D4-D6): Light Room, Camera Angle, NB3 layers / cut-out / SVG / depth, NB3 edit.
   lamp: Lamp, 'rotate-3d': Rotate3d, layers: Layers, scissors: Scissors, 'pen-tool': PenTool, eye: Eye,
+  // W9 Edit family: Time & weather, Restyle (Character & expression uses `user`).
+  'cloud-sun': CloudSun, brush: Brush,
 };
 
 /** W7 D9: say why a wire was refused, as a toast. */

@@ -1,13 +1,24 @@
 /**
  * W7 D11 — which inspector tabs a node gets (P-ux-4 ≡ P-graph-6 ≡ P-critic-2b). Pure, no React.
  *
- * Picture tools (Retouch / Banana 3 / Layers) only on nodes whose output is a picture (`image` | `image-set`);
+ * Picture tools (Edit / Layers) only on nodes whose output is a picture (`image` | `image-set`);
  * every other node gets Params · Versions · Info. The tab id `layers` is kept for the store (`inspectorTab`),
  * only its label changes.
+ *
+ * W9: Retouch + Banana 3 merged into ONE tab `edit`. The old ids `retouch` / `nb3` (store value, saved state, code
+ * calling openInspectorTab) are LEGACY aliases that land on `edit` (`effectiveTab` / `canonicalTab`).
  */
 import type { PipelineNodeDef } from '@/types/pipeline';
 
-export type InspectorTab = 'params' | 'retouch' | 'nb3' | 'layers' | 'info';
+export type InspectorTab = 'params' | 'edit' | 'layers' | 'info';
+/** Tab ids from before W9 — still accepted as input, never offered. */
+export type LegacyInspectorTab = 'retouch' | 'nb3';
+export const LEGACY_TABS: Record<LegacyInspectorTab, InspectorTab> = { retouch: 'edit', nb3: 'edit' };
+
+/** Any stored/requested tab id → today's id (`retouch` / `nb3` → `edit`; unknown ids pass through). */
+export function canonicalTab(id: string): string {
+  return (LEGACY_TABS as Record<string, InspectorTab>)[id] ?? id;
+}
 
 export interface TabSpec {
   id: InspectorTab;
@@ -34,16 +45,16 @@ export function inspectorTabsFor(
   }
   return [
     first,
-    { id: 'retouch', label: 'Retouch', hint: 'Retouch the active picture (banana2)' },
-    { id: 'nb3', label: 'Banana 3', hint: 'Nano Banana 3: edit only a painted part, split into layers, cut out, upscale to 8K, layered SVG' },
+    { id: 'edit', label: 'Edit', hint: 'Edit the active picture: 12 tools (fix, relight, camera, look, layers…) — run once here or make a node' },
     { id: 'layers', label: 'Layers', hint: 'Versions, overlay layers and linked assets' },
     { id: 'info', label: 'Info', hint: 'Version info and lineage' },
   ];
 }
 
-/** Tab to show when the stored tab is not offered on this node (e.g. Retouch remembered from a picture node). */
-export function effectiveTab(tabs: TabSpec[], stored: InspectorTab): InspectorTab {
-  return tabs.some((t) => t.id === stored) ? stored : 'params';
+/** Tab to show: the stored one (legacy ids mapped) when offered on this node, else Params (e.g. Edit remembered from a picture node). */
+export function effectiveTab(tabs: TabSpec[], stored: InspectorTab | LegacyInspectorTab | string): InspectorTab {
+  const id = canonicalTab(stored);
+  return tabs.find((t) => t.id === id)?.id ?? 'params';
 }
 
 /** Roving focus inside a tablist (WAI-ARIA APG): ←/→ wrap, Home/End jump. Returns null for other keys. */
