@@ -172,7 +172,7 @@ function saveProjectFileStateRaw(projectId: string, snapshot: SavedProjectFileSt
  * one base64 photo there threw QuotaExceededError on import. null = server
  * unavailable; the caller then keeps only a thumbnail.
  */
-async function uploadImportedPicture(file: File): Promise<string | null> {
+export async function uploadImportedPicture(file: File): Promise<string | null> {
   try {
     const resp = await fetch('/api/import/picture', {
       method: 'POST',

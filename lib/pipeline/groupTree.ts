@@ -6,7 +6,7 @@
 // rebuilt from the nodes alone and saves / undoes like any node edit. Pure functions.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { CLUSTER_GAP_MIN_X, CLUSTER_GAP_MIN_Y, CLUSTER_PAD_TOP, CLUSTER_PAD_X, CLUSTER_PAD_BOTTOM, plateAround, ensureFrameContains, type ClusterRect } from '@/lib/pipeline/clusterLayout';
+import { CLUSTER_GAP_MIN_X, CLUSTER_GAP_MIN_Y, CLUSTER_HEADER, CLUSTER_PAD_TOP, CLUSTER_PAD_X, CLUSTER_PAD_BOTTOM, plateAround, ensureFrameContains, type ClusterRect } from '@/lib/pipeline/clusterLayout';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import type { GroupInfo, GroupLayout, PipelineNode } from '@/types/pipeline';
 
@@ -18,7 +18,7 @@ export function chainOf(node: PipelineNode): GroupInfo[] {
   if (node.clusterId) {
     out.push({
       id: node.clusterId, title: node.clusterTitle, icon: node.clusterIcon, frame: node.clusterFrame,
-      collapsed: node.clusterCollapsed, layout: node.clusterLayout,
+      collapsed: node.clusterCollapsed, layout: node.clusterLayout, portsOpen: node.clusterPortsOpen,
     });
   }
   return out;
@@ -27,7 +27,7 @@ export function chainOf(node: PipelineNode): GroupInfo[] {
 /** Writes a chain back: last entry → cluster* fields, the rest → clusterParents. */
 export function withChain(node: PipelineNode, chain: GroupInfo[]): PipelineNode {
   const {
-    clusterId: _a, clusterTitle: _b, clusterIcon: _c, clusterFrame: _d, clusterCollapsed: _e, clusterLayout: _f, clusterParents: _g,
+    clusterId: _a, clusterTitle: _b, clusterIcon: _c, clusterFrame: _d, clusterCollapsed: _e, clusterLayout: _f, clusterParents: _g, clusterPortsOpen: _h,
     ...rest
   } = node;
   if (chain.length === 0) return { ...rest, inLane: false, x: node.x, y: node.y };
@@ -40,6 +40,7 @@ export function withChain(node: PipelineNode, chain: GroupInfo[]): PipelineNode 
     ...(inner.frame ? { clusterFrame: inner.frame } : {}),
     ...(inner.collapsed ? { clusterCollapsed: true } : {}),
     ...(inner.layout && inner.layout !== 'free' ? { clusterLayout: inner.layout } : {}),
+    ...(inner.portsOpen ? { clusterPortsOpen: true } : {}),
     ...(chain.length > 1 ? { clusterParents: chain.slice(0, -1) } : {}),
   };
 }
@@ -99,6 +100,13 @@ const boxOf = (n: PipelineNode): ClusterRect => {
   return { x: n.x ?? 0, y: n.y ?? 0, w: s.w, h: s.h };
 };
 
+/** The box a group occupies inside its parent: its frame, or its folded deck when folded. */
+function drawnBox(e: GroupNodeInfo): ClusterRect {
+  if (!e.info.collapsed) return e.frame;
+  const size = foldedPlateSize(e.childIds.length + e.directIds.length);
+  return { x: e.frame.x, y: e.frame.y, w: size.w, h: size.h };
+}
+
 /** All groups, parents before children (draw order: outer plates under inner ones). */
 export function groupTree(nodes: readonly PipelineNode[]): GroupNodeInfo[] {
   const map = new Map<string, GroupNodeInfo>();
@@ -129,8 +137,9 @@ export function groupTree(nodes: readonly PipelineNode[]): GroupNodeInfo[] {
   const deepestFirst = [...map.values()].sort((a, b) => b.depth - a.depth);
   for (const e of deepestFirst) {
     const boxes: ClusterRect[] = e.directIds.map((id) => boxOf(byId.get(id)!));
-    // A subgroup is a block inside its parent: pad around it like around a card.
-    for (const c of e.childIds) boxes.push(map.get(c)!.frame);
+    // A subgroup is a block inside its parent: pad around it like around a card
+    // (a folded subgroup counts as its folded deck, not its open frame).
+    for (const c of e.childIds) boxes.push(drawnBox(map.get(c)!));
     const around = boxes.length ? plateAround(boxes) : { x: 0, y: 0, w: 0, h: 0 };
     e.frame = e.info.frame ? ensureFrameContains(e.info.frame, around) : around;
   }
@@ -280,6 +289,88 @@ export function layoutGroup(nodes: PipelineNode[], groupId: string, layout: Grou
   const width = colW.reduce((s, w) => s + w, 0) + gapX * (colW.length - 1) + CLUSTER_PAD_X * 2;
   const height = rowH.reduce((s, h) => s + h, 0) + gapY * (rowH.length - 1) + CLUSTER_PAD_TOP + CLUSTER_PAD_BOTTOM;
   return patchGroup(next, groupId, (g) => ({ ...g, layout, frame: { x: me.frame.x, y: me.frame.y, w: Math.round(width), h: Math.round(height) } }));
+}
+
+// ── Fit (double-click a corner) ─────────────────────────────────────────────
+
+const sameRect = (a: ClusterRect | undefined, b: ClusterRect) =>
+  !!a && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+/**
+ * Snaps the group's plate (and every subgroup plate inside it) tight around what it holds:
+ * the deepest subgroups are fitted first, then each parent around its cards and the FITTED
+ * subgroup plates. Groups above `groupId` are left alone. One array back → one undo step.
+ */
+export function fitGroup(nodes: PipelineNode[], groupId: string): PipelineNode[] {
+  const tree = groupTree(nodes);
+  if (!tree.some((e) => e.id === groupId)) return nodes;
+  // tree is parents-first, so one pass collects the whole subtree.
+  const inside = new Set<string>([groupId]);
+  for (const e of tree) if (e.parentId && inside.has(e.parentId)) inside.add(e.id);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const fitted = new Map<string, ClusterRect>();
+  const deepestFirst = tree.filter((e) => inside.has(e.id)).sort((a, b) => b.depth - a.depth);
+  for (const e of deepestFirst) {
+    const boxes: ClusterRect[] = e.directIds.map((id) => boxOf(byId.get(id)!));
+    for (const c of e.childIds) {
+      const child = tree.find((t) => t.id === c)!;
+      const f = fitted.get(c) ?? child.frame;
+      boxes.push(drawnBox({ ...child, frame: f }));
+    }
+    if (boxes.length === 0) continue;
+    const r = plateAround(boxes);
+    fitted.set(e.id, { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) });
+  }
+  let next = nodes;
+  for (const [id, frame] of fitted) next = patchGroup(next, id, (g) => (sameRect(g.frame, frame) ? g : { ...g, frame }));
+  return next;
+}
+
+// ── Folded deck geometry (G4) ───────────────────────────────────────────────
+
+/** One tile of the folded deck (a card or a subgroup's mini plate). */
+export const FOLD_TILE_W = 300;
+export const FOLD_TILE_H = 64;
+/** How much of each tile behind the front one shows above it, and how many show. */
+export const FOLD_PEEK = 7;
+export const FOLD_MAX_PEEKS = 3;
+const FOLD_GAP_TOP = 12;
+
+/**
+ * Drawn size of a FOLDED group plate holding `items` direct children (cards + subgroups).
+ * The header keeps its open height (CLUSTER_HEADER) so folding never moves the title.
+ */
+export function foldedPlateSize(items: number): { w: number; h: number; deckTop: number } {
+  const peeks = Math.min(Math.max(items - 1, 0), FOLD_MAX_PEEKS);
+  const deckTop = CLUSTER_HEADER + FOLD_GAP_TOP + peeks * FOLD_PEEK;
+  return {
+    w: FOLD_TILE_W + CLUSTER_PAD_X * 2,
+    h: items > 0 ? deckTop + FOLD_TILE_H + CLUSTER_PAD_BOTTOM : CLUSTER_HEADER + CLUSTER_PAD_BOTTOM,
+    deckTop,
+  };
+}
+
+export interface DeckItem { kind: 'node' | 'group'; id: string }
+
+/**
+ * What a folded group shows, front first: its direct children (subgroups and cards) in reading
+ * order (top-to-bottom, then left-to-right), plus the counts for the badge.
+ */
+export function foldedDeck(nodes: readonly PipelineNode[], groupId: string): { items: DeckItem[]; direct: number; cards: number; subgroups: number } {
+  const tree = groupTree(nodes);
+  const me = tree.find((e) => e.id === groupId);
+  if (!me) return { items: [], direct: 0, cards: 0, subgroups: 0 };
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const blocks = [
+    ...me.childIds.map((id) => ({ kind: 'group' as const, id, ...tree.find((e) => e.id === id)!.frame })),
+    ...me.directIds.map((id) => ({ kind: 'node' as const, id, ...boxOf(byId.get(id)!) })),
+  ].sort((a, b) => (Math.abs(a.y - b.y) > 40 ? a.y - b.y : a.x - b.x));
+  return {
+    items: blocks.map(({ kind, id }) => ({ kind, id })),
+    direct: blocks.length,
+    cards: me.memberIds.length,
+    subgroups: me.childIds.length,
+  };
 }
 
 /** Folds / unfolds one group (subgroups included in what it hides). */

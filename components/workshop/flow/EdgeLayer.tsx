@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
-import { COLLAPSED_HEADER, collapsedClusterSize } from '../laneFrames';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
+import { chainOf, foldedPlateSize } from '@/lib/pipeline/groupTree';
+import { hopPath, layoutGroupPorts, portScale, routePath, type CardPort, type PortPlateRect, type PortSide } from '@/lib/pipeline/groupPorts';
+import { COLLAPSED_HEADER } from '../laneFrames';
 import { cyclePointForStage } from '../groupCycles';
 import { inputPortPos, outputPortPos, edgePath, PORT_COLORS } from '../geometry';
 import { useDragPreview } from '../dragPreview';
-import { foldedGroupOf } from '@/lib/pipeline/groupTree';
 import type { Plate } from './GroupPlates';
 import type { Wiring } from './LaneFrames';
+import { GroupPorts } from './GroupPorts';
 import styles from '../WorkshopFlow.module.css';
 
 interface Props {
@@ -23,11 +27,15 @@ interface Props {
 /**
  * Wires between ports (+ the pending wire). Subscribes to the transient drag preview so
  * a dragged card's wires follow it without any pipeline-store write (dragPreview.ts).
+ * W8 G5: a wire that crosses group borders is routed through port widgets on each border
+ * (lib/pipeline/groupPorts.ts); wires inside one group are drawn as before.
  */
 export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, laneHeights, pendingStart, mouse }: Props) {
   const edges = usePipelineStore((s) => s.edges);
   const pendingEdge = usePipelineStore((s) => s.pendingEdge);
+  const zoom = usePipelineStore((s) => s.viewport.zoom);
   const preview = useDragPreview();
+  const [hot, setHot] = useState<string | null>(null);
   const live = (node: PipelineNode): PipelineNode => {
     if (preview.id === node.id) {
       return {
@@ -45,66 +53,119 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
     }
     return node;
   };
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  // A card's port as drawn: on a folded stage lane it is that lane's cycle point.
+  const foldedLaneEnd = (node: PipelineNode, edgeId: string, side: 'in' | 'out') => {
+    const wiring = collapsedWiring.get(node.stage);
+    const list = side === 'out' ? wiring?.outputs : wiring?.inputs;
+    const index = list?.findIndex((cycle) => cycle.edgeIds.includes(edgeId) && cycle.role === 'external') ?? -1;
+    if (!wiring || !list || index < 0) return null;
+    return cyclePointForStage(node.stage, laneHeights[node.stage] ?? COLLAPSED_HEADER, side, index, list.length);
+  };
+  const laneFolded = (node: PipelineNode) => node.inLane !== false && collapsedNodeIds.has(node.id);
+
+  // ── Group border ports ──
+  const group = preview.group;
+  const plates = new Map<string, PortPlateRect>();
+  for (const c of clusters) {
+    const follows = !!group && c.memberIds.length > 0 && c.memberIds.every((id) => group.ids.includes(id));
+    // W8 G4: a folded plate is drawn at foldedPlateSize(direct children); its header keeps its open height.
+    const closed = c.collapsed
+      ? foldedPlateSize(c.memberIds.filter((id) => byId.get(id)?.clusterId === c.id).length + (c.subgroupCount ?? 0))
+      : null;
+    const info = byId.get(c.memberIds[0] ?? '');
+    const open = !!(info && chainOf(info).find((g) => g.id === c.id)?.portsOpen);
+    plates.set(c.id, {
+      id: c.id,
+      x: c.x + (follows ? group!.dx : 0),
+      y: c.y + (follows ? group!.dy : 0),
+      w: closed ? closed.w : c.w,
+      h: closed ? closed.h : c.h,
+      header: CLUSTER_HEADER,
+      collapsed: c.collapsed,
+      open,
+      depth: c.depth ?? 0,
+    });
+  }
+  const portOf = (nodeId: string, portId: string, side: PortSide): CardPort | null => {
+    const stored = byId.get(nodeId);
+    if (!stored) return null;
+    const node = live(stored);
+    const def = PIPELINE_NODE_DEFS[node.type];
+    const port = (side === 'out' ? def?.outputs : def?.inputs)?.find((p) => p.id === portId);
+    const at = side === 'out' ? outputPortPos(node, portId) : inputPortPos(node, portId);
+    if (!at || !port) return null;
+    return { ...at, type: port.type, label: port.label, cardTitle: node.title || def?.title || node.type };
+  };
+  const ports = layoutGroupPorts({
+    links: edges.map((e) => ({ id: e.id, from: e.from, fromPort: e.fromPort, to: e.to, toPort: e.toPort, type: e.type })),
+    chainOf: (id) => { const n = byId.get(id); return n ? (laneFolded(n) ? [] : chainOf(n).map((g) => g.id)) : null; },
+    plates,
+    portOf,
+    scale: portScale(zoom),
+  });
+  const titleOf = (id: string) => clusters.find((c) => c.id === id)?.title ?? 'group';
 
   return (
-    <svg className={styles.edgeSvg} width={1} height={1}>
-      {edges.map((edge) => {
-        const fromStored = nodes.find((n) => n.id === edge.from);
-        const toStored = nodes.find((n) => n.id === edge.to);
-        if (!fromStored || !toStored) return null;
-        const from = live(fromStored);
-        const to = live(toStored);
-        const fromFolded = from.inLane !== false && collapsedNodeIds.has(from.id);
-        const toFolded = to.inLane !== false && collapsedNodeIds.has(to.id);
-        if (fromFolded && toFolded && from.stage === to.stage) return null;
-        // Nested groups: the wire ends on the OUTERMOST folded plate the card is hidden in.
-        const fromFold = foldedGroupOf(from);
-        const toFold = foldedGroupOf(to);
-        const fromCluster = fromFold ? clusters.find((c) => c.id === fromFold) : undefined;
-        const toCluster = toFold ? clusters.find((c) => c.id === toFold) : undefined;
-        if (fromCluster && toCluster && fromCluster.id === toCluster.id) return null;
-        const foldedEnd = (node: PipelineNode, side: 'in' | 'out') => {
-          const wiring = collapsedWiring.get(node.stage);
-          const list = side === 'out' ? wiring?.outputs : wiring?.inputs;
-          const index = list?.findIndex((cycle) => cycle.edgeIds.includes(edge.id) && cycle.role === 'external') ?? -1;
-          if (!wiring || !list || index < 0) return null;
-          return cyclePointForStage(node.stage, laneHeights[node.stage] ?? COLLAPSED_HEADER, side, index, list.length);
-        };
-        const clusterEnd = (cluster: Plate, side: 'in' | 'out') => {
-          const closed = collapsedClusterSize(cluster.memberIds.length);
-          return { x: side === 'out' ? cluster.x + closed.w : cluster.x, y: cluster.y + COLLAPSED_HEADER / 2 };
-        };
-        const p1 = fromCluster ? clusterEnd(fromCluster, 'out') : fromFolded ? foldedEnd(from, 'out') : outputPortPos(from, edge.fromPort);
-        const p2 = toCluster ? clusterEnd(toCluster, 'in') : toFolded ? foldedEnd(to, 'in') : inputPortPos(to, edge.toPort);
-        if (!p1 || !p2) return null;
-        const d = edgePath(p1.x, p1.y, p2.x, p2.y);
-        const color = PORT_COLORS[edge.type] ?? '#8a8aa2';
-        return (
-          <g key={edge.id}>
-            <path className={styles.edgeGlow} d={d} stroke={color} />
-            <path
-              className={styles.edgeHit}
-              d={d}
-              onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().removeEdge(edge.id); }}
-            >
-              <title>Click to remove link</title>
-            </path>
-            <path className={styles.edgePath} d={d} stroke={color} />
-          </g>
-        );
-      })}
-      {pendingStart && pendingEdge && (() => {
-        const a = pendingEdge.origin === 'input' ? mouse : pendingStart;
-        const b = pendingEdge.origin === 'input' ? pendingStart : mouse;
-        const d = edgePath(a.x, a.y, b.x, b.y);
-        const color = PORT_COLORS[pendingEdge.portType] ?? '#cbd5e1';
-        return (
-          <g>
-            <path className={styles.edgeGlow} d={d} stroke={color} />
-            <path className={styles.pendingPath} d={d} stroke={color} />
-          </g>
-        );
-      })()}
-    </svg>
+    <>
+      <svg className={styles.edgeSvg} width={1} height={1}>
+        {edges.map((edge) => {
+          if (ports.hidden.has(edge.id)) return null;
+          const fromStored = byId.get(edge.from);
+          const toStored = byId.get(edge.to);
+          if (!fromStored || !toStored) return null;
+          const from = live(fromStored);
+          const to = live(toStored);
+          const fromFolded = laneFolded(from);
+          const toFolded = laneFolded(to);
+          if (fromFolded && toFolded && from.stage === to.stage) return null;
+          const route = ports.routes.get(edge.id);
+          let d: string;
+          if (route) {
+            // Lane-folded ends keep their lane cycle point.
+            const pts = route.points.map((p) => ({ ...p }));
+            const a = fromFolded ? foldedLaneEnd(from, edge.id, 'out') : null;
+            const b = toFolded ? foldedLaneEnd(to, edge.id, 'in') : null;
+            if (a) pts[0] = a;
+            if (b) pts[pts.length - 1] = b;
+            d = routePath(pts, hopPath);
+          } else {
+            const p1 = fromFolded ? foldedLaneEnd(from, edge.id, 'out') : outputPortPos(from, edge.fromPort);
+            const p2 = toFolded ? foldedLaneEnd(to, edge.id, 'in') : inputPortPos(to, edge.toPort);
+            if (!p1 || !p2) return null;
+            d = edgePath(p1.x, p1.y, p2.x, p2.y);
+          }
+          const color = PORT_COLORS[edge.type] ?? '#8a8aa2';
+          const isHot = !!hot && !!route?.widgetKeys.includes(hot);
+          return (
+            <g key={edge.id} data-edge-id={edge.id} data-routed={route ? route.widgetKeys.join(' ') : undefined}>
+              <path className={styles.edgeGlow} d={d} stroke={color} style={isHot ? { opacity: 0.35, strokeWidth: 10 } : undefined} />
+              <path
+                className={styles.edgeHit}
+                d={d}
+                onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().removeEdge(edge.id); }}
+              >
+                <title>Click to remove link</title>
+              </path>
+              <path className={styles.edgePath} d={d} stroke={color} style={isHot ? { strokeWidth: 4, opacity: 1 } : undefined} />
+            </g>
+          );
+        })}
+        {pendingStart && pendingEdge && (() => {
+          const a = pendingEdge.origin === 'input' ? mouse : pendingStart;
+          const b = pendingEdge.origin === 'input' ? pendingStart : mouse;
+          const d = edgePath(a.x, a.y, b.x, b.y);
+          const color = PORT_COLORS[pendingEdge.portType] ?? '#cbd5e1';
+          return (
+            <g>
+              <path className={styles.edgeGlow} d={d} stroke={color} />
+              <path className={styles.pendingPath} d={d} stroke={color} />
+            </g>
+          );
+        })()}
+      </svg>
+      {ports.widgets.length > 0 && <GroupPorts widgets={ports.widgets} titleOf={titleOf} scale={portScale(zoom)} hot={hot} onHot={setHot} />}
+    </>
   );
 }

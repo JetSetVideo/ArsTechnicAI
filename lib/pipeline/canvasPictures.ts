@@ -10,6 +10,8 @@ export interface CanvasPicture {
   name: string;
   src: string;
   updatedAt: number;
+  /** pictureKey of the ORIGINAL src (the API swaps data URLs for previews, the key stays). */
+  key?: string;
 }
 
 export interface CanvasProjectPictures {
@@ -17,6 +19,145 @@ export interface CanvasProjectPictures {
   projectName: string;
   updatedAt: number;
   pictures: CanvasPicture[];
+  /** Every picture this project's canvas has held (G2): still listed after its node is deleted. */
+  held?: HeldPicture[];
+}
+
+/**
+ * One entry of the project's durable picture record (`.ars-data/held-pictures-<id>.json`).
+ * Small on purpose: a file URL, a name, the node it came from and when — never inline data.
+ */
+export interface HeldPicture {
+  /** Identity: the src for files; a fingerprint of the data URL a file was made from. */
+  key: string;
+  /** File URL (`/generated/…`, `/api/files/…`, http). Never a data: URL. */
+  src: string;
+  name: string;
+  nodeId: string;
+  nodeTitle: string;
+  heldAt: number;
+}
+
+/** Records never hold more than this many pictures (oldest go first). */
+export const MAX_HELD_PICTURES = 5000;
+const MAX_FIELD = 2048;
+
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Stable identity of a picture. Files are their URL (query dropped); data URLs get a cheap
+ * O(1) fingerprint (length + fixed samples), so a 5 MB picture is never hashed per render.
+ */
+export function pictureKey(src: string): string {
+  if (!src.startsWith('data:')) return src.split('?')[0];
+  const samples: string[] = [src.slice(0, 64), src.slice(-64)];
+  for (let i = 1; i <= 16; i += 1) {
+    const at = Math.floor((src.length * i) / 17);
+    samples.push(src.slice(at, at + 16));
+  }
+  return `data:${src.length}:${fnv1a(samples.join('|'))}`;
+}
+
+/** A record entry may only point at a file: no data: or blob: URLs, no odd schemes. */
+export function isRecordableSrc(src: unknown): src is string {
+  if (typeof src !== 'string' || !src || src.length > MAX_FIELD) return false;
+  if (!(src.startsWith('/') || /^https?:\/\//i.test(src)) || src.startsWith('//')) return false;
+  return isPictureSrc(src);
+}
+
+/** Canvas pictures → record entries (file pictures only; data URLs must be saved as files first). */
+export function heldFromPictures(pictures: CanvasPicture[], now: number): HeldPicture[] {
+  return pictures
+    .filter((picture) => isRecordableSrc(picture.src))
+    .map((picture) => ({
+      key: pictureKey(picture.src),
+      src: picture.src,
+      name: picture.name,
+      nodeId: picture.nodeId,
+      nodeTitle: picture.nodeTitle,
+      heldAt: now,
+    }));
+}
+
+const clip = (value: unknown, fallback = ''): string => (
+  typeof value === 'string' ? value.slice(0, 256) : fallback
+);
+
+/** Untrusted JSON (request body, file on disk) → valid record entries. */
+export function sanitizeHeld(raw: unknown): HeldPicture[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HeldPicture[] = [];
+  for (const entry of raw.slice(0, MAX_HELD_PICTURES * 2)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    if (!isRecordableSrc(e.src)) continue;
+    const key = typeof e.key === 'string' && e.key && e.key.length <= MAX_FIELD ? e.key : pictureKey(e.src);
+    out.push({
+      key,
+      src: e.src,
+      name: clip(e.name) || fileName(e.src) || 'Picture',
+      nodeId: clip(e.nodeId),
+      nodeTitle: clip(e.nodeTitle, 'Untitled') || 'Untitled',
+      heldAt: typeof e.heldAt === 'number' && Number.isFinite(e.heldAt) ? e.heldAt : 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * Adds pictures to a record. Only ever grows (forgetHeld is the one way out): an entry seen
+ * before keeps its first `heldAt`. `changed` is false when nothing new arrived, so callers can
+ * skip the disk write.
+ */
+export function mergeHeld(record: HeldPicture[], incoming: HeldPicture[]): { pictures: HeldPicture[]; changed: boolean } {
+  const byKey = new Map(record.map((entry) => [entry.key, entry] as const));
+  const srcs = new Set(record.map((entry) => entry.src));
+  let changed = false;
+  for (const entry of incoming) {
+    if (byKey.has(entry.key) || srcs.has(entry.src)) continue;
+    byKey.set(entry.key, entry);
+    srcs.add(entry.src);
+    changed = true;
+  }
+  let pictures = [...byKey.values()];
+  if (pictures.length > MAX_HELD_PICTURES) {
+    pictures = [...pictures].sort((a, b) => b.heldAt - a.heldAt).slice(0, MAX_HELD_PICTURES);
+    changed = true;
+  }
+  return { pictures, changed };
+}
+
+/** Drops entries by key or src — only for an Explorer delete (the file went to the Trash). */
+export function forgetHeld(record: HeldPicture[], keysOrSrcs: Iterable<string>): HeldPicture[] {
+  const gone = new Set(keysOrSrcs);
+  return record.filter((entry) => !gone.has(entry.key) && !gone.has(entry.src));
+}
+
+/** Record entries whose picture is no longer on the canvas (matched by key, src or file name). */
+export function keptPictures(held: HeldPicture[], onCanvas: CanvasPicture[]): HeldPicture[] {
+  const keys = new Set<string>();
+  const names = new Set<string>();
+  for (const picture of onCanvas) {
+    keys.add(picture.key ?? pictureKey(picture.src));
+    keys.add(picture.src);
+    const named = fileName(picture.src);
+    if (named) names.add(named);
+  }
+  const seen = new Set<string>();
+  return held.filter((entry) => {
+    if (seen.has(entry.key)) return false;
+    seen.add(entry.key);
+    if (keys.has(entry.key) || keys.has(entry.src)) return false;
+    const named = fileName(entry.src);
+    return !(named && names.has(named));
+  });
 }
 
 interface PictureVariant {
@@ -53,7 +194,7 @@ export function picturesFromNodes(nodes: PictureNode[]): CanvasPicture[] {
   const add = (picture: CanvasPicture) => {
     if (!picture.src || seen.has(picture.src)) return;
     seen.add(picture.src);
-    pictures.push(picture);
+    pictures.push({ ...picture, key: pictureKey(picture.src) });
   };
 
   for (const node of nodes) {
@@ -271,6 +412,10 @@ export const CANVAS_FILE_SEGMENT = '/~canvas/';
 
 const PLACEHOLDER_FOLDERS = new Set(['Generated', 'Exports']);
 
+function filesUnder(nodes: FileNode[]): FileNode[] {
+  return nodes.flatMap((node) => (node.type === 'file' ? [node] : filesUnder(node.children ?? [])));
+}
+
 function hasFile(node: FileNode): boolean {
   if (node.type === 'file') return true;
   return (node.children ?? []).some(hasFile);
@@ -299,11 +444,54 @@ export function canvasPictureFiles(projectPath: string, projectId: string, proje
   });
 }
 
+/**
+ * Display-only path of a picture the canvas no longer holds but the project keeps (G2). Unlike
+ * canvas rows these can be deleted from the Explorer: that moves the file to the Trash and drops
+ * it from the record.
+ */
+export const KEPT_FILE_SEGMENT = '/~kept/';
+
+/** One file row per kept picture (each version is its own file, newest first). */
+export function keptPictureFiles(projectPath: string, projectId: string, held: HeldPicture[]): FileNode[] {
+  return [...held].sort((a, b) => b.heldAt - a.heldAt).map((entry): FileNode => {
+    const id = `kept:${projectId}:${entry.key}`;
+    const path = `${projectPath}${KEPT_FILE_SEGMENT}${encodeURIComponent(entry.key)}`;
+    const name = entry.name || fileName(entry.src) || entry.nodeTitle;
+    return {
+      id,
+      name,
+      type: 'file' as const,
+      path,
+      asset: {
+        id,
+        name,
+        type: isVideo(entry.src) ? 'video' as const : 'image' as const,
+        path,
+        createdAt: entry.heldAt,
+        modifiedAt: entry.heldAt,
+        thumbnail: entry.src,
+        metadata: { projectIds: [projectId], prompt: entry.nodeTitle },
+      },
+    };
+  });
+}
+
+/** The record key a kept row stands for (`…/~kept/<encoded key>`), or null for other rows. */
+export function keptKeyFromPath(rowPath: string): string | null {
+  const at = rowPath.indexOf(KEPT_FILE_SEGMENT);
+  if (at < 0) return null;
+  try { return decodeURIComponent(rowPath.slice(at + KEPT_FILE_SEGMENT.length)); } catch { return null; }
+}
+
 export interface OpenProjectPictures {
   id: string;
   name: string;
   path: string;
   pictures: CanvasPicture[];
+  /** The store holds this project: `pictures` is the canvas even when empty (all nodes deleted). */
+  loaded?: boolean;
+  /** Pictures recorded this session (not yet in the fetched list). */
+  held?: HeldPicture[];
 }
 
 /**
@@ -323,9 +511,13 @@ export function mergeProjectPictures(
     const existing = node.children ?? [];
     const taken = new Set(existing.map((child) => child.path));
     const folders = projects.map((project) => {
-      const live = openProject?.id === project.id ? openProject.pictures : [];
-      const saved = canvases.find((canvas) => canvas.projectId === project.id)?.pictures ?? [];
-      const pictures = live.length > 0 ? live : saved;
+      const isOpen = openProject?.id === project.id;
+      const live = isOpen ? openProject.pictures : [];
+      const savedCanvas = canvases.find((canvas) => canvas.projectId === project.id);
+      const saved = savedCanvas?.pictures ?? [];
+      // A loaded canvas is the truth even when empty; otherwise fall back to the saved draft.
+      const pictures = (isOpen && openProject.loaded) || live.length > 0 ? live : saved;
+      const held = mergeHeld(savedCanvas?.held ?? [], isOpen ? openProject.held ?? [] : []).pictures;
       const slugPath = projectPathFromName(project.name);
       const preferred = openProject?.id === project.id && openProject.path
         ? openProject.path
@@ -348,19 +540,30 @@ export function mergeProjectPictures(
         children: [],
       };
       const kept = (base.children ?? []).filter((child) => {
-        if (child.path.includes(CANVAS_FILE_SEGMENT)) return false;
+        if (child.path.includes(CANVAS_FILE_SEGMENT) || child.path.includes(KEPT_FILE_SEGMENT)) return false;
         if (child.type === 'folder' && PLACEHOLDER_FOLDERS.has(child.name) && !hasFile(child)) return false;
         return true;
       });
       const seen = new Set(kept.map((child) => child.asset?.thumbnail).filter((src): src is string => !!src));
       const added = canvasPictureFiles(path, project.id, project.name, pictures)
         .filter((file) => !file.asset?.thumbnail || !seen.has(file.asset.thumbnail));
+      // Pictures the canvas held before (deleted nodes, groups): still part of the project. Skip
+      // any already listed as a file anywhere in the folder (e.g. the disk scan's Generated).
+      const listed = filesUnder(kept).map((child) => child.asset?.thumbnail).filter((src): src is string => !!src);
+      const listedSrc = new Set(listed);
+      const listedNames = new Set(listed.map(fileName).filter(Boolean));
+      const keptFiles = keptPictureFiles(path, project.id, keptPictures(held, pictures))
+        .filter((file) => {
+          const src = file.asset?.thumbnail || '';
+          const named = fileName(src);
+          return !listedSrc.has(src) && !(named && listedNames.has(named));
+        });
       return {
         ...base,
         id: `project-folder:${project.id}`,
         name: project.name,
         path,
-        children: [...kept, ...added],
+        children: [...kept, ...added, ...keptFiles],
       };
     });
     const used = new Set(folders.map((folder) => folder.path));

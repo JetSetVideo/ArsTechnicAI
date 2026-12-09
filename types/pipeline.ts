@@ -262,6 +262,8 @@ export interface PipelineNode {
   clusterCollapsed?: boolean;
   /** How the plate arranges its direct children: free (default), row, column or grid. */
   clusterLayout?: GroupLayout;
+  /** Innermost group's border ports expanded (see GroupInfo.portsOpen). */
+  clusterPortsOpen?: boolean;
   /**
    * Groups ABOVE `clusterId`, outermost first (subgroups). Every member of a subgroup carries the
    * same copy of its ancestors' plates, so nesting needs no separate group table.
@@ -279,6 +281,8 @@ export interface GroupInfo {
   frame?: { x: number; y: number; w: number; h: number };
   collapsed?: boolean;
   layout?: GroupLayout;
+  /** Border port widgets expanded (one per inner port) or retracted (one bundle per side). */
+  portsOpen?: boolean;
 }
 
 export interface PipelineEdge {

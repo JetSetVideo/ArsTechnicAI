@@ -322,6 +322,8 @@ interface PipelineState {
   moveGroup: (clusterId: string, dx: number, dy: number) => void;
   /** Free / row / column / grid: arranges the group's direct children and fits the plate. */
   setGroupLayout: (clusterId: string, layout: GroupLayout) => void;
+  /** Expands / retracts the group's border port widgets (W8 G5). */
+  setGroupPortsOpen: (clusterId: string, open: boolean) => void;
   clearAll: () => void;
 }
 
@@ -562,6 +564,7 @@ function nodeEdited(before: PipelineNode, after: PipelineNode): boolean {
     || before.clusterCollapsed !== after.clusterCollapsed
     || before.clusterLayout !== after.clusterLayout
     || before.clusterParents !== after.clusterParents
+    || before.clusterPortsOpen !== after.clusterPortsOpen
     || before.clusterId !== after.clusterId
     || before.clusterTitle !== after.clusterTitle;
 }
@@ -2510,6 +2513,11 @@ export const usePipelineStore = create<PipelineState>()(
 
       moveGroup: (clusterId, dx, dy) => {
         const nodes = moveGroupNodes(get().nodes, clusterId, dx, dy);
+        if (nodes !== get().nodes) set({ nodes });
+      },
+
+      setGroupPortsOpen: (clusterId, open) => {
+        const nodes = patchGroup(get().nodes, clusterId, (g) => (!!g.portsOpen === open ? g : { ...g, portsOpen: open }));
         if (nodes !== get().nodes) set({ nodes });
       },
 

@@ -1,0 +1,233 @@
+/* W8 groups (lane header): in-header group tools (G1), corner fit (G3), fold button + folded deck (G4). */
+
+/* ── G1 group tools: sit centred on the group header, screen-sized (counter-scaled) ── */
+.tools {
+  position: absolute;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 2px 3px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  white-space: nowrap;
+  transform-origin: 50% 50%;
+  border: 1px solid color-mix(in srgb, var(--stage-color, #a855f7) 45%, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--stage-color, #a855f7) 10%, rgb(20, 20, 28));
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: #d4d4e2;
+  font-size: 12px;
+  pointer-events: auto;
+  cursor: default;
+  animation: toolsIn 0.14s ease-out;
+}
+@keyframes toolsIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tool:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+.tool:focus-visible, .seg:focus-visible, .nameInput:focus-visible, .foldBtn:focus-visible, .header:focus-visible {
+  outline: 2px solid var(--accent-primary, #a855f7);
+  outline-offset: 1px;
+}
+.tool[aria-pressed='true'] { color: #fff; background: color-mix(in srgb, var(--stage-color, #a855f7) 30%, transparent); }
+.danger:hover { color: #ff7b7b; background: rgba(255, 90, 90, 0.12); }
+.name {
+  max-width: 11rem;
+  font-weight: 600;
+  color: #fff;
+}
+.nameText { overflow: hidden; text-overflow: ellipsis; }
+.crumb { opacity: 0.55; font-weight: 500; }
+.nameInput {
+  width: 10rem;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-primary, #a855f7);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: inherit;
+}
+.sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.segment {
+  display: inline-flex;
+  padding: 1px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+}
+.seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a9a9bd;
+  cursor: pointer;
+}
+.seg:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.seg[aria-checked='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--accent-primary, #a855f7) 60%, transparent);
+}
+
+/* The header hands its title and fold button to the tools while the group is selected. */
+.header { outline: none; }
+.header[data-tools-open] > :not(:first-child) { visibility: hidden; }
+
+/* ── G4 fold button: icon + word + state, 28 px hit area ── */
+.foldBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 28px;
+  min-width: 28px;
+  margin-left: auto;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, transparent);
+  background: color-mix(in srgb, var(--stage-color) 12%, rgba(0, 0, 0, 0.25));
+  color: color-mix(in srgb, var(--stage-color) 55%, #fff);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.foldBtn { position: relative; }
+/* Zoomed out, the hit area grows past the drawn pill so it stays ≥ 28 screen px. */
+.foldBtn::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--hit-pad, 0px));
+}
+.foldBtn:hover { background: color-mix(in srgb, var(--stage-color) 26%, rgba(0, 0, 0, 0.2)); color: #fff; }
+.foldBtn[aria-expanded='false'] {
+  color: #0b0b12;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--stage-color) 85%, #fff);
+}
+.counts {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--stage-color) 45%, #c8c8d8);
+  white-space: nowrap;
+}
+
+/* Fold / unfold: the plate keeps its top-left and header; only its size glides. */
+.plateAnim { transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), height 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* ── G4 folded deck ── */
+.deck { position: absolute; inset: 0; pointer-events: none; }
+.tile {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--tile-color, var(--stage-color)) 55%, transparent);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--tile-color, var(--stage-color)) 22%, transparent), transparent 70%),
+    rgb(19, 19, 28);
+  box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.8);
+  color: #e6e6f0;
+  animation: tileIn 0.22s ease-out both;
+}
+@keyframes tileIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+.tileBack { border-color: color-mix(in srgb, var(--tile-color, var(--stage-color)) 35%, transparent); }
+.tileGroup { border-style: dashed; background: color-mix(in srgb, var(--tile-color, var(--stage-color)) 12%, rgb(17, 17, 26)); }
+.thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  overflow: hidden;
+  color: #0b0b12;
+  background: var(--tile-color, var(--stage-color));
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tileGroup .thumb { color: var(--tile-color, var(--stage-color)); background: rgba(255, 255, 255, 0.05); border: 1px dashed color-mix(in srgb, var(--tile-color, var(--stage-color)) 60%, transparent); }
+.tileText { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tileTitle { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tileSub { font-size: 10.5px; color: #9a9ab0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge {
+  position: absolute;
+  top: -9px;
+  right: -7px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0b0b12;
+  background: color-mix(in srgb, var(--stage-color) 80%, #fff);
+  box-shadow: 0 0 0 3px rgb(16, 16, 24);
+  z-index: 5;
+}
+
+/* ── G3 corners: visible while the plate is selected (drag = resize, double-click = fit) ── */
+.corner::after {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 2px solid transparent;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.corner[data-edge='nw']::after { top: 3px; left: 3px; border-top-color: currentColor; border-left-color: currentColor; border-top-left-radius: 5px; }
+.corner[data-edge='ne']::after { top: 3px; right: 3px; border-top-color: currentColor; border-right-color: currentColor; border-top-right-radius: 5px; }
+.corner[data-edge='sw']::after { bottom: 3px; left: 3px; border-bottom-color: currentColor; border-left-color: currentColor; border-bottom-left-radius: 5px; }
+.corner[data-edge='se']::after { bottom: 3px; right: 3px; border-bottom-color: currentColor; border-right-color: currentColor; border-bottom-right-radius: 5px; }
+.corner { color: color-mix(in srgb, var(--stage-color) 70%, #fff); }
+.corner:hover::after, .selected .corner::after { opacity: 1; }
+.selected {
+  border-color: color-mix(in srgb, var(--stage-color) 70%, #fff) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage-color) 45%, transparent), 0 18px 40px -28px color-mix(in srgb, var(--stage-color) 45%, transparent) !important;
+}
+.fitFlash { animation: fitFlash 0.45s ease-out; }
+@keyframes fitFlash {
+  0% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--stage-color) 55%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plateAnim, .tile, .tools, .fitFlash { transition: none; animation: none; }
+}

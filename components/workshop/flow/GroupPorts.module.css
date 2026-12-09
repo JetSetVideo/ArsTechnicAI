@@ -1,0 +1,98 @@
+/* W8 G5 — group border port widgets (scene coordinates). */
+.layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.widget {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  /* ≥ 24 px hit area around a small socket; centred ON the plate border. */
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  /* Only the socket takes the pointer: the box around it must never cover a card's port dot. */
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(var(--inv, 1));
+  transition: transform 0.12s;
+  outline: none;
+}
+.widget[data-bundled] { width: 28px; height: 28px; }
+
+.socket {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  /* A pass-through: rounded square (cards use round sockets), dark core, type-coloured rim. */
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--port-color) 30%, #10101e);
+  border: 2.5px solid var(--port-color);
+  box-shadow: 0 0 0 2px #0d0d19, 0 0 10px -2px var(--port-color);
+  transform: rotate(45deg);
+  transition: box-shadow 0.12s, transform 0.12s;
+  pointer-events: auto;
+}
+
+.widget[data-bundled] .socket {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  transform: none;
+  /* Ring = one arc per port type, dark centre carries the count. */
+  background: var(--port-ring);
+  box-shadow: 0 0 0 2px #0d0d19, 0 0 12px -3px var(--port-color);
+}
+.widget[data-bundled] .socket::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: #12121f;
+}
+.count {
+  position: relative;
+  z-index: 1;
+  font: 700 10px/1 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  color: #f4f4ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.label {
+  position: absolute;
+  bottom: calc(50% + 6px);
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 10px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--port-color) 45%, #ffffff);
+  background: rgba(12, 12, 22, 0.88);
+  border: 1px solid color-mix(in srgb, var(--port-color) 40%, transparent);
+  pointer-events: none;
+}
+/* Labels sit OUTSIDE the plate, above the wire: in-ports to the left, out-ports to the right. */
+.widget[data-side='in'] .label { right: calc(50% + 4px); }
+.widget[data-side='out'] .label { left: calc(50% + 4px); }
+
+.widget:hover,
+.widget[data-hot] { transform: translate(-50%, -50%) scale(calc(var(--inv, 1) * 1.15)); }
+.widget:hover .socket,
+.widget[data-hot] .socket { box-shadow: 0 0 0 2px #0d0d19, 0 0 0 4px color-mix(in srgb, var(--port-color) 55%, transparent), 0 0 16px var(--port-color); }
+.widget:focus-visible .socket { box-shadow: 0 0 0 2px #0d0d19, 0 0 0 4px #ffffff; }

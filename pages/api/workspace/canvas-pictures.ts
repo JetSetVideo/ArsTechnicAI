@@ -1,5 +1,7 @@
 import { isSafeId } from '@/lib/security/safePath';
-import { picturesFromNodes, type CanvasPicture } from '@/lib/pipeline/canvasPictures';
+import { heldFromPictures, picturesFromNodes, type CanvasPicture, type HeldPicture } from '@/lib/pipeline/canvasPictures';
+import { generatedNameFromUrl } from '@/lib/storage/trash';
+import { recordHeld } from './canvas-pictures-record';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import fs from 'fs/promises';
@@ -36,8 +38,20 @@ async function withPreviews(pictures: CanvasPicture[]): Promise<CanvasPicture[]>
   return Promise.all(pictures.map(async (picture) => ({ ...picture, src: await previewSrc(picture.src) })));
 }
 
+/** Record entries whose file is still on disk (a trashed file is hidden; restoring it brings the row back). */
+async function present(held: HeldPicture[]): Promise<HeldPicture[]> {
+  const generated = path.join(process.cwd(), 'public', 'generated');
+  const checks = await Promise.all(held.map(async (entry) => {
+    const name = generatedNameFromUrl(entry.src);
+    if (!name) return true;
+    return fs.access(path.join(generated, name)).then(() => true, () => false);
+  }));
+  return held.filter((_, index) => checks[index]);
+}
+
 /**
- * Pictures sitting on each saved canvas. The dashboard uses these for the
+ * Pictures sitting on each saved canvas, plus (`held`, G2) every picture that canvas has held —
+ * the draft's current pictures are added to the durable record on the way. The dashboard uses these for the
  * project cover and the asset library, instead of a leftover file path.
  */
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -57,11 +71,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           savedAt?: number;
           nodes?: DraftNode[];
         };
+        const onCanvas = picturesFromNodes(draft.nodes || []);
+        const held = await recordHeld(match[1], heldFromPictures(onCanvas, draft.savedAt || Date.now()))
+          .catch(() => [] as HeldPicture[]);
         projects.push({
           projectId: match[1],
           projectName: draft.projectName || 'Untitled',
           updatedAt: draft.savedAt || 0,
-          pictures: await withPreviews(picturesFromNodes(draft.nodes || [])),
+          pictures: await withPreviews(onCanvas),
+          held: await present(held),
         });
       } catch {
         // One unreadable draft must not hide every other project's pictures.

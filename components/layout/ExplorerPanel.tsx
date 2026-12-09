@@ -30,15 +30,33 @@ import { useToastStore } from '@/stores/toastStore';
 import { moveToTrash } from '@/lib/storage/trashClient';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
-import { useCanvasPictures } from '@/hooks/useCanvasPictures';
-import { CANVAS_FILE_SEGMENT, mergeProjectPictures, picturesFromNodes } from '@/lib/pipeline/canvasPictures';
-import { loadDemoFiles } from '@/stores/fileStore';
+import {
+  defaultHeldRecorderDeps,
+  forgetHeldPicture,
+  startHeldPictureRecorder,
+  useCanvasPictures,
+  type HeldRecorderStore,
+} from '@/hooks/useCanvasPictures';
+import { CANVAS_FILE_SEGMENT, KEPT_FILE_SEGMENT, keptKeyFromPath, mergeProjectPictures, picturesFromNodes } from '@/lib/pipeline/canvasPictures';
+import { loadDemoFiles, uploadImportedPicture } from '@/stores/fileStore';
 import { useAssetLibrary, DbAsset } from '@/hooks/useAssetLibrary';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import styles from './ExplorerPanel.module.css';
 import type { FileNode, Asset } from '@/types';
 import { WORKSPACE_DEFAULTS, WORKSPACE_PROTECTED_PATHS, WORKSPACE_ROOT_PATHS } from '@/constants/workspace';
+
+// G2: every picture the open canvas holds goes into the project's durable record, so deleting
+// nodes or a group never takes it out of the project folder. Module scope (not an effect) so it
+// runs even while the Explorer panel is hidden; HMR replaces the previous recorder.
+if (typeof document !== 'undefined') {
+  const w = window as unknown as { __arsHeldRecorderStop?: () => void };
+  w.__arsHeldRecorderStop?.();
+  w.__arsHeldRecorderStop = startHeldPictureRecorder(
+    usePipelineStore as unknown as HeldRecorderStore,
+    defaultHeldRecorderDeps(uploadImportedPicture),
+  );
+}
 
 type Tab = 'local' | 'cloud';
 type TriState = 'neutral' | 'selected' | 'rejected';
@@ -481,8 +499,31 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
   const handleDelete = useCallback(
     (n: FileNode) => {
       if (n.path.includes(CANVAS_FILE_SEGMENT)) return;
+      if (n.path.includes(KEPT_FILE_SEGMENT)) {
+        // A picture the canvas no longer holds: its file goes to the Trash (listed back in the
+        // project folder on restore) and it leaves the project's record. The only way out.
+        const projectId = n.asset?.metadata?.projectIds?.[0];
+        const heldKey = keptKeyFromPath(n.path);
+        if (!projectId) return;
+        const ok = window.confirm(`Move "${n.name}" to the Trash?\n\nIt leaves this project's folder. You can put it back from History → Trash.`);
+        if (!ok) return;
+        const folder = n.path.slice(0, n.path.indexOf(KEPT_FILE_SEGMENT));
+        const filePath = `${folder}/${n.name}`;
+        const target: FileNode = { ...n, path: filePath, asset: n.asset ? { ...n.asset, path: filePath } : n.asset };
+        void (async () => {
+          try {
+            await moveToTrash(target);
+            await forgetHeldPicture(projectId, [heldKey ?? '', n.asset?.thumbnail ?? ''].filter(Boolean));
+            log('canvas_remove', `Moved ${n.name} to the Trash`, { trashed: true });
+            useToastStore.getState().success('Moved to the Trash', `"${n.name}" — restore from History → Trash.`);
+          } catch (err) {
+            useToastStore.getState().error('Could not delete', `${n.name}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        })();
+        return;
+      }
       const targets = selectedPaths.has(n.path) && selectedPaths.size > 1
-        ? [...selectedPaths].filter((path) => !path.includes(CANVAS_FILE_SEGMENT))
+        ? [...selectedPaths].filter((path) => !path.includes(CANVAS_FILE_SEGMENT) && !path.includes(KEPT_FILE_SEGMENT))
         : [n.path];
       if (targets.length === 0) return;
       const label = targets.length === 1
@@ -679,6 +720,7 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
       name: openProject.name,
       path: openProjectPath,
       pictures: liveProjectId === openProject.id ? picturesFromNodes(liveNodes) : [],
+      loaded: liveProjectId === openProject.id,
     } : null,
   ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, liveNodes]);
 

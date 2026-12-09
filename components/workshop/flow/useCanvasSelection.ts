@@ -91,8 +91,9 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
   }, [canvasRef, selectedClusterId, selectedLane, pickedOrSelected]);
 
   // Keep the bar just above the selection (or below it near the top edge).
+  // A group has its tools in its own header (GroupToolbar): no floating bar for it.
   useLayoutEffect(() => {
-    if (!selectionMode || selecting) { setBarAnchor(null); return; }
+    if (!selectionMode || selectionMode === 'group' || selecting) { setBarAnchor(null); return; }
     const root = canvasRef.current;
     const elements = selectionElements();
     if (!root || elements.length === 0) { setBarAnchor(null); return; }
@@ -113,7 +114,8 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
   const deleteSelection = useCallback(() => {
     if (!deleteTarget) return;
     if (deleteTarget.ids.length > 1) {
-      const confirmed = window.confirm(`Delete ${deleteTarget.label}? Undo can bring it back.`);
+      // G2 wording (lane assets): deleting removes cards from the canvas only, never the pictures.
+      const confirmed = window.confirm(`Delete ${deleteTarget.label} from the canvas?\n\nIts pictures stay in this project's folder in the Explorer. Undo brings the cards back.`);
       if (!confirmed) return;
     }
     usePipelineStore.getState().removeNodes(deleteTarget.ids);
