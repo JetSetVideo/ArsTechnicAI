@@ -10,5 +10,6 @@ import './PromptPanel';
 import './SketchPanel';
 import './AnnotatePanel';
 import './GeneratePanel';
+import './CharacterPanel';
 
 export { nodePanelFor } from './registry';

@@ -13,6 +13,8 @@ export interface GroupDrag {
   /** Offset in scene units, applied to each card's stored position. */
   dx: number;
   dy: number;
+  /** W10 fix (lane reuse): 'plate' = a whole group dragged by its header (cards keep their groups). */
+  source?: 'cards' | 'plate';
 }
 
 export interface DragPreviewState {
@@ -31,9 +33,9 @@ export function setDragPreview(id: string, x: number, y: number, w?: number, h?:
 }
 
 /** One write per pointermove for the whole group: every picked card reads the same offset. */
-export function setGroupDragPreview(ids: string[], dx: number, dy: number): void {
+export function setGroupDragPreview(ids: string[], dx: number, dy: number, source: 'cards' | 'plate' = 'cards'): void {
   const prev = useDragPreview.getState().group;
-  useDragPreview.setState({ id: null, group: { ids: prev && sameIds(prev.ids, ids) ? prev.ids : ids, dx, dy } });
+  useDragPreview.setState({ id: null, group: { ids: prev && sameIds(prev.ids, ids) ? prev.ids : ids, dx, dy, ...(source === 'plate' ? { source } : {}) } });
 }
 
 export function clearDragPreview(): void {

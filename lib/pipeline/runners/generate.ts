@@ -7,12 +7,18 @@
 // "Ask before spending more than" limit; otherwise it stops before any call with a message on the card.
 // Nothing is sent when the plan has a blocker (wired-but-empty input, missing picture, no key…).
 // Contract: artifacts/w10-generate/CONTRACT.md §Generate / §RunContext.
+//
+// W10 FIX safety (J-critic D1/D8): the save folder is checked BEFORE the first paid call (checkSaveFolder, the same
+// rules the server uses); the batch stops at the first file that cannot be saved; every saved version carries
+// `meta.batchKey/batchRun/batchTotal/itemKey`, so Run all after a partial failure (or a Stop) resumes: items
+// already saved are not paid again. A complete batch with unchanged inputs = "up to date" (Run pipeline skips it).
 import { registerRunner, type RunContext } from '@/lib/pipeline/runners';
+import { checkSaveFolder } from '@/lib/files/saveFolder';
 import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
 import { formatUsd } from '@/lib/usage/pricing';
 import { useUserStore } from '@/stores/userStore';
-import type { AssetLayer } from '@/types/pipeline';
+import type { AssetLayer, NodeVariant } from '@/types/pipeline';
 
 export type RunScope = 'first' | 'all';
 
@@ -45,13 +51,98 @@ export function itemsFor(plan: GeneratePlan, scope: RunScope): PlanItem[] {
   return scope === 'first' ? plan.items.slice(0, 1) : plan.items;
 }
 
-export function scopeUsd(plan: GeneratePlan, scope: RunScope): number {
+// ── Resume / up to date (item + batch keys) ─────────────────────────────────
+
+/** Small stable hash (FNV-1a, base 36). */
+export function hashKey(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i += 1) h2 = (Math.imul(h2, 33) ^ text.charCodeAt(i)) | 0;
+  return `${(h >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
+}
+
+/** What one run sends and where it lands: same key = the same paid call. */
+export function itemKey(plan: GeneratePlan, item: PlanItem): string {
+  return hashKey(JSON.stringify([
+    item.n, item.setLabel ?? '', item.vars, item.copy, item.prompt,
+    item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), item.seed ?? null, item.stem, item.ext, plan.call,
+  ]));
+}
+
+/** Params that change the files but not the prompt (folder, format…); the spend limit is not part of a batch. */
+function batchParams(params: Record<string, unknown>): string {
+  return JSON.stringify(Object.keys(params ?? {}).sort()
+    .filter((k) => k !== 'confirmAbove' && !k.startsWith('__'))
+    .map((k) => [k, params[k]]));
+}
+
+export function batchKeyOf(plan: GeneratePlan, scope: RunScope, params: Record<string, unknown>): string {
+  return hashKey(`${scope}|${batchParams(params)}|${itemsFor(plan, scope).map((it) => itemKey(plan, it)).join(',')}`);
+}
+
+export interface PendingRun {
+  /** Items this click would pay for (all of them, or only the ones not saved yet when resuming). */
+  items: PlanItem[];
+  usd: number;
+  /** Items of the same batch already saved (not paid again). */
+  saved: number;
+  /** Same batch as the newest versions and not finished → only the rest runs. */
+  resuming: boolean;
+  /** Same batch, every item saved, inputs and params unchanged → nothing to do for Run pipeline. */
+  upToDate: boolean;
+  batchKey: string;
+  /** Run id to stamp on the new versions (kept when resuming). */
+  batchRun: string;
+}
+
+const metaStr = (v: NodeVariant | undefined, k: string): string | undefined =>
+  typeof v?.meta?.[k] === 'string' ? (v.meta[k] as string) : undefined;
+
+/** What a Run (scope) would do now, given the node's saved versions. Pure: panel, runner and Run pipeline share it. */
+export function pendingRun(node: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }, plan: GeneratePlan, scope: RunScope, now = Date.now()): PendingRun {
+  const all = itemsFor(plan, scope);
+  const batchKey = batchKeyOf(plan, scope, node.params);
+  const newest = (node.variants ?? []).find((v) => metaStr(v, 'batchKey'));
+  const lastRun = metaStr(newest, 'batchRun');
+  const fresh = (): PendingRun => ({
+    items: all, usd: all.reduce((s, it) => s + it.usd, 0), saved: 0, resuming: false, upToDate: false,
+    batchKey, batchRun: `${node.id}-${now.toString(36)}`,
+  });
+  if (!newest || !lastRun || metaStr(newest, 'batchKey') !== batchKey) return fresh();
+  const done = new Set((node.variants ?? [])
+    .filter((v) => metaStr(v, 'batchRun') === lastRun && metaStr(v, 'batchKey') === batchKey)
+    .map((v) => metaStr(v, 'itemKey')).filter((k): k is string => !!k));
+  const left = all.filter((it) => !done.has(itemKey(plan, it)));
+  if (left.length === 0) return { ...fresh(), upToDate: true, saved: all.length };
+  return {
+    items: left, usd: left.reduce((s, it) => s + it.usd, 0), saved: all.length - left.length, resuming: true,
+    upToDate: false, batchKey, batchRun: lastRun,
+  };
+}
+
+export function scopeUsd(plan: GeneratePlan, scope: RunScope, node?: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }): number {
+  if (node) return pendingRun(node, plan, scope).usd;
   return itemsFor(plan, scope).reduce((s, it) => s + it.usd, 0);
 }
 
 /** True when a click for `scope` must show the confirm dialog first. */
-export function needsConfirm(plan: GeneratePlan, scope: RunScope, params: Record<string, unknown>): boolean {
-  return scopeUsd(plan, scope) > confirmLimit(params);
+export function needsConfirm(plan: GeneratePlan, scope: RunScope, params: Record<string, unknown>, node?: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }): boolean {
+  return scopeUsd(plan, scope, node) > confirmLimit(params);
+}
+
+/** The folder problem of this plan (before paying), or null. Checks every item's origin folder for Same / Sub-folder. */
+export function saveFolderProblem(plan: GeneratePlan, params: Record<string, unknown>): string | null {
+  const saveTo = String(paramOf<string>(params, 'saveTo') ?? 'project');
+  const base = checkSaveFolder({ saveTo, folder: params.folder, subfolder: params.subfolder });
+  if (base) return base;
+  if (saveTo === 'same' || saveTo === 'subfolder') {
+    for (const it of plan.items) {
+      const p = checkSaveFolder({ saveTo, subfolder: params.subfolder, originPath: it.originPath });
+      if (p) return p;
+    }
+  }
+  return null;
 }
 
 // ── Network (injectable for tests) ───────────────────────────────────────────
@@ -112,18 +203,23 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
   const approval = takeApproval(node.id, now);
   const plan = generatePlan(node, ctx.inputs ?? [], { project: project.name, hasKey: !!ctx.apiKey, graph: ctx.graph });
   if (plan.blockers.length) throw new Error(`${plan.blockers[0]}${plan.blockers.length > 1 ? ` (+${plan.blockers.length - 1} more)` : ''}`);
+  // The folder is checked BEFORE paying (the server would refuse the file after the model was paid).
+  const folderProblem = saveFolderProblem(plan, node.params);
+  if (folderProblem) throw new Error(folderProblem);
   const scope: RunScope = approval?.scope ?? 'all';
-  const usd = scopeUsd(plan, scope);
+  const pending = pendingRun(node, plan, scope, now);
+  const usd = pending.usd;
   const limit = confirmLimit(node.params);
   if (!approval && usd > limit) {
     throw new Error(`Not run: ${plan.formula} ≈ ${formatUsd(usd)} is over your ${formatUsd(limit)} limit. Open Generate and press Run all to confirm — nothing was sent or spent.`);
   }
-  // The graph changed between the click and the run (a set grew): never spend past what was confirmed.
-  if (approval && usd > limit && usd > approval.usd * 1.05 + 0.005) {
+  // The graph changed between the click (or the Run pipeline quote) and the run: never spend past what was approved.
+  if (approval && usd > approval.usd * 1.05 + 0.005) {
     throw new Error(`Not run: the batch grew to ≈ ${formatUsd(usd)} since you confirmed ≈ ${formatUsd(approval.usd)}. Check it and press Run again — nothing was sent.`);
   }
 
-  const items = itemsFor(plan, scope);
+  const items = pending.items;
+  const batchTotal = itemsFor(plan, scope).length;
   const cache = new Map<string, string | undefined>();
   const problems: string[] = [];
   let done = 0;
@@ -186,12 +282,19 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
         }
       }
 
-      const savedFile = await postJson(deps.fetch, '/api/pipeline/save-output', {
-        kind: text !== undefined ? 'text' : 'image',
-        ...(image ? { data: image } : {}), ...(fromUrl ? { url: fromUrl } : {}), ...(text !== undefined ? { text } : {}),
-        stem: item.stem, format, saveTo,
-        folder: params.folder, subfolder: params.subfolder, originPath: item.originPath, projectId: project.id,
-      }, headers);
+      let savedFile: any;
+      try {
+        savedFile = await postJson(deps.fetch, '/api/pipeline/save-output', {
+          kind: text !== undefined ? 'text' : 'image',
+          ...(image ? { data: image } : {}), ...(fromUrl ? { url: fromUrl } : {}), ...(text !== undefined ? { text } : {}),
+          stem: item.stem, format, saveTo,
+          folder: params.folder, subfolder: params.subfolder, originPath: item.originPath, projectId: project.id,
+          ...((item as { lossless?: boolean }).lossless ? { lossless: true } : {}),
+        }, headers);
+      } catch (err) {
+        // A refused save fails every later run the same way: stop before paying for the next one.
+        throw new SaveStop(err instanceof Error ? err.message : String(err));
+      }
       if (savedFile.fellBack) problems.push(`Run ${item.n}: the picture has no folder — saved to the project folder.`);
       ctx.addVersion({
         label: savedFile.fileName,
@@ -203,6 +306,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           name: savedFile.fileName, outputPath: savedFile.outputPath, folder: savedFile.folder, url: savedFile.url,
           width: savedFile.width, height: savedFile.height, model: usedModel, __prompt: item.prompt,
           vars: item.vars, item: item.setLabel, run: item.n, generated: true,
+          batchKey: pending.batchKey, batchRun: pending.batchRun, batchTotal, itemKey: itemKey(plan, item),
         },
         from: item.from,
       });
@@ -210,15 +314,23 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       problems.push(`Run ${item.n}${item.setLabel ? ` (${item.setLabel})` : ''}: ${message}`);
+      if (err instanceof SaveStop) {
+        problems.push(`Stopped: the file could not be saved, so nothing more was sent (${items.length - done - 1} not run). Fix Save to and press Run all — saved items are not paid again.`);
+        break;
+      }
       // A bad key or an exhausted quota fails every run the same way: stop instead of retrying 200 times.
       if (/api key|quota|rate limit|permission/i.test(message)) break;
     }
     done += 1;
     ctx.progress(done / items.length);
   }
+  const before = pending.saved;
   if (saved === 0) throw new Error(problems.join('\n') || 'Nothing was generated');
-  if (problems.length) ctx.warn?.(`${saved} of ${items.length} saved · ${problems.join(' · ')}`);
+  if (problems.length) ctx.warn?.(`${before + saved} of ${batchTotal} saved · ${problems.join(' · ')}`);
 }
+
+/** A save-output refusal: the runner stops the batch on it (the next runs would be paid for nothing). */
+class SaveStop extends Error {}
 
 export function browserGenerateDeps(): GenerateDeps {
   return {

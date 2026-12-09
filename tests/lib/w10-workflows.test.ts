@@ -104,7 +104,9 @@ describe('groupToBlueprint — groups, nesting, layout, per-shot values', () => 
     const { nodes, edges } = usePipelineStore.getState();
     const empty = groupToBlueprint(nodes, edges, sc.outer, { name: 'R' });
     const p = (bp: typeof empty, id: string) => bp.nodes.find((n) => n.id === id)!.parameters;
-    expect(p(empty, sc.pr.id).text).toBe('');
+    // W10 fix (lane reuse): the Prompt wording is the recipe (kept); "Clear prompt text too" empties it.
+    expect(p(empty, sc.pr.id).text).toBe('the grandmother at the lake, 1962');
+    expect(p(groupToBlueprint(nodes, edges, sc.outer, { name: 'R', clearPromptText: true }), sc.pr.id).text).toBe('');
     expect(p(empty, sc.pr.id).negative).toBe('watermark');
     expect(p(empty, sc.imp.id).kind).toBe('picture'); // drives the port type: kept
     expect(p(empty, sc.gen.id).instruction).toBe('Restore: remove scratches, keep faces');
@@ -189,9 +191,10 @@ describe('insert twice in FREE space (store applyBlueprint + freeInsertCenter)',
     // layout: same relative positions as the source
     const impA = first.find((n) => n.type === 'import')!;
     expect(annA.x! - impA.x!).toBe(360);
-    // starts empty: the prompt text is gone, versions empty, settings kept
+    // starts empty of per-shot values: versions empty, settings kept; W10 fix (lane reuse): the prompt wording is
+    // the recipe and stays
     const prA = first.find((n) => n.type === 'prompt')!;
-    expect(prA.params.text).toBe('');
+    expect(prA.params.text).toBe('the grandmother at the lake, 1962');
     expect(first.every((n) => n.variants.length === 0)).toBe(true);
     const genA = first.find((n) => n.type === 'generate')!;
     expect(genA.params.model).toBe('nb3');

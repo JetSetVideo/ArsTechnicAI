@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus, ChevronDown, Play, Square, ZoomIn, ZoomOut, Maximize, Trash2, Scan, Undo2, Redo2, FolderClock, LocateFixed, AlertTriangle, Loader2,
 } from 'lucide-react';
@@ -12,6 +12,10 @@ import type { PipelineStageId } from '@/types/pipeline';
 import { formatShortcut } from '@/lib/shortcuts';
 import { BUTTON_ZOOM_STEP } from '@/lib/canvas/gestures';
 import { Toolbar } from '@/components/ui/primitives';
+import { useUserStore } from '@/stores/userStore';
+import { quoteKey, quoteRun, type RunQuote } from '@/lib/pipeline/runQuote';
+import { formatUsd } from '@/lib/usage/pricing';
+import rp from './RunPipeline.module.css';
 import { nodeIcon } from '../PipelineNodeCard';
 import styles from '../WorkshopFlow.module.css';
 
@@ -162,6 +166,96 @@ interface Props {
   onCenter: () => void;
 }
 
+const stageOrder = (n: { stage: PipelineStageId }) => STAGES[n.stage]?.order ?? 0;
+
+/**
+ * W10 FIX safety (J-critic D2/D3, filmshop #3): Run pipeline prices the WHOLE run first (lib/pipeline/runQuote.ts),
+ * shows it on the button, asks ONCE above the project limit (the lowest Generate "Ask before spending more than",
+ * $1 by default), skips nodes that are done and unchanged, and is off while anything runs. The confirm opens on
+ * Cancel; Enter never spends.
+ */
+function RunPipelineButton({ apiKey, nodeCount }: { apiKey: string; nodeCount: number }) {
+  const isRunning = usePipelineStore((s) => s.isRunning);
+  const anyRunning = usePipelineStore((s) => s.isRunning || s.runningNodeIds.length > 0);
+  const nodes = usePipelineStore((s) => s.nodes);
+  const edges = usePipelineStore((s) => s.edges);
+  const project = useUserStore((s) => s.currentProject?.name);
+  const key = useMemo(() => quoteKey(nodes, edges), [nodes, edges]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey (positions do not change the price)
+  const quote = useMemo(() => quoteRun(nodes, edges, { project, hasKey: !!apiKey, stageOrder }), [key, project, apiKey]);
+  const [ask, setAsk] = useState<RunQuote | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (ask) cancelRef.current?.focus(); }, [ask]);
+  useEffect(() => { if (anyRunning) setAsk(null); }, [anyRunning]);
+
+  const run = async () => {
+    if (anyRunning) return;
+    if (quote.needsConfirm) { setAsk(quote); return; }
+    const r = await usePipelineStore.getState().runAll(apiKey);
+    if (r.status === 'needs-confirm') setAsk(r.quote);
+  };
+  const confirmed = () => {
+    const q = ask;
+    setAsk(null);
+    if (q) void usePipelineStore.getState().runAll(apiKey, { approvedUsd: q.usd });
+  };
+  const paidLines = ask ? Object.values(ask.nodes).filter((n) => n.action === 'run' && n.paid && n.runs > 0) : [];
+  const priced = quote.usd > 0;
+  return (
+    <div className={rp.wrap}>
+      <button
+        type="button"
+        className={`${styles.tbtn} ${styles.runBtn}`}
+        disabled={nodeCount === 0 || anyRunning}
+        aria-busy={anyRunning || undefined}
+        onClick={() => void run()}
+        title={`Run the whole pipeline left → right · ${quote.summary}${quote.needsConfirm ? ` · asks first (over your ${formatUsd(quote.limit)} limit)` : ''}`}
+        aria-describedby={apiKey ? undefined : 'workshop-key-warning'}
+        data-run-pipeline
+        data-run-usd={quote.usd.toFixed(4)}
+      >
+        {anyRunning ? <Loader2 size={14} className={styles.spin} /> : <Play size={14} />}
+        {isRunning ? 'Running…' : anyRunning ? 'A node is running…' : priced ? `Run pipeline · ≈ ${formatUsd(quote.usd)}` : 'Run pipeline'}
+      </button>
+      {ask && (
+        <div
+          className={rp.confirm}
+          role="alertdialog"
+          aria-modal="false"
+          aria-labelledby="run-pipeline-confirm"
+          data-run-confirm
+          data-roving-skip
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Escape') setAsk(null);
+            // Enter never spends: on Spend it does nothing, anywhere else it cancels.
+            if (e.key === 'Enter') { e.preventDefault(); if (!(e.target as HTMLElement).closest('[data-run-confirm-yes]')) setAsk(null); }
+          }}
+        >
+          <div id="run-pipeline-confirm" className={rp.title}>
+            Spend ≈ {formatUsd(ask.usd)} on {ask.runs} run{ask.runs === 1 ? '' : 's'}?
+          </div>
+          <div className={rp.note}>
+            The whole pipeline is over your {formatUsd(ask.limit)} limit (the lowest “Ask before spending more than” of your
+            Generate nodes).{ask.paidSkipped ? ` ${ask.paidSkipped} paid node${ask.paidSkipped === 1 ? ' is' : 's are'} up to date and skipped.` : ''}
+          </div>
+          <ul className={rp.list} data-run-confirm-list>
+            {paidLines.map((n) => (
+              <li key={n.id}><span>{n.title}</span><span>{n.runs} run{n.runs === 1 ? '' : 's'} · ≈ {formatUsd(n.usd)}{n.resuming ? ' (rest of a batch)' : ''}</span></li>
+            ))}
+          </ul>
+          <div className={rp.row}>
+            <button type="button" ref={cancelRef} className={styles.tbtn} data-run-confirm-no onClick={() => setAsk(null)}>Cancel</button>
+            <button type="button" className={`${styles.tbtn} ${styles.runBtn}`} data-run-confirm-yes onClick={confirmed}>
+              Spend ≈ {formatUsd(ask.usd)}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Toolbar group boundary: the previous 1 px divider look, announced as a separator. */
 const Divider = () => <div className={styles.divider} role="separator" aria-orientation="vertical" />;
 
@@ -181,18 +275,7 @@ export function CanvasToolbar(props: Props) {
   return (
     <Toolbar label="Workshop tools" wrap className={styles.toolbar}>
       <CanvasAddMenu stageColor={props.stageColor} laneStages={props.laneStages} onAddNode={props.onAddNode} />
-      <button
-        type="button"
-        className={`${styles.tbtn} ${styles.runBtn}`}
-        disabled={props.nodeCount === 0 || isRunning}
-        aria-busy={isRunning || undefined}
-        onClick={() => void usePipelineStore.getState().runAll(props.apiKey)}
-        title="Run the whole pipeline left → right"
-        aria-describedby={props.apiKey ? undefined : 'workshop-key-warning'}
-      >
-        {isRunning ? <Loader2 size={14} className={styles.spin} /> : <Play size={14} />}
-        {isRunning ? 'Running…' : 'Run pipeline'}
-      </button>
+      <RunPipelineButton apiKey={props.apiKey} nodeCount={props.nodeCount} />
       {isRunning && (
         <button type="button" className={styles.tbtn} onClick={() => usePipelineStore.getState().stopRun()}>
           <Square size={13} /> Stop

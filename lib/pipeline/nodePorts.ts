@@ -72,7 +72,9 @@ export function resolvePorts(def: PipelineNodeDef | undefined, params: Record<st
       const id = `${spec.idPrefix}${name}`;
       if (taken.has(id)) continue;
       taken.add(id);
-      inputs.push({ id, label: name, type: spec.type, optional: true });
+      // W10 fix (lane reuse): labelled `{name}` so a refusal reads "It accepts context, {character}" (a slot in the
+      // text, not a type). Text ports also take a Character wire (portsCompatible: character → text).
+      inputs.push({ id, label: `{${name}}`, type: spec.type, optional: true });
     }
   }
   const outputs = def.outputs.map((p) => resolvePort(p, params));

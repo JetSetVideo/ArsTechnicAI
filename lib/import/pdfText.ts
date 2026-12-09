@@ -15,10 +15,23 @@ export interface PdfText {
 
 interface RawStream { dict: string; data: Buffer }
 
+/**
+ * W10 FIX safety (J-critic D5): a 261 KB PDF can hold a 256 MB Flate stream ("zip bomb"). Every inflate is capped
+ * (`maxOutputLength`), the whole file has one decoded budget, and any error ends as `unread` — never a 500.
+ */
+export const PDF_STREAM_MAX_BYTES = 8 * 1024 * 1024;
+export const PDF_TOTAL_MAX_BYTES = 20 * 1024 * 1024;
+/** Streams looked at per file (a crafted file with 100k tiny streams costs time, not text). */
+export const PDF_MAX_STREAMS = 5000;
+
+class PdfBudgetError extends Error {}
+
 function streams(buf: Buffer): RawStream[] {
   const out: RawStream[] = [];
   const src = buf.toString('latin1');
-  const re = /stream\r?\n/g;
+  // "endstream\n" also ends in "stream\n": without the look-behind it was taken for a new stream and the NEXT real
+  // stream was swallowed (every second content stream was lost — W10 FIX safety).
+  const re = /(?<!end)stream\r?\n/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(src))) {
     const start = m.index + m[0].length;
@@ -39,15 +52,37 @@ function streams(buf: Buffer): RawStream[] {
   return out;
 }
 
-function decode(s: RawStream): Buffer | null {
+/** Inflate with a hard output cap; a stream that would grow past it is a bomb → the whole file is `unread`. */
+function inflateCapped(data: Buffer, maxOutputLength: number): Buffer | null {
+  for (const fn of [zlib.inflateSync, zlib.inflateRawSync]) {
+    try {
+      const out = fn(data, { maxOutputLength });
+      if (out.length > maxOutputLength) throw new PdfBudgetError('stream too large');
+      return out;
+    } catch (err) {
+      if (err instanceof PdfBudgetError || (err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError) {
+        throw new PdfBudgetError('stream too large');
+      }
+      /* not this flavour of deflate: try the next one */
+    }
+  }
+  return null;
+}
+
+function decode(s: RawStream, budget: { left: number }): Buffer | null {
   if (/\/Subtype\s*\/Image/.test(s.dict)) return null;
   const filters = /\/Filter\s*(\[[^\]]*\]|\/\w+)/.exec(s.dict)?.[1] ?? '';
-  if (!filters) return s.data;
-  if (/^\/FlateDecode$|^\[\s*\/FlateDecode\s*\]$/.test(filters.trim())) {
-    try { return zlib.inflateSync(s.data); } catch { /* fall through */ }
-    try { return zlib.inflateRawSync(s.data); } catch { return null; }
+  let out: Buffer | null = null;
+  if (!filters) out = s.data;
+  else if (/^\/FlateDecode$|^\[\s*\/FlateDecode\s*\]$/.test(filters.trim())) {
+    out = inflateCapped(s.data, Math.min(PDF_STREAM_MAX_BYTES, budget.left));
   }
-  return null; // DCT, LZW, ASCII85…: not text we read
+  // DCT, LZW, ASCII85…: not text we read
+  if (out) {
+    budget.left -= out.length;
+    if (budget.left < 0) throw new PdfBudgetError('decoded text budget spent');
+  }
+  return out;
 }
 
 /** ToUnicode CMaps of the whole file merged (best effort: fonts rarely disagree on the same code). */
@@ -201,14 +236,28 @@ function looksReadable(text: string): boolean {
   return junk / Math.max(1, visible) < 0.1 && letters / Math.max(1, visible) > 0.5;
 }
 
+/** Best-effort text of a PDF. Never throws: a bomb, a broken file or any parser error → `unread` ("text not read"). */
 export function extractPdfText(buf: Buffer): PdfText {
+  let pages = 0;
+  try {
+    return readPdf(buf, (n) => { pages = n; });
+  } catch {
+    return { text: '', pages, status: 'unread' };
+  }
+}
+
+function readPdf(buf: Buffer, setPages: (n: number) => void): PdfText {
   const head = buf.subarray(0, 1024).toString('latin1');
   if (!head.includes('%PDF')) return { text: '', pages: 0, status: 'unread' };
   const raw = buf.toString('latin1');
   const pages = (raw.match(/\/Type\s*\/Page(?![s\w])/g) ?? []).length;
+  setPages(pages);
   const decoded: string[] = [];
-  for (const s of streams(buf)) {
-    const d = decode(s);
+  const budget = { left: PDF_TOTAL_MAX_BYTES };
+  const all = streams(buf);
+  if (all.length > PDF_MAX_STREAMS) return { text: '', pages, status: 'unread' };
+  for (const s of all) {
+    const d = decode(s, budget);
     if (d) decoded.push(d.toString('latin1'));
   }
   const cmap = unicodeMap(decoded);

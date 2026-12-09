@@ -5,10 +5,13 @@
  *
  * Body: the raw image bytes (≤ 80 MB). Headers: `x-ars-name` (original file name,
  * URI-encoded), optional `x-ars-project` (owner sidecar, as /api/generate writes).
- * → 200 { url, name, width, height, bytes, originalWidth, originalHeight }
- * The picture is EXIF-rotated, metadata-stripped and capped at 2048 px (same rule
- * as canvas ingest, lib/pipeline/ingest.ts), WebP q92. Content-addressed: the same
- * picture imported twice is one file.
+ * → 200 { url, name, width, height, bytes, originalWidth, originalHeight,
+ *         masterUrl, masterBytes, masterFormat, modelUrl, modelWidth, modelHeight, modelBytes }
+ * `url` is the WORKING COPY the cards show: EXIF-rotated, metadata-stripped and capped at 2048 px (same rule as
+ * canvas ingest, lib/pipeline/ingest.ts), WebP q92. Content-addressed: the same picture imported twice is one file.
+ * W10 fix (fidelity): the ORIGINAL bytes are kept too, unchanged, as the master (`imp-<sha>-<slug>-original.<ext>`),
+ * and `modelUrl` is what Generate sends: the master itself when a model can take it (PNG/JPEG/WebP, upright, long
+ * edge ≤ MODEL_MAX_SIDE, ≤ MODEL_MAX_BYTES), else a copy at the model's max size (PNG for lossless sources).
  * → 400 empty · 413 too large · 422 not a picture. Owner over loopback or a signed-in user.
  */
 import { createHash } from 'crypto';
@@ -24,6 +27,45 @@ export const config = { api: { bodyParser: false } };
 
 export const MAX_IMPORT_BYTES = 80 * 1024 * 1024;
 export const IMPORT_MAX_DIMENSION = 2048;
+/** Largest picture sent to a model (Gemini 4K output; inputs above this are tiled down anyway). */
+export const MODEL_MAX_SIDE = 4096;
+/** Inline-request budget per picture (Gemini caps a request at ~20 MB; base64 adds a third). */
+export const MODEL_MAX_BYTES = 12 * 1024 * 1024;
+const MASTER_EXT: Record<string, string> = { png: 'png', jpeg: 'jpg', webp: 'webp', tiff: 'tif', gif: 'gif', heif: 'heic', avif: 'avif', svg: 'svg' };
+const SENDABLE = new Set(['png', 'jpeg', 'webp']);
+const LOSSLESS = new Set(['png', 'tiff', 'gif']);
+
+async function writeOnce(dir: string, name: string, data: Buffer, owner: string | null): Promise<void> {
+  try {
+    await fs.writeFile(path.join(dir, name), data, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  if (owner) await fs.writeFile(path.join(dir, ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
+}
+
+/** The picture a model gets: the master when it fits, else a copy at the model's max size. Exported for tests. */
+export async function modelCopy(raw: Buffer, meta: sharp.Metadata): Promise<{ data: Buffer | null; ext: string; width: number; height: number }> {
+  const fmt = String(meta.format ?? '');
+  const swap = (meta.orientation ?? 1) >= 5;
+  const w = (swap ? meta.height : meta.width) ?? 0;
+  const h = (swap ? meta.width : meta.height) ?? 0;
+  const upright = (meta.orientation ?? 1) === 1;
+  if (SENDABLE.has(fmt) && upright && Math.max(w, h) <= MODEL_MAX_SIDE && raw.length <= MODEL_MAX_BYTES) {
+    return { data: null, ext: MASTER_EXT[fmt], width: w, height: h };
+  }
+  const base = () => sharp(raw, { limitInputPixels: 120_000_000 }).rotate()
+    .resize(MODEL_MAX_SIDE, MODEL_MAX_SIDE, { fit: 'inside', withoutEnlargement: true });
+  let out = LOSSLESS.has(fmt)
+    ? await base().png({ compressionLevel: 9 }).toBuffer({ resolveWithObject: true })
+    : await base().jpeg({ quality: 95 }).toBuffer({ resolveWithObject: true });
+  if (out.data.length > MODEL_MAX_BYTES) out = await base().jpeg({ quality: 95 }).toBuffer({ resolveWithObject: true });
+  if (out.data.length > MODEL_MAX_BYTES) {
+    out = await sharp(raw, { limitInputPixels: 120_000_000 }).rotate().resize(3072, 3072, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 90 }).toBuffer({ resolveWithObject: true });
+  }
+  return { data: out.data, ext: out.info.format === 'png' ? 'png' : 'jpg', width: out.info.width, height: out.info.height };
+}
 
 class TooLarge extends Error {}
 
@@ -55,7 +97,7 @@ function header(req: NextApiRequest, name: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+export async function handleImportPicture(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -99,7 +141,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     await fs.writeFile(path.join(dir, ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
   }
   const swap = (meta.orientation ?? 1) >= 5;
-  return res.status(200).json({
+  const base = {
     url: `/generated/${name}`,
     name: original,
     width: out.info.width,
@@ -107,7 +149,35 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     bytes: out.data.length,
     originalWidth: swap ? meta.height : meta.width,
     originalHeight: swap ? meta.width : meta.height,
+  };
+  // The master is opt-in (`x-ars-master: 1`, sent by the Import node): canvas ingests and sketch saves only need the
+  // working copy.
+  if (header(req, 'x-ars-master') !== '1') return res.status(200).json(base);
+  // Master: the original bytes, unchanged (content-addressed on those bytes). Model copy only when needed.
+  const fmt = String(meta.format ?? '');
+  const rawHash = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  const masterName = `imp-${rawHash}-${importSlug(original)}-original.${MASTER_EXT[fmt] ?? 'bin'}`;
+  let model: Awaited<ReturnType<typeof modelCopy>>;
+  try {
+    await writeOnce(dir, masterName, raw, owner);
+    model = await modelCopy(raw, meta);
+  } catch {
+    return res.status(500).json({ error: 'Could not save the original picture' });
+  }
+  const modelName = model.data ? `imp-${rawHash}-${importSlug(original)}-model.${model.ext}` : masterName;
+  if (model.data) {
+    try { await writeOnce(dir, modelName, model.data, owner); } catch { return res.status(500).json({ error: 'Could not save the picture' }); }
+  }
+  return res.status(200).json({
+    ...base,
+    masterUrl: `/generated/${masterName}`,
+    masterBytes: raw.length,
+    masterFormat: MASTER_EXT[fmt] ?? fmt,
+    modelUrl: `/generated/${modelName}`,
+    modelWidth: model.width,
+    modelHeight: model.height,
+    modelBytes: model.data ? model.data.length : raw.length,
   });
 }
 
-export default withPrincipal(handler, { allowLocal: true });
+export default withPrincipal(handleImportPicture, { allowLocal: true });

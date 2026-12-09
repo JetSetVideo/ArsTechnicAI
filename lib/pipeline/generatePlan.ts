@@ -13,6 +13,11 @@
 //     combination is one run, `{bg}` is filled in the prompt and in the file name.
 //   • count: params.variantCount pictures (or texts) per combination.
 //
+// W10 FIX (lane fidelity): a Prompt with text only in params counts (promptPayload); Annotate regions go to every
+// batch item of the SAME SIZE as the annotated picture (mask per item; "pixel for pixel" only when a mask is sent);
+// documents pair with pictures by file-name prefix; `{v}` = next free version per file name; names follow lineage
+// back to the imported file; imported pictures are sent from their master copy (meta.modelUrl).
+//
 // Pure: no fetch, no store, no DOM. Pictures stay as their source strings (URL or data URL) + layers; the runner
 // turns them into data URLs right before the paid call.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -24,8 +29,13 @@ import { findPort, portPicture } from '@/lib/pipeline/nodePorts';
 import { normalizeAspectRatio, normalizeImageSize } from '@/lib/pipeline/bananaModels';
 import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
 import { estimateUsd } from '@/lib/nb3/estimate';
-import { fillTemplate, wiredPromptVars } from '@/lib/pipeline/promptVars';
-import { finalStem, outputFormat, renderOutputStem, type OutputFormat } from '@/lib/files/outputName';
+import { fillTemplate, promptPayload, wiredPromptVars } from '@/lib/pipeline/promptVars';
+import {
+  cleanSubfolderText, fileStem, finalStem, hasVersionToken, nextVersion, outputFormat, renderOutputStem, withVersion,
+  type OutputFormat,
+} from '@/lib/files/outputName';
+import { checkSaveFolder } from '@/lib/files/saveFolder';
+import { CHARACTER_TYPE, characterRefs, characterVersion } from '@/lib/pipeline/characterRefs';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
@@ -117,6 +127,16 @@ export interface PlanItem {
   /** Folder of the subject picture on disk (Same folder / Sub-folder). */
   originPath?: string;
   usd: number;
+  /** Predicted file stem for the preview (`{v}` filled); `stem` keeps `{v}` for the server to resolve. */
+  name: string;
+  /** This run sends a hard mask (Nano Banana 3 + change regions on a picture of the annotated size). */
+  masked: boolean;
+  /** Annotate regions apply to this run's picture. */
+  regions: boolean;
+  /** The subject picture is lossless (PNG/TIFF…): save a WebP output lossless. */
+  lossless: boolean;
+  /** Documents attached to this run (file names / titles). */
+  docs: string[];
 }
 
 export interface GeneratePlan {
@@ -137,6 +157,8 @@ export interface GeneratePlan {
   /** First / last file name with extension (preview). */
   names: { first: string; last: string; repeats: number };
   folderLabel: string;
+  /** Short lines for the card under the runs/price line (regions per item, unmatched documents). */
+  cardNotes: string[];
   textFormat: 'plain' | 'json';
   jsonFields: string[];
   ok: boolean;
@@ -214,19 +236,22 @@ const where = (l: { x: number; y: number; w: number; h: number }) =>
   `${pct(l.x)}–${pct(l.x + l.w)}% across, ${pct(l.y)}–${pct(l.y + l.h)}% down`;
 
 /** Annotate regions → numbered instructions. Mask layers without region meta still count (include/exclude). */
-export function regionInstructions(layers: AssetLayer[] | undefined): { lines: string[]; change: number; keep: number } {
+export function regionInstructions(layers: AssetLayer[] | undefined, masked = true): { lines: string[]; change: number; keep: number; maskable: number } {
   const masks = (layers ?? []).filter((l) => l.kind === 'mask' && l.visible !== false);
   const lines: string[] = [];
   let change = 0;
   let keep = 0;
+  let maskable = 0;
   masks.forEach((l, i) => {
     const r = l.region;
     const n = r?.n ?? i + 1;
     const kind = r?.kind ?? (l.maskMode === 'exclude' ? 'keep' : 'change');
     const text = str(l.prompt).trim();
+    if (kind === 'change') maskable += 1;
     if (kind === 'keep') {
       keep += 1;
-      lines.push(`Region ${n} (${where(l)}): keep exactly as it is, pixel for pixel.`);
+      // "Pixel for pixel" is only promised when a hard mask is actually sent.
+      lines.push(masked ? `Region ${n} (${where(l)}): keep exactly as it is, pixel for pixel.` : `Region ${n} (${where(l)}): keep this part as it is.`);
     } else if (kind === 'move' && r?.target) {
       change += 1;
       lines.push(`Region ${n} (${where(l)}): move and scale what is there into the box ${where(r.target)}${text ? ` — ${text}` : ''}. Fill the old place naturally.`);
@@ -237,7 +262,7 @@ export function regionInstructions(layers: AssetLayer[] | undefined): { lines: s
       lines.push(`Region ${n} (${where(l)}): ${text}${/[.!?]$/.test(text) ? '' : '.'}${how}`);
     }
   });
-  return { lines, change, keep };
+  return { lines, change, keep, maskable };
 }
 
 export function sketchPhrase(strength: number): string {
@@ -249,6 +274,15 @@ export function sketchPhrase(strength: number): string {
 /** What a wire carries right now: pictures (with layers) and text. */
 function payloadOf(input: RunInput): { pics: NodeVariant[]; text: string } {
   const fromPort = input.edge.fromPort;
+  // A Character filled in but not applied yet (starter / workflow insert): read its params like its version would.
+  if (input.source.type === CHARACTER_TYPE && !input.variant && !input.variants.length) {
+    const cv = characterVersion(input.source);
+    const refs = Array.isArray(cv?.meta.refs) ? (cv!.meta.refs as string[]) : [];
+    return {
+      pics: refs.map((image, k) => ({ id: `${input.source.id}-ref${k}`, label: cv?.label ?? 'Character', image, createdAt: 0 } as NodeVariant)),
+      text: (cv?.text ?? '').trim(),
+    };
+  }
   const variants = input.variants.length ? input.variants : input.variant ? [input.variant] : [];
   const pics = variants
     .map((v) => {
@@ -256,13 +290,70 @@ function payloadOf(input: RunInput): { pics: NodeVariant[]; text: string } {
       return src ? (src === v.image ? v : { ...v, image: src, layers: undefined }) : undefined;
     })
     .filter((v): v is NodeVariant => !!v);
-  const text = str(input.variant?.text).trim();
+  // A Prompt's text may live only in its params (starters, workflow inserts): the authoring helper reads the
+  // working version and falls back to params, so a freshly inserted Prompt runs as it reads.
+  const text = (input.source.type === 'prompt' ? promptPayload(input.source, input.variant).text : str(input.variant?.text)).trim();
   return { pics, text };
 }
 
-/** A picture's own name (imported file name, else a meaningful version label), else the source node title. */
-const pictureName = (input: RunInput, v?: NodeVariant) =>
-  metaStr(v, 'name') || (v?.label && !/^v\d+$/i.test(v.label) ? v.label : '') || input.source.title;
+/** Version labels that say nothing about the picture ("v2", Annotate's "Notes"). */
+const GENERIC_LABEL = /^(v\d+|notes|picture|image|untitled)$/i;
+const ownName = (v?: NodeVariant): string =>
+  metaStr(v, 'name') || (v?.label && !GENERIC_LABEL.test(v.label.trim()) ? v.label : '');
+
+/** Follow `meta.from` back (Annotate → Import) to the first version with a real name. */
+function lineageSource(v: NodeVariant | undefined, nodes: PipelineNode[], depth = 4): NodeVariant | undefined {
+  const from = Array.isArray(v?.meta?.from) ? (v!.meta!.from as { nodeId?: string; variantId?: string }[]) : [];
+  for (const ref of from) {
+    const n = nodes.find((x) => x.id === ref?.nodeId);
+    if (!n) continue;
+    const pv = n.variants.find((x) => x.id === ref.variantId) ?? front(n);
+    if (ownName(pv)) return pv;
+    if (depth > 0) {
+      const deeper = lineageSource(pv, nodes, depth - 1);
+      if (deeper) return deeper;
+    }
+  }
+  return undefined;
+}
+const lineageName = (v: NodeVariant | undefined, nodes: PipelineNode[]): string => ownName(lineageSource(v, nodes));
+
+/** A picture's own name (imported file name, else a meaningful version label), else its lineage's, else the node title. */
+const pictureName = (input: RunInput, v?: NodeVariant, nodes?: PipelineNode[]) =>
+  ownName(v) || (nodes ? lineageName(v, nodes) : '') || input.source.title;
+
+/** What a model gets for a picture: the imported master (up to the model's max size) unless drawing marks need baking. */
+export function modelSrc(v: NodeVariant): string {
+  const url = metaStr(v, 'modelUrl');
+  const marks = (v.layers ?? []).some((l) => l.kind !== 'mask' && l.visible !== false);
+  return url && !marks ? url : v.image!;
+}
+
+const LOSSLESS_FORMAT = /^(png|tiff?|bmp|gif)$/i;
+/** The picture came from a lossless file (PNG scan, TIFF…). */
+export function isLossless(v: NodeVariant | undefined): boolean {
+  if (!v) return false;
+  const fmt = metaStr(v, 'masterFormat');
+  if (fmt) return LOSSLESS_FORMAT.test(fmt);
+  const name = metaStr(v, 'name') || '';
+  return /\.(png|tiff?|bmp)$/i.test(name);
+}
+
+const sizeOf = (v: NodeVariant | undefined): { w: number; h: number } | null => {
+  const w = Number(v?.meta?.width);
+  const h = Number(v?.meta?.height);
+  return w > 0 && h > 0 ? { w, h } : null;
+};
+
+/** Doc ↔ picture by file-name prefix: SKU101.png ↔ SKU101.txt / SKU101_spec.pdf (case-insensitive). */
+export function namesPair(pictureName: string, docName: string): boolean {
+  const a = fileStem(pictureName).toLowerCase().trim();
+  const b = fileStem(docName).toLowerCase().trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const starts = (x: string, y: string) => x.startsWith(y) && /[_\-. ]/.test(x.charAt(y.length));
+  return starts(b, a) || starts(a, b);
+}
 
 const usableDir = (p: string | undefined): string | undefined =>
   p && (p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('~/')) && !p.startsWith('/generated/') ? p : undefined;
@@ -298,6 +389,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const warnings: string[] = [];
   const by = (port: string) => inputs.filter((i) => i.port === port);
   const label = (i: RunInput) => `“${i.source.title}”`;
+  const nodesOf = ctx.graph?.nodes;
+  const cardNotes: string[] = [];
 
   // 1. Input checks: a wire that carries nothing blocks (never pay for a run that silently drops an input).
   for (const i of inputs) {
@@ -305,6 +398,11 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     const wantsPicture = ['pictures', 'sketch', 'annotated'].includes(i.port);
     const wantsText = ['prompt', 'documents'].includes(i.port);
     const empty = wantsPicture ? pics.length === 0 : wantsText ? !text : pics.length === 0 && !text;
+    if (empty && i.port === 'characters') {
+      // An empty Character card is optional context, not a missing input: say it, never block the run.
+      warnings.push(`Characters: ${label(i)} is empty — not sent (give it a name, a look or a picture to use it).`);
+      continue;
+    }
     if (empty) {
       const port = findPort({ type: 'generate', params } as PipelineNode, i.port, 'in')?.label ?? i.port;
       blockers.push(`${port}: ${label(i)} is wired but empty — ${wantsPicture ? 'give it a picture' : wantsText ? 'write or run it' : 'fill it'} first. Nothing was sent.`);
@@ -321,11 +419,25 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     return fillTemplate(text, wired.values).text;
   };
   const promptTexts = promptInputs.map((i) => wiredFill(i, payloadOf(i).text)).filter(Boolean);
-  const negatives = promptInputs.map((i) => wiredFill(i, str(i.variant?.meta?.negative).trim())).filter(Boolean);
+  const negativeOf = (i: RunInput) => (i.source.type === 'prompt' ? promptPayload(i.source, i.variant).negative : str(i.variant?.meta?.negative)).trim();
+  const negatives = promptInputs.map((i) => wiredFill(i, negativeOf(i))).filter(Boolean);
   const lists: Record<string, string[]> = {};
-  for (const i of promptInputs) for (const [k, v] of Object.entries(listsOf(i))) if (!lists[k]) lists[k] = v;
+  for (const i of promptInputs) {
+    const own = i.source.type === 'prompt' ? promptPayload(i.source, i.variant).lists : listsOf(i);
+    for (const [k, v] of Object.entries(own)) if (!lists[k] && v.length) lists[k] = v;
+  }
   const instruction = str(paramOf<string>(params, 'instruction')).trim();
-  const docs = by('documents').map((i) => ({ title: i.source.title, text: payloadOf(i).text })).filter((d) => d.text);
+  // Every document an Import holds (not just its front one), with its file name for pairing.
+  const docs = by('documents').flatMap((i) => {
+    const isImport = PIPELINE_NODE_DEFS[i.source.type]?.execution === 'import';
+    const vs = isImport ? (i.variants.length ? i.variants : i.variant ? [i.variant] : []) : [];
+    if (!vs.length) {
+      const text = payloadOf(i).text;
+      return text ? [{ title: i.source.title, name: '', text }] : [];
+    }
+    return vs.filter((v) => str(v.text).trim())
+      .map((v) => ({ title: ownName(v) || i.source.title, name: ownName(v), text: str(v.text).trim() }));
+  });
   const textOf = (port: string) => by(port).map((i) => payloadOf(i).text).filter(Boolean).join('; ');
 
   // 3. Pictures by role.
@@ -339,17 +451,28 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const annotated = by('annotated')[0];
   const annotatedPic = annotated ? payloadOf(annotated).pics[0] : undefined;
   if (annotated && annotated.variants.length > 1) warnings.push(`Picture + notes: uses 1 of ${annotated.variants.length} pictures.`);
-  const regions = regionInstructions(annotatedPic?.layers);
+  const regionsAll = regionInstructions(annotatedPic?.layers);
   const sketchStrength = Number(paramOf<number>(params, 'sketchStrength') ?? 0.7);
 
   // Fixed (non-batch) pictures, in send order after the item's own picture.
   const fixed: PlanPicture[] = [];
   const pic = (v: NodeVariant, role: PlanPicture['role'], i: RunInput, lbl?: string, keepLayers = false): PlanPicture => ({
-    src: v.image!, layers: keepLayers ? v.layers : v.layers?.filter((l) => l.kind !== 'mask'), role, label: lbl ?? pictureName(i, v),
+    src: modelSrc(v), layers: keepLayers ? v.layers : v.layers?.filter((l) => l.kind !== 'mask'), role, label: lbl ?? pictureName(i, v, nodesOf),
     nodeId: i.source.id, variantId: v.id, port: i.port,
   });
   for (const i of by('sketch')) for (const v of payloadOf(i).pics.slice(0, 1)) fixed.push(pic(v, 'sketch', i, `${i.source.title} (sketch)`));
-  for (const i of by('characters')) for (const v of payloadOf(i).pics.slice(0, 2)) fixed.push(pic(v, 'character', i, `${i.source.title} (character)`));
+  for (const i of by('characters')) {
+    // A Character's model sheet: its main picture (the version) + its other reference pictures (params.refs), up to 4.
+    const sent = new Set<string>();
+    const sheet: NodeVariant[] = [];
+    for (const v of payloadOf(i).pics) if (v.image && !sent.has(v.image)) { sent.add(v.image); sheet.push(v); }
+    for (const url of characterRefs(i.source.params)) {
+      if (sent.has(url)) continue;
+      sent.add(url);
+      sheet.push({ id: `${i.source.id}-ref-${sheet.length}`, label: 'ref', image: url, createdAt: 0 } as NodeVariant);
+    }
+    sheet.slice(0, 4).forEach((v, k) => fixed.push(pic(v, 'character', i, `${i.source.title} (character${k ? ` ref ${k + 1}` : ''})`)));
+  }
   for (const w of roleWires) {
     if (w.role === 'subject') {
       if (w !== axis && w.pics[0] && (axis || w !== subjects[0] || annotatedPic)) fixed.push(pic(w.pics[0], 'reference', w.input));
@@ -364,20 +487,31 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   // The picture each run works on: the set item, else the annotated picture, else the first subject.
   const single = !axis ? (annotatedPic && annotated ? { v: annotatedPic, i: annotated } : subjects[0] ? { v: subjects[0].pics[0], i: subjects[0].input } : undefined) : undefined;
   const items0: { v?: NodeVariant; i?: RunInput; label?: string }[] = axis
-    ? axis.pics.map((v) => ({ v, i: axis.input, label: pictureName(axis.input, v) }))
-    : [{ v: single?.v, i: single?.i, label: single ? pictureName(single.i, single.v) : undefined }];
-  if (axis && annotatedPic) warnings.push(`Regions from ${label(annotated!)} apply to every picture of the set.`);
+    ? axis.pics.map((v) => ({ v, i: axis.input, label: pictureName(axis.input, v, nodesOf) }))
+    : [{ v: single?.v, i: single?.i, label: single ? pictureName(single.i, single.v, nodesOf) : undefined }];
 
   // 4. Model / call.
   const hasBase = !!(axis || single);
   const sizeParam = normalizeImageSize(paramOf<string>(params, 'imageSize')) ?? '1K';
   const ratioParam = str(paramOf<string>(params, 'aspectRatio'));
   const aspectRatio = ratioParam === 'source' ? undefined : normalizeAspectRatio(ratioParam);
-  const masked = mode === 'image' && model === 'nb3' && !axis && !!annotatedPic && single?.v === annotatedPic && regions.change > 0;
+  // Regions are drawn on ONE picture: they go to every batch item of the same size (or that very picture), as a hard
+  // mask when Nano Banana 3 edits and there is a change region; otherwise as words, never promising pixel identity.
+  const annSize = sizeOf(annotatedPic);
+  const annFrom = Array.isArray(annotatedPic?.meta?.from) ? (annotatedPic!.meta!.from as { variantId?: string }[]).map((r) => r?.variantId) : [];
+  const regionsFit = (v?: NodeVariant): boolean => {
+    if (!v || !annotatedPic || !regionsAll.lines.length) return false;
+    if (v === annotatedPic || annFrom.includes(v.id)) return true;
+    const vs = sizeOf(v);
+    return !!annSize && !!vs && vs.w === annSize.w && vs.h === annSize.h;
+  };
+  const canMask = mode === 'image' && model === 'nb3' && regionsAll.maskable > 0;
+  const itemRegions = items0.map((it) => regionsFit(it.v));
+  const masked = canMask && itemRegions.some(Boolean);
   const call: PlanCall = mode === 'text'
     ? { route: 'generate', kind: 'text', model: TEXT_MODEL.apiModel, masked: false }
     : model === 'nb3'
-      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked }
+      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked }  // any item masked (see PlanItem.masked)
       : { route: 'generate', kind: hasBase ? 'image-edit' : 'image', model: GENERATE_MODELS.nb2.apiModel, aspectRatio, imageSize: sizeParam, masked: false };
   if (mode === 'image' && model === 'nb3' && !hasBase) {
     blockers.push('Nano Banana 3 edits a picture: wire one into Pictures (as Subject) or Picture + notes — or switch to Nano Banana 2 to make one from words.');
@@ -395,7 +529,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   if (mode === 'text' && !hasBase && !fixed.length && !docs.length && !promptTexts.length && !instruction) {
     blockers.push('Nothing to read: wire a picture, a document or a prompt.');
   }
-  if (mode === 'image' && !promptTexts.length && !instruction && !regions.lines.length && !hasBase && !fixed.length) {
+  if (mode === 'image' && !promptTexts.length && !instruction && !regionsAll.lines.length && !hasBase && !fixed.length) {
     blockers.push('Nothing to make: write an Instruction or wire a Prompt.');
   }
 
@@ -410,7 +544,9 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const saveTo = str(paramOf<string>(params, 'saveTo')) || 'project';
   const fmt: OutputFormat = outputFormat(paramOf<string>(params, 'format'));
   const ext = mode === 'text' ? (textFormat === 'json' ? 'json' : 'txt') : fmt;
-  if (saveTo === 'folder' && !str(params.folder).trim()) blockers.push('Save to: choose a folder (or save to the project folder).');
+  // Folder rules shared with the runner + server (lane safety): a refused folder blocks BEFORE anything is paid.
+  const folderProblem = checkSaveFolder({ saveTo, folder: params.folder, subfolder: params.subfolder });
+  if (folderProblem) blockers.push(folderProblem);
   const seedParam = Number(paramOf<number>(params, 'seed') ?? -1);
   const seedLock = paramOf<boolean>(params, 'seedLock') === true;
   const template = paramOf<string>(params, 'nameTemplate');
@@ -424,7 +560,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
       : ROLE_PHRASE[p.role as PictureRole] ?? p.role,
   }))).replace(/^Reference pictures, in order:/, 'Pictures attached, in order:');
 
-  const sharedLines = (vars: Record<string, string>): string[] => {
+  const sharedLines = (vars: Record<string, string>, regionMode: 'none' | 'masked' | 'words' = 'none'): string[] => {
+    const regions = regionMode === 'none' ? { lines: [] as string[], change: 0 } : regionInstructions(annotatedPic?.layers, regionMode === 'masked');
     const lines: string[] = [];
     if (instruction) lines.push(fillVars(instruction, vars));
     for (const t of promptTexts) lines.push(fillVars(t, vars));
@@ -436,30 +573,99 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     }
     if (regions.lines.length) {
       lines.push(...regions.lines);
-      if (regions.change > 0) lines.push('Everything outside the numbered regions stays exactly as it is.');
+      if (regions.change > 0) {
+        lines.push(regionMode === 'masked'
+          ? 'Everything outside the numbered regions stays exactly as it is.'
+          : 'Leave everything outside the numbered regions as it is.');
+      }
     }
     if (negatives.length) lines.push(`Avoid: ${negatives.map((n) => fillVars(n, vars)).join('; ')}.`);
     return lines;
   };
 
   // 9. Items.
+  // Documents: paired per set item by file-name prefix; unpaired ones go to every run (and say so).
+  const pairedDocs = new Map<number, typeof docs>();
+  const unpairedDocs = axis ? docs.filter((d) => !items0.some((it) => it.label && d.name && namesPair(it.label, d.name))) : docs;
+  if (axis && docs.length) {
+    items0.forEach((it, k) => pairedDocs.set(k, docs.filter((d) => !!it.label && !!d.name && namesPair(it.label, d.name))));
+    const matched = [...pairedDocs.values()].filter((d) => d.length).length;
+    if (matched) {
+      const pairs = items0.map((it, k) => (pairedDocs.get(k)?.length ? `${fileStem(it.label ?? '')} ↔ ${pairedDocs.get(k)!.map((d) => d.name).join(', ')}` : '')).filter(Boolean);
+      warnings.push(`Documents matched by file name: ${pairs.slice(0, 6).join(' · ')}${pairs.length > 6 ? ` (+${pairs.length - 6} more)` : ''}.${matched < items0.length ? ` ${items0.length - matched} of ${items0.length} pictures have no matching document.` : ''}`);
+    }
+    if (unpairedDocs.length) {
+      const n0 = unpairedDocs.length;
+      warnings.push(`${n0} document${n0 > 1 ? 's' : ''} not matched by file name — attached to all ${items0.length} runs: ${unpairedDocs.map((d) => d.name || d.title).slice(0, 4).join(', ')}${n0 > 4 ? '…' : ''}. Name them like the pictures (SKU101.png ↔ SKU101.txt) to pair them.`);
+      cardNotes.push(`${n0} document${n0 > 1 ? 's' : ''} attached to all ${items0.length} runs (not matched by name)`);
+    }
+  }
+  const docsFor = (k: number) => [...(pairedDocs.get(k) ?? []), ...unpairedDocs];
+
+  // Regions per item: say how they spread over the set (card + panel).
+  if (annotatedPic && regionsAll.lines.length) {
+    const hit = itemRegions.filter(Boolean).length;
+    const how = canMask ? 'hard mask — outside kept pixel for pixel' : model === 'nb3' && mode === 'image'
+      ? 'as words only (no change region, so no mask)' : 'as words only — no mask is sent, so the rest is not guaranteed unchanged';
+    if (axis) {
+      const N = items0.length;
+      const line = hit === N ? `Same regions for all ${N}` : hit === 1 && itemRegions[0] ? 'Regions only on item 1'
+        : hit === 0 ? 'Regions fit no picture of the set (other size) — not sent' : `Regions on ${hit} of ${N} (same size only)`;
+      cardNotes.push(line);
+      warnings.push(`${line}: the regions from ${label(annotated!)} were drawn on one ${annSize ? `${annSize.w} × ${annSize.h} px ` : ''}picture and go only to pictures of that size (${how}).${hit < N ? ' Annotate another picture to cover the rest.' : ''}`);
+    } else if (!canMask && mode === 'image') {
+      warnings.push(`Regions are sent ${how}.`);
+    }
+  }
+
+  // `{v}` = next free version per file name: continue after the versions this node already saved (the server
+  // checks the folder again at write time and has the last word).
+  const ownNode = node as PlanNode & { variants?: NodeVariant[] };
+  const existingNames = (ownNode.variants ?? []).map((v) => metaStr(v, 'name') || v.label || '').filter(Boolean);
+  const versionBase = new Map<string, number>();
+  const nextName = (stem: string): string => {
+    if (!hasVersionToken(stem)) return stem;
+    const v = versionBase.get(stem) ?? nextVersion(stem, existingNames);
+    versionBase.set(stem, v + 1);
+    return withVersion(stem, v);
+  };
+  const sub = cleanSubfolderText(params.subfolder);
+  let noFolder = 0;
+
   const items: PlanItem[] = [];
   let n = 0;
   items0.forEach((it, setIndex) => {
+    const hasRegions = itemRegions[setIndex] === true;
+    const itemMasked = hasRegions && canMask;
+    const regionMode = hasRegions ? (itemMasked ? 'masked' : 'words') : 'none';
+    const itemDocs = docsFor(setIndex);
+    const origin = it.v ? usableDir(metaStr(it.v, 'path') ?? metaStr(it.v, 'outputPath')) : undefined;
+    // Same folder / Sub-folder for a picture that has no folder on this machine (an import): the server saves to the
+    // project folder — name it like the project folder does (sub-folder as prefix).
+    const saveAs = (saveTo === 'same' || saveTo === 'subfolder') && !origin ? 'project' : saveTo;
+    if (saveAs !== saveTo) noFolder += 1;
     for (const vars of combos) {
       for (let copy = 1; copy <= count; copy += 1) {
         n += 1;
         if (n > MAX_RUNS) return;
         const pictures: PlanPicture[] = [];
-        if (it.v && it.i) pictures.push(pic(it.v, it.v === annotatedPic ? 'notes' : 'subject', it.i, it.label, true));
+        if (it.v && it.i) {
+          const base = pic(it.v, it.v === annotatedPic || hasRegions ? 'notes' : 'subject', it.i, it.label, true);
+          // The item's own marks stay; the annotated regions ride along only on a picture they fit.
+          const own = (it.v.layers ?? []).filter((l) => l.kind !== 'mask');
+          base.layers = it.v === annotatedPic ? it.v.layers
+            : hasRegions ? [...own, ...(annotatedPic?.layers ?? []).filter((l) => l.kind === 'mask')] : own;
+          if (base.layers && !base.layers.length) base.layers = undefined;
+          pictures.push(base);
+        }
         pictures.push(...fixed);
         const sent = pictures.slice(0, cap);
-        const lines = sharedLines(vars);
+        const lines = sharedLines(vars, regionMode);
         let prompt: string;
         if (mode === 'text') {
           const task = TEXT_PRESETS[preset].task;
           const parts = [task, ...lines].filter(Boolean);
-          if (docs.length) parts.push(`Documents:\n${docs.map((d) => `— ${d.title}:\n${d.text.slice(0, 8000)}`).join('\n')}`);
+          if (itemDocs.length) parts.push(`Documents:\n${itemDocs.map((d) => `— ${d.title}:\n${d.text.slice(0, 8000)}`).join('\n')}`);
           if (sent.length) parts.push(pictureListFor(sent));
           parts.push(textFormat === 'json'
             ? `Reply with ONLY a JSON object with exactly these keys: ${jsonFields.join(', ')}. No code fences, no other text.`
@@ -472,13 +678,15 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
           prompt = parts.join('\n');
         }
         const name = it.label ?? node.title;
-        const stem = finalStem(renderOutputStem(template, { project: ctx.project, node: node.title, name, n, vars, now: ctx.now }), saveTo, params.subfolder);
+        const stem = finalStem(renderOutputStem(template, { project: ctx.project, node: node.title, name, n, vars, now: ctx.now }), saveAs, params.subfolder);
         const seed = seedLock ? (seedParam >= 0 ? seedParam : lockedSeed(node.id)) : seedParam >= 0 ? seedParam + n - 1 : undefined;
         const from: LineageRef[] = sent.map((p) => ({ nodeId: p.nodeId, variantId: p.variantId, port: p.port }));
-        const origin = it.v ? usableDir(metaStr(it.v, 'path') ?? metaStr(it.v, 'outputPath')) : undefined;
         items.push({
           n, setIndex: axis ? setIndex : undefined, setLabel: axis ? it.label : undefined, vars, copy, prompt,
-          pictures: sent, seed, stem, ext, from, originPath: origin, usd: runUsd(call, prompt.length, sent.length),
+          pictures: sent, seed, stem, ext, from, originPath: origin, usd: runUsd({ ...call, masked: itemMasked }, prompt.length, sent.length),
+          name: nextName(stem), masked: itemMasked, regions: hasRegions,
+          lossless: mode === 'image' && (isLossless(it.v) || (!!nodesOf && !ownName(it.v) && isLossless(lineageSource(it.v, nodesOf)))),
+          docs: itemDocs.map((d) => d.name || d.title),
         });
       }
     }
@@ -489,21 +697,22 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   if (unfilled.length) warnings.push(`Unfilled ${unfilled.map((u) => `{${u}}`).join(' ')} in the prompt — sent as written.`);
   if (ctx.hasKey === false) blockers.push('Add your Google API key in Settings → AI Provider first.');
 
+  if (noFolder) warnings.push(`${noFolder === items0.length ? 'The pictures have' : `${noFolder} of ${items0.length} pictures have`} no folder on this machine (imports are library copies): saved to the project folder${sub ? ` as ${sub}-…` : ''}.`);
   const usdTotal = items.reduce((s, it) => s + it.usd, 0);
-  const stems = items.map((it) => `${it.stem}.${it.ext}`);
+  const stems = items.map((it) => `${it.name}.${it.ext}`);
   const repeats = stems.length - new Set(stems).size;
   if (repeats > 0) warnings.push(`${repeats} file name${repeats > 1 ? 's repeat' : ' repeats'} — clashes get _2, _3… (add {n} or {var} to the name).`);
   const folderLabel = saveTo === 'folder' ? (str(params.folder).trim() || 'the folder you choose')
     : saveTo === 'same' ? 'the same folder as the picture'
     : saveTo === 'subfolder' ? `a sub-folder “${str(params.subfolder).trim() || 'generated'}” beside the picture`
-    : `${ctx.project || 'project'}/Generated`;
+    : `${ctx.project || 'project'}/Generated${sub ? ` · saved as ${sub}-… (folders: W11)` : ''}`;
   return {
     mode, model, modelLabel: mode === 'text' ? TEXT_MODEL.label : GENERATE_MODELS[model].label, call, blockers, warnings,
     counts: { sets, lists: combos.length, count, runs },
     formula: `${sets} × ${combos.length} × ${count} = ${runs} run${runs === 1 ? '' : 's'}`,
     items, usdPerRun: items[0]?.usd ?? 0, usdTotal,
     names: { first: stems[0] ?? '', last: stems[stems.length - 1] ?? '', repeats },
-    folderLabel, textFormat, jsonFields, ok: blockers.length === 0 && items.length > 0,
+    folderLabel, cardNotes, textFormat, jsonFields, ok: blockers.length === 0 && items.length > 0,
   };
 }
 

@@ -7,15 +7,15 @@
 //   filesFromDrop(dataTransfer)            — dropped files AND folders (walked recursively)
 //   removeImported(nodeId, variantId)      — remove one file; the node's kind follows what is left
 //
-// Pictures reuse the shared picture route + version shape (uploadPicture / addPicturesToNode from
-// import/ImportPictures.tsx — never edited here). Everything else goes through POST /api/import/file.
+// Pictures use the shared picture route (/api/import/picture) with the master kept (`x-ars-master: 1`): the version
+// image is the ≤2048-px working copy, `meta.masterUrl` the original bytes, `meta.modelUrl` what Generate sends. Everything else goes through POST /api/import/file.
 // The original files are never modified: imports are copies in the library (public/generated).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { usePipelineStore, IMPORT_VARIANT_CAP } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import { useToastStore } from '@/stores/toastStore';
-import { addPicturesToNode, uploadPicture, type ImportedPicture } from '../import/ImportPictures';
+import type { ImportedPicture } from '../import/ImportPictures';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { freeSpot, type Box } from '@/lib/pipeline/placement';
 import {
@@ -58,6 +58,50 @@ export async function uploadFile(file: File, projectId?: string): Promise<Import
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(data.error || `${file.name}: import failed (${resp.status})`);
   return data as ImportedFile;
+}
+
+/** /api/import/picture with the master kept (fidelity lane): the working copy + the original bytes + the model copy. */
+export interface ImportedMasterPicture extends ImportedPicture {
+  masterUrl?: string; masterBytes?: number; masterFormat?: string;
+  modelUrl?: string; modelWidth?: number; modelHeight?: number; modelBytes?: number;
+}
+
+export async function uploadImportPicture(file: File, projectId?: string): Promise<ImportedMasterPicture> {
+  const resp = await fetch('/api/import/picture', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'x-ars-name': encodeURIComponent(file.name),
+      // Keep the original bytes as the master (Generate is sent the original, up to the model's max size).
+      'x-ars-master': '1',
+      ...(projectId ? { 'x-ars-project': projectId } : {}),
+    },
+    body: file,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `${file.name}: import failed (${resp.status})`);
+  return data as ImportedMasterPicture;
+}
+
+/** Version meta of an imported picture: the working copy's size + bytes, and the master's (shown honestly on the card). */
+export function pictureVariantMeta(pic: ImportedMasterPicture & { path?: string }): Record<string, unknown> {
+  const meta: Record<string, unknown> = {
+    imported: true, name: pic.name, path: pic.path, width: pic.width, height: pic.height, bytes: pic.bytes,
+    originalWidth: pic.originalWidth, originalHeight: pic.originalHeight, sourceKind: 'file',
+  };
+  for (const k of ['masterUrl', 'masterBytes', 'masterFormat', 'modelUrl', 'modelWidth', 'modelHeight', 'modelBytes'] as const) {
+    if (pic[k] !== undefined) meta[k] = pic[k];
+  }
+  return meta;
+}
+
+/** Add pictures to an Import; the first one in folder order ends up in front (addVariant puts each new one first). */
+export function addImportedPictures(nodeId: string, pictures: (ImportedMasterPicture & { path?: string })[]): void {
+  const store = usePipelineStore.getState();
+  for (const pic of [...pictures].reverse()) {
+    store.addVariant(nodeId, { label: pic.name, image: pic.url, meta: pictureVariantMeta(pic) });
+  }
+  if (pictures[0]) store.setParam(nodeId, 'file', pictures[0].url);
 }
 
 // ── Progress (card + panel read it) ─────────────────────────────────────────
@@ -245,11 +289,11 @@ export async function importInto(nodeId: string, files: PickedFile[], opts: { fo
   let done = 0;
   progress.set(nodeId, { done: 0, total: jobs.length }); emit();
   const results = await pool(jobs, 4, async ({ kind, f }) => (
-    kind === 'picture' ? { pic: await uploadPicture(f.file, projectId) } : { doc: await uploadFile(f.file, projectId) }
+    kind === 'picture' ? { pic: await uploadImportPicture(f.file, projectId) } : { doc: await uploadFile(f.file, projectId) }
   ), () => { done += 1; progress.set(nodeId, { done, total: jobs.length }); emit(); });
   progress.delete(nodeId); emit();
 
-  const okByKind = new Map<FileKind, { pic?: ImportedPicture; doc?: ImportedFile; path: string }[]>();
+  const okByKind = new Map<FileKind, { pic?: ImportedMasterPicture; doc?: ImportedFile; path: string }[]>();
   results.forEach((r, i) => {
     const job = jobs[i];
     if (r instanceof Error) { skipped.push({ name: job.f.webkitRelativePath || job.f.name, reason: 'upload failed' }); return; }
@@ -276,7 +320,7 @@ export async function importInto(nodeId: string, files: PickedFile[], opts: { fo
     const fit = items.slice(0, room);
     for (const over of items.slice(room)) skipped.push({ name: over.path || over.pic?.name || over.doc?.name || 'file', reason: `node full (${IMPORT_VARIANT_CAP} max)` });
     if (t.kind === 'picture') {
-      addPicturesToNode(t.id, fit.map((x) => ({ ...x.pic!, path: x.path || undefined })));
+      addImportedPictures(t.id, fit.map((x) => ({ ...x.pic!, path: x.path || undefined })));
     } else {
       // addVariant puts each new version in front: add in reverse so the first file in folder order is shown.
       for (const x of [...fit].reverse()) store().addVariant(t.id, fileVariant(x.doc!, x.path || undefined));

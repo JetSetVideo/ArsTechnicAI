@@ -44,6 +44,12 @@ import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import '@/lib/pipeline/runners/index';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
+// W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
+import { approvalCovers, isUpToDate, nodeFingerprint, quoteRun, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
+import { approveGenerateRun, pendingRun } from '@/lib/pipeline/runners/generate';
+import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
+import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { useUserStore } from '@/stores/userStore';
 
 export { nodeSize };
 /** 'retouch' and 'nb3' are old ids (merged into 'edit' in W9); still accepted and opened as Edit. */
@@ -299,7 +305,12 @@ interface PipelineState {
   runNode: (id: string, apiKey: string, pick?: Record<string, string>) => Promise<void>;
   /** Output port sends every pictured version (batch) instead of the front one. */
   setOutputAll: (id: string, all: boolean) => void;
-  runAll: (apiKey: string) => Promise<void>;
+  /**
+   * Run pipeline (W10 FIX safety): prices the whole run first (lib/pipeline/runQuote.ts), refuses with
+   * `needs-confirm` when the total is over the project limit and `approvedUsd` (the total the user confirmed) does
+   * not cover it, skips done + unchanged nodes, and does nothing while any node runs (`busy`).
+   */
+  runAll: (apiKey: string, opts?: { approvedUsd?: number }) => Promise<RunAllOutcome>;
   stopRun: () => void;
   /** Drops errors left by retired Gemini ids so the node can be run again. */
   clearRetiredModelErrors: () => void;
@@ -382,6 +393,24 @@ function pickFrom(node: PipelineNode, pick?: Record<string, string>): NodeVarian
 
 /** Executions that make one new version from one input picture — these run once per picture in a batch. */
 const BATCHABLE_EXECUTIONS = new Set(['banana-image', 'banana-image-edit', 'nb3']);
+
+/** W10 FIX safety: what runAll did. */
+export type RunAllOutcome =
+  | { status: 'busy' }
+  | { status: 'needs-confirm'; quote: RunQuote }
+  | { status: 'ran'; quote: RunQuote };
+
+/** Node ids whose runNode call is in flight (covers the batch loop, which does not mark runningNodeIds). */
+const ACTIVE_RUNS = new Set<string>();
+/** `pick` sentinel: "the guarded outer call, no version picked" (behaves like no pick). */
+const GUARDED: Record<string, string> = Object.freeze({}) as Record<string, string>;
+
+/** Legacy import card (video/audio/script/3D) with nothing typed or picked: Run must not invent a "spec" version. */
+function legacyImportIsEmpty(node: PipelineNode): boolean {
+  const def = PIPELINE_NODE_DEFS[node.type];
+  return !(def?.params ?? []).some((p) => (p.widget === 'file' || p.widget === 'text' || p.widget === 'textarea')
+    && typeof node.params[p.id] === 'string' && (node.params[p.id] as string).trim() !== '');
+}
 
 function scriptParentIdsOf(nodeId: string, nodes: PipelineNode[], edges: PipelineEdge[]): string[] {
   const seen = new Set<string>();
@@ -1894,6 +1923,32 @@ export const usePipelineStore = create<PipelineState>()(
         })),
 
       runNode: async (id, apiKey, pick) => {
+        // W10 FIX safety (J-critic D3): one run per node at a time — a second click / Run pipeline while it runs
+        // is ignored (it used to pay for the whole batch again). The outer call takes the guard and re-enters with
+        // the GUARDED sentinel; the store's own batch loop passes real picks (sequential, unguarded).
+        if (!pick) {
+          if (ACTIVE_RUNS.has(id) || get().runningNodeIds.includes(id)) return;
+          ACTIVE_RUNS.add(id);
+          const startState = get();
+          const startNode = startState.nodes.find((n) => n.id === id);
+          const runKey = startNode ? nodeFingerprint(startNode, startState.nodes, startState.edges) : undefined;
+          try {
+            await get().runNode(id, apiKey, GUARDED);
+          } finally {
+            ACTIVE_RUNS.delete(id);
+            // A clean run is stamped with what it read: Run pipeline skips it until params or inputs change.
+            // (Generate stamps its own batch keys per saved item — lib/pipeline/runners/generate.ts.)
+            const after = get().nodes.find((n) => n.id === id);
+            if (runKey && after && after.type !== 'generate' && after.status === 'done' && !after.error && after.variants.length) {
+              set((st) => ({ nodes: st.nodes.map((n) => (n.id !== id ? n : {
+                ...n,
+                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), [RUN_KEY_META]: runKey } }, ...n.variants.slice(1)],
+              })) }));
+            }
+          }
+          return;
+        }
+        const fresh = pick === GUARDED;
         const state = get();
         const node = state.nodes.find((n) => n.id === id);
         if (!node) return;
@@ -1910,7 +1965,7 @@ export const usePipelineStore = create<PipelineState>()(
 
         // ── Batch: an upstream node set to send ALL its pictures → run once per picture ──
         // (W10: a runner registered with `ownsBatch` gets every input in ONE call and batches itself.)
-        if (!pick && BATCHABLE_EXECUTIONS.has(def.execution) && !runnerOptions(node.type).ownsBatch) {
+        if (fresh && BATCHABLE_EXECUTIONS.has(def.execution) && !runnerOptions(node.type).ownsBatch) {
           const batchSrc = state.edges
             .filter((e) => e.to === id)
             .map((e) => state.nodes.find((n) => n.id === e.from))
@@ -2022,7 +2077,10 @@ export const usePipelineStore = create<PipelineState>()(
           return;
         }
 
-        if (node.type === 'image-import' || node.type === 'moodboard-import' || node.type === 'import') {
+        // W10 FIX safety (J-critic D9): an EMPTY legacy video/audio/script/3D import has nothing to send either —
+        // no junk "Import Video spec · Trim in (s): 0" version (one with pasted text / a file keeps its spec).
+        if (node.type === 'image-import' || node.type === 'moodboard-import' || node.type === 'import'
+          || (isLegacyImportType(node.type) && legacyImportIsEmpty(node))) {
           // Pictures arrive by import, not by running: nothing to compute, and no duplicate version.
           if (node.status === 'done') mark({ status: 'idle', error: undefined });
           return;
@@ -2317,38 +2375,38 @@ export const usePipelineStore = create<PipelineState>()(
         }
       },
 
-      runAll: async (apiKey) => {
-        if (get().isRunning) return;
+      runAll: async (apiKey, opts = {}) => {
+        // W10 FIX safety: never while anything runs (a panel Run all + Run pipeline paid twice — J-critic D3).
+        if (get().isRunning || get().runningNodeIds.length > 0 || ACTIVE_RUNS.size > 0) return { status: 'busy' };
+        const project = useUserStore.getState().currentProject?.name;
+        const stageOrder = (n: PipelineNode) => STAGES[n.stage]?.order ?? 0;
+        // Price the WHOLE run first (J-critic D2): every paid node's plan, batch-multiplied; done + unchanged skipped.
+        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder });
+        if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         set({ isRunning: true });
         try {
-          // Topological order over edges; ties within a layer broken by
-          // stage order then slot. Each whole layer of independent,
-          // simultaneously-ready nodes runs concurrently via Promise.all —
-          // previously this awaited one node at a time even when several had
-          // no dependency on each other (e.g. seedStarterFlow's parallel
-          // moodboard/logline/location branches), needlessly serializing
-          // real network round-trips to the generation API.
-          const { nodes, edges } = get();
-          const indeg: Record<string, number> = {};
-          nodes.forEach((n) => (indeg[n.id] = 0));
-          edges.forEach((e) => { if (indeg[e.to] !== undefined) indeg[e.to]++; });
-          const doneIds = new Set<string>();
-          const readyBatch = () =>
-            get().nodes
-              .filter((n) => !doneIds.has(n.id) && indeg[n.id] === 0)
-              .sort((a, b) => STAGES[a.stage].order - STAGES[b.stage].order || a.slot - b.slot);
-
-          let batch = readyBatch();
-          while (batch.length > 0 && get().isRunning) {
-            batch.forEach((n) => { doneIds.add(n.id); indeg[n.id] = -1; });
-            await Promise.all(batch.map((node) => get().runNode(node.id, apiKey)));
-            batch.forEach((node) => {
-              edges.filter((e) => e.from === node.id).forEach((e) => {
-                if (indeg[e.to] > 0) indeg[e.to]--;
-              });
-            });
-            batch = readyBatch();
+          // Topological layers (ties: stage order, slot); each layer's independent nodes run concurrently.
+          for (const layer of quote.order) {
+            if (!get().isRunning) break;
+            const todo = layer.filter((id) => quote.nodes[id]?.action === 'run');
+            await Promise.all(todo.map(async (id) => {
+              const q = quote.nodes[id];
+              const now = get();
+              const node = now.nodes.find((n) => n.id === id);
+              if (!node) return;
+              if (node.type === 'generate') {
+                // Re-check now that upstream ran: an unchanged, complete batch is not paid again.
+                const plan = generatePlan(node, runInputsFromGraph(id, now.nodes, now.edges), { project, hasKey: !!apiKey, graph: { nodes: now.nodes, edges: now.edges } });
+                if (pendingRun(node, plan, 'all').upToDate) return;
+                // The quoted price is the approval: the runner refuses a batch that grew past it.
+                approveGenerateRun(id, 'all', q.usd);
+              } else if (q.paid && isUpToDate(node, now.nodes, now.edges)) {
+                return;
+              }
+              await get().runNode(id, apiKey);
+            }));
           }
+          return { status: 'ran', quote };
         } finally {
           set({ isRunning: false });
         }

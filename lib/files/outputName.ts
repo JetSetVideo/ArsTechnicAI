@@ -2,14 +2,24 @@
 // plan (lib/pipeline/generatePlan.ts) and the server save (lib/files/saveOutput.ts), so the name the user sees is the
 // name that is written (only a clash adds `_2`, `_3`… on the server — never an overwrite).
 //
-// Tokens: {project} {node} {name} {n} {var} {date} {time} {sku} + every list-variable name ({bg}, {angle}…).
-// {project}/{name}/{sku}/{var}/list names are substituted HERE first; the rest ({node} {n} {date} {time} {model} {v})
+// Tokens: {project} {node} {name} {n} {v} {var} {date} {time} {sku} + every list-variable name ({bg}, {angle}…).
+// {project}/{name}/{sku}/{var}/list names are substituted HERE first; the rest ({node} {n} {date} {time} {model})
 // goes through Resize's `renderName` (lib/expand/geometry.ts) so both nodes behave the same.
+//
+// `{v}` (W10 fix lane fidelity) = the next free VERSION for that file name: it continues from the highest number
+// already on disk for the same name (per item: SKU101_white_v3 exists → the next SKU101_white run writes _v4, while
+// SKU102_white starts at _v1). `{n}` stays the run number across the batch. The stem keeps the literal `{v}` up to
+// the server (lib/files/saveOutput.ts resolves it against the folder listing at write time); the plan predicts the
+// number for the preview from the versions the node already holds (`nextVersion`).
 import { renderName, sanitizeStem } from '@/lib/expand/geometry';
 
 export const GENERATE_NAME_TEMPLATE = '{project}_{node}_{n}';
 
-export const NAME_TOKENS = ['project', 'node', 'name', 'n', 'var', 'date', 'sku'] as const;
+export const NAME_TOKENS = ['project', 'node', 'name', 'n', 'v', 'var', 'date', 'sku'] as const;
+
+/** Literal version token kept inside a stem until the file is written. */
+export const VERSION_TOKEN = '{v}';
+const V_MARK = '%%V%%';
 
 export interface OutputNameTokens {
   project?: string;
@@ -48,6 +58,7 @@ export function renderOutputStem(template: unknown, t: OutputNameTokens): string
   const tpl = typeof template === 'string' && template.trim() ? template.trim() : GENERATE_NAME_TEMPLATE;
   const vars = t.vars ?? {};
   const pre: Record<string, string> = {
+    v: V_MARK,
     project: tokenText(t.project) || 'project',
     name: tokenText(fileStem(t.name ?? '')) || tokenText(t.node) || 'picture',
     sku: tokenText(skuOf(t.name ?? '')) || 'item',
@@ -59,13 +70,50 @@ export function renderOutputStem(template: unknown, t: OutputNameTokens): string
   const first = tpl.replace(/\{(\w+)\}/g, (m, key: string) => (key in pre ? pre[key] : m));
   const stem = renderName(first, { name: pre.name, w: 0, h: 0, n: t.n, node: t.node ?? 'generate', model: t.model, now: t.now });
   // An empty {var} can leave "a__b" or a trailing "_": tidy separators.
-  return sanitizeStem(stem.replace(/([_-]){2,}/g, '$1').replace(/^[_-]+|[_-]+$/g, ''));
+  return sanitizeStem(stem.replace(/([_-]){2,}/g, '$1').replace(/^[_-]+|[_-]+$/g, '')).split(V_MARK).join(VERSION_TOKEN);
+}
+
+/** Apply `fn` to the text around each `{v}` and keep the token (so cleaning never eats it). */
+function aroundVersion(stem: string, fn: (part: string) => string): string {
+  if (!stem.includes(VERSION_TOKEN)) return fn(stem);
+  return stem.split(VERSION_TOKEN).map((part) => (part ? fn(part) : '')).join(VERSION_TOKEN);
+}
+
+export const hasVersionToken = (stem: string): boolean => String(stem ?? '').includes(VERSION_TOKEN);
+
+/** Regex for "<before><digits><after>" (+ an optional `_2` clash suffix) with any extension. */
+export function versionPattern(stem: string): RegExp {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const [before, ...rest] = String(stem ?? '').split(VERSION_TOKEN);
+  // A second `{v}` in one name gets the same number: match it as digits too.
+  const after = rest.map(esc).join('\\d+');
+  return new RegExp(`^${esc(before)}(\\d+)${after}(?:_\\d+)?(?:\\.[A-Za-z0-9]{1,5})?$`, 'i');
+}
+
+/** Highest existing number + 1 for a stem with `{v}` among `names` (file names or stems). 1 when none. */
+export function nextVersion(stem: string, names: Iterable<string>): number {
+  if (!hasVersionToken(stem)) return 1;
+  const re = versionPattern(stem);
+  let max = 0;
+  for (const name of names) {
+    const m = re.exec(String(name ?? ''));
+    if (m) max = Math.max(max, Number(m[1]) || 0);
+  }
+  return max + 1;
+}
+
+/** Stem with `{v}` filled. */
+export function withVersion(stem: string, v: number): string {
+  return String(stem ?? '').split(VERSION_TOKEN).join(String(Math.max(1, Math.floor(v) || 1)));
 }
 
 /** public/generated only accepts plain ASCII names (sync + static serving) — lib/expand/server.ts's rule, accents dropped (é → e). */
 export function libraryStem(stem: string): string {
-  const s = String(stem ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 150);
-  return s || 'generated';
+  const clean = (x: string) => x.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-');
+  const raw = String(stem ?? '');
+  // `{v}` survives (resolved when the file is written); everything around it follows the library rule.
+  const s = aroundVersion(raw, clean).replace(/^[^A-Za-z0-9{]+/, '').slice(0, 150);
+  return s && s !== VERSION_TOKEN ? s : s === VERSION_TOKEN ? `generated_${VERSION_TOKEN}` : 'generated';
 }
 
 /** A typed sub-folder ("shop/", "ep04") → one clean segment, '' when empty. No traversal. */
@@ -84,5 +132,5 @@ export const outputFormat = (v: unknown): OutputFormat => (v === 'png' || v === 
 export function finalStem(stem: string, saveTo: string, subfolder: unknown): string {
   const sub = cleanSubfolderText(subfolder);
   if (saveTo === 'project') return libraryStem(sub ? `${sub}-${stem}` : stem);
-  return sanitizeStem(stem);
+  return aroundVersion(stem, (x) => x.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')) || 'image';
 }

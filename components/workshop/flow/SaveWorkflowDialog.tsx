@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowLeftToLine, ArrowRightFromLine, X } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
-import { borderPortCandidates, portKey, type WorkflowPort } from '@/lib/pipeline/customWorkflow';
+import { borderPortCandidates, fillShot, groupNameTemplates, portKey, type WorkflowPort } from '@/lib/pipeline/customWorkflow';
 import { groupMembers } from '@/lib/pipeline/groupTree';
 import css from './SaveWorkflowDialog.module.css';
 
@@ -20,6 +20,11 @@ export const SaveWorkflowDialog: React.FC<{ groupId: string; title: string; onCl
   const [picked, setPicked] = useState<Set<string>>(() => new Set(candidates.filter((p) => p.crossing).map(portKey)));
   const [showOpen, setShowOpen] = useState(false);
   const [keepValues, setKeepValues] = useState(false);
+  const [clearPromptText, setClearPromptText] = useState(false);
+  const [countNames, setCountNames] = useState(true);
+  const hasPrompt = useMemo(() => groupMembers(nodes, groupId).some((n) => n.type === 'prompt'), [nodes, groupId]);
+  const templates = useMemo(() => groupNameTemplates(nodes, groupId), [nodes, groupId]);
+  const counted = templates.filter((t) => t.counted);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -39,7 +44,7 @@ export const SaveWorkflowDialog: React.FC<{ groupId: string; title: string; onCl
     if (!clean || busy) return;
     setBusy(true);
     const exposed = candidates.filter((p) => picked.has(portKey(p)));
-    const saved = await useCustomWorkflowStore.getState().saveGroup({ groupId, name: clean, exposed, keepValues });
+    const saved = await useCustomWorkflowStore.getState().saveGroup({ groupId, name: clean, exposed, keepValues, clearPromptText: !keepValues && clearPromptText, countNames });
     setBusy(false);
     if (saved) onClose();
   };
@@ -106,10 +111,44 @@ export const SaveWorkflowDialog: React.FC<{ groupId: string; title: string; onCl
               <span>
                 {keepValues
                   ? 'Prompt text and picked pictures are saved too.'
-                  : 'Off: it starts empty — prompt text, pictures, sketches and notes are left out; settings (model, shape, modes, instructions) stay.'}
+                  : 'Off: each copy starts without this shot’s pictures, sketches and notes (Imports are reset to “Import”). The prompt wording, character and settings (model, shape, modes, instructions) are the recipe and stay.'}
               </span>
             </span>
           </label>
+          {!keepValues && hasPrompt && (
+            <label className={`${css.keep} ${css.sub}`} data-clear-prompt>
+              <input type="checkbox" checked={clearPromptText} onChange={(e) => setClearPromptText(e.target.checked)} />
+              <span>
+                <strong>Clear prompt text too</strong>
+                <span>{clearPromptText ? 'Each copy starts with an empty prompt (the Avoid list and list variables stay).' : 'Off: copies keep the prompt wording — change only what differs per shot.'}</span>
+              </span>
+            </label>
+          )}
+
+          {templates.length > 0 && (
+            <fieldset className={css.ports} data-name-counter>
+              <legend>File names</legend>
+              {counted.length > 0 ? (
+                <label className={css.keep}>
+                  <input type="checkbox" checked={countNames} onChange={(e) => setCountNames(e.target.checked)} />
+                  <span>
+                    <strong>Count up per copy</strong>
+                    <span>
+                      {countNames ? 'Each inserted copy gets the next shot number:' : 'Off: every copy writes the same names (never overwritten — they get _2, _3).'}
+                    </span>
+                  </span>
+                </label>
+              ) : (
+                <p className={css.hint}>No number in the name{templates.length === 1 ? '' : 's'} to count up — type one (e.g. shot01) or {'{shot}'} to number each copy.</p>
+              )}
+              {templates.map((t) => (
+                <p key={t.nodeId} className={css.hint} data-name-template={t.nodeId}>
+                  <b>{t.title}</b>: <code>{t.template}</code>
+                  {countNames && t.counted && <> → copies <code>{fillShot(t.counted.template, t.counted.start + 1)}</code>, <code>{fillShot(t.counted.template, t.counted.start + 2)}</code>…</>}
+                </p>
+              ))}
+            </fieldset>
+          )}
 
           <footer className={css.foot}>
             <button type="button" className={css.ghost} onClick={onClose}>Cancel</button>

@@ -74,7 +74,7 @@ button.accept:disabled { opacity: 0.5; }
 .railBtn:disabled { opacity: 0.35; cursor: not-allowed; }
 .railSep { width: 24px; height: 1px; margin: 6px 0; background: rgba(255, 255, 255, 0.1); }
 .sketchStage { position: relative; min-width: 0; min-height: 0; display: grid; place-items: center; padding: 20px; background: rgb(22, 22, 27); }
-.paper { position: relative; max-width: 100%; max-height: 100%; height: 100%; border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 12px 40px rgba(0, 0, 0, 0.5); }
+.paper { position: relative; flex: none; max-width: 100%; max-height: 100%; border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 12px 40px rgba(0, 0, 0, 0.5); }
 .paper[data-tool='eyedropper'] .inkCanvas { cursor: copy; }
 .paper .inkCanvas { cursor: none; }
 .checker { position: absolute; inset: 0; background-color: #f4f4f6; background-image: linear-gradient(45deg, #e3e3e8 25%, transparent 25%), linear-gradient(-45deg, #e3e3e8 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e3e3e8 75%), linear-gradient(-45deg, transparent 75%, #e3e3e8 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
@@ -161,3 +161,36 @@ button.accept:disabled { opacity: 0.5; }
 .annFace .annFaceImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .annFaceArt { position: absolute; }
 .annFaceSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+/* W10 fix (lane reuse) — Character panel + card face */
+.charField { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #a9a9c0; }
+.charLine { font-weight: 600; color: #e8e8f6; }
+.charDropOver { outline: 2px dashed rgba(0, 212, 170, 0.7); outline-offset: 2px; }
+.charRefs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; }
+.charRef { position: relative; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; background: rgb(22, 22, 28); border: 1px solid rgba(255, 255, 255, 0.08); }
+.charRef img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.charMain { position: absolute; left: 4px; bottom: 4px; display: inline-flex; align-items: center; gap: 2px; padding: 1px 5px; border-radius: 999px; font-size: 9.5px; font-weight: 700; color: #04131a; background: linear-gradient(135deg, #00d4aa, #0ea5e9); }
+.charRefBtn { position: absolute; left: 4px; bottom: 4px; display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 6px; color: #fff; background: rgba(10, 10, 14, 0.78); cursor: pointer; }
+.charRefBtn.charRefDel { left: auto; right: 4px; top: 4px; bottom: auto; }
+.charRefBtn:hover { background: rgba(0, 212, 170, 0.85); color: #04131a; }
+.charFace { position: absolute; inset: 0; z-index: 2; display: flex; gap: 10px; align-items: stretch; padding: 8px; background: rgb(24, 24, 30); }
+.charAvatar { flex: 0 0 auto; width: 38%; max-width: 132px; border-radius: 10px; overflow: hidden; display: grid; place-items: center; color: #6b6b80; background: rgb(18, 18, 23); border: 1px solid rgba(255, 255, 255, 0.08); }
+.charFace .charAvatar img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.charInfo { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }
+.charName { font-size: 14px; line-height: 1.2; color: #f2f2fa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.charRefsChip { align-self: flex-start; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; color: #7df3d8; background: rgba(0, 212, 170, 0.14); border: 1px solid rgba(0, 212, 170, 0.3); }
+.charLook { flex: 0 1 auto; min-height: 0; font-size: 11px; line-height: 1.4; color: #b9b9cc; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+
+/* W10 fix (lane reuse) — Sketch guides (over the canvas, never saved) */
+.guides { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.guides line { stroke: rgba(0, 160, 130, 0.95); stroke-width: 1.25; vector-effect: non-scaling-stroke; stroke-dasharray: 6 5; }
+.guides .safeRect { fill: none; stroke: rgba(235, 110, 20, 0.95); stroke-width: 1.25; vector-effect: non-scaling-stroke; stroke-dasharray: 3 4; }
+.guideTick { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #d6d6e6; cursor: pointer; }
+
+/* W10 fix (lane reuse) — Annotate card face: list beside a portrait picture, one region per line */
+.annFaceList { position: absolute; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.annFaceList li { display: flex; align-items: flex-start; gap: 5px; font-size: 11px; line-height: 1.3; color: #e6e6f2; }
+.annFaceList li > span:last-child { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; word-break: break-word; }
+.cardPinStatic { flex: none; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 999px; font-size: 9.5px; font-weight: 800; color: #071a16; font-variant-numeric: tabular-nums; }
+.regionWho { display: flex; align-items: center; gap: 8px; }
+.regionWho select { flex: 1 1 auto; min-width: 0; }

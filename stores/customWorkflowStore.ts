@@ -7,7 +7,9 @@ import {
   insertBounds,
   insertedIdMap,
   makeWorkflow,
+  nextShotNumber,
   wirePortFor,
+  withShotNumber,
   workflowBlueprint,
   type CustomWorkflow,
   type CustomWorkflowSummary,
@@ -15,6 +17,9 @@ import {
 } from '@/lib/pipeline/customWorkflow';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import { useToastStore } from '@/stores/toastStore';
+import { promptVersionFromParams } from '@/lib/pipeline/promptVars';
+import { CHARACTER_TYPE, characterVersion } from '@/lib/pipeline/characterRefs';
+import { patchGroup } from '@/lib/pipeline/groupTree';
 
 export interface InsertWire {
   nodeId: string;
@@ -28,6 +33,8 @@ export interface InsertResult {
   ids: string[];
   warnings: string[];
   wired: boolean;
+  /** W10 fix: the shot number this copy's name templates got (null = no counter). */
+  shot: number | null;
 }
 
 interface CustomWorkflowState {
@@ -37,7 +44,7 @@ interface CustomWorkflowState {
   error: string | null;
   load: (force?: boolean) => Promise<CustomWorkflowSummary[]>;
   /** Saves the group `groupId` of the live canvas. */
-  saveGroup: (args: { groupId: string; name: string; exposed: WorkflowPort[]; keepValues: boolean }) => Promise<CustomWorkflowSummary | null>;
+  saveGroup: (args: { groupId: string; name: string; exposed: WorkflowPort[]; keepValues: boolean; clearPromptText?: boolean; countNames?: boolean }) => Promise<CustomWorkflowSummary | null>;
   rename: (id: string, name: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
   /** Inserts a saved workflow in free space near `near` (scene px; default the view centre). */
@@ -85,9 +92,9 @@ export const useCustomWorkflowStore = create<CustomWorkflowState>()((set, get) =
     }
   },
 
-  saveGroup: async ({ groupId, name, exposed, keepValues }) => {
+  saveGroup: async ({ groupId, name, exposed, keepValues, clearPromptText, countNames }) => {
     const { nodes, edges } = usePipelineStore.getState();
-    const wf = makeWorkflow({ nodes, edges, groupId, name, exposed, keepValues, positionOf: nodePosition });
+    const wf = makeWorkflow({ nodes, edges, groupId, name, exposed, keepValues, clearPromptText, countNames, positionOf: nodePosition });
     if (wf.blueprint.nodes.length === 0) { warn('Nothing to save', 'This group has no cards.'); return null; }
     const res = await fetch('/api/workflows', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workflow: wf }),
@@ -135,8 +142,11 @@ export const useCustomWorkflowStore = create<CustomWorkflowState>()((set, get) =
       wf = data.workflow;
       full.set(id, wf);
     }
-    const bp = workflowBlueprint(wf);
     const store = usePipelineStore.getState();
+    // W10 fix: name templates count up per copy (`shot03` on the canvas → this copy writes `shot04`).
+    const saved = workflowBlueprint(wf);
+    const shot = nextShotNumber(saved, store.nodes);
+    const bp = shot === null ? saved : withShotNumber(saved, shot);
     const view = viewRect();
     const center = opts?.near ?? { x: view.x + view.w / 2, y: view.y + view.h / 2 };
     const focus = freeInsertCenter({
@@ -149,6 +159,7 @@ export const useCustomWorkflowStore = create<CustomWorkflowState>()((set, get) =
     const warnings = store.applyBlueprint(bp, 'insert', { ...focus, viewW: view.viewW, viewH: view.viewH });
     const after = usePipelineStore.getState().nodes;
     const ids = after.filter((n) => !before.has(n.id)).map((n) => n.id);
+    afterInsert(ids, shot);
     let wired = false;
     const wire = opts?.wire;
     if (wire) {
@@ -160,6 +171,40 @@ export const useCustomWorkflowStore = create<CustomWorkflowState>()((set, get) =
         wired = s.completeEdge(target, port.portId, port.type, port.side);
       }
     }
-    return { ids, warnings, wired };
+    return { ids, warnings, wired, shot };
   },
 }));
+
+/**
+ * After an insert: Prompts whose wording was kept and Characters get their working version (a blueprint copies
+ * params, never versions — Generate would refuse "wired but empty"); with a shot counter, the copy's root plate
+ * title starts with the shot ("Shot 04 · …", readable when the header is cut short) and a toast shows the names it will write. Same undo window as the insert.
+ */
+function afterInsert(ids: string[], shot: number | null): void {
+  const st = usePipelineStore.getState();
+  const fresh = st.nodes.filter((n) => ids.includes(n.id));
+  for (const n of fresh) {
+    if (n.type === 'prompt') {
+      const v = promptVersionFromParams(n);
+      if (v) st.addVariant(n.id, v);
+    } else if (n.type === CHARACTER_TYPE && n.variants.length === 0) {
+      const v = characterVersion(n);
+      if (v) st.addVariant(n.id, { ...v, paramsSnapshot: { ...n.params } });
+    }
+  }
+  if (shot === null) return;
+  const root = fresh.find((n) => n.clusterId)?.clusterParents?.[0]?.id ?? fresh.find((n) => n.clusterId)?.clusterId;
+  const label = String(shot).padStart(2, '0');
+  if (root) {
+    const nodes = patchGroup(usePipelineStore.getState().nodes, root, (g) => ({ ...g, title: `Shot ${label} · ${(g.title ?? 'Workflow').replace(/^Shot \d+ · /, '')}` }));
+    if (nodes !== usePipelineStore.getState().nodes) usePipelineStore.setState({ nodes });
+  }
+  const names = usePipelineStore.getState().nodes
+    .filter((n) => ids.includes(n.id) && typeof n.params.nameTemplate === 'string')
+    .map((n) => String(n.params.nameTemplate));
+  useToastStore.getState().addToast({
+    type: 'info', title: `Inserted as shot ${label}`,
+    message: names.length ? `File names: ${names.slice(0, 2).join(' · ')} — the next copy counts on.` : 'The next copy counts on.',
+    duration: 5000,
+  });
+}

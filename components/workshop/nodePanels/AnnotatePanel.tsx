@@ -14,6 +14,8 @@ import {
   pinAt, renumberRegions, withRegionKind, type Box, type RegionInput, type RegionKind, type RegionNote,
 } from '@/lib/pipeline/annotateRegions';
 import { ANNOTATE_HELP } from '@/lib/pipeline/nodes/annotate';
+import { ANNOTATE_PORTRAIT_CARD_H, annotateFaceLayout, cycleRegion, pickRegion, regionsAt } from '@/lib/pipeline/regionHits';
+import { CHARACTER_TYPE, characterName } from '@/lib/pipeline/characterRefs';
 import wf from '../WorkshopFlow.module.css';
 import styles from './AuthoringPanels.module.css';
 import { registerNodePanel, type NodePanelProps } from './registry';
@@ -36,6 +38,16 @@ export function annotateSource(node: PipelineNode, nodes: PipelineNode[], edges:
   return { nodeId: src.id, variantId: v.id, image, title: src.title || src.type, meta: v.meta };
 }
 
+/** What an Annotate version copies from its source version: name, size and the master-copy fields. Exported for tests. */
+export function annotateCarry(src: { title: string; meta?: Record<string, unknown> }): { name: string; meta: Record<string, unknown> } {
+  const m = src.meta ?? {};
+  const name = typeof m.name === 'string' && m.name ? m.name : src.title && !/^(import|annotate)\b/i.test(src.title) ? src.title : '';
+  const meta: Record<string, unknown> = { width: m.width, height: m.height };
+  if (name) meta.name = name;
+  for (const k of ['modelUrl', 'masterUrl', 'masterFormat', 'originalWidth', 'originalHeight'] as const) if (m[k] !== undefined) meta[k] = m[k];
+  return { name, meta };
+}
+
 /**
  * Make the Annotate version hold the wired picture: creates the version (no regions yet) or swaps its picture,
  * keeping the regions (they are in 0..1 picture coordinates). Returns the version id. Exported for tests.
@@ -47,12 +59,16 @@ export function adoptWiredPicture(nodeId: string): string | null {
   const src = annotateSource(node, st.nodes, st.edges);
   if (!src) return frontOf(node)?.id ?? null;
   const from = [{ nodeId: src.nodeId, variantId: src.variantId, port: 'image' }];
-  const size = { width: src.meta?.width, height: src.meta?.height };
+  // The version carries the SOURCE's name (fidelity lane): Generate names its files and prompt after the photo, never
+  // "Notes". Master copy fields ride along so Generate sends the full-size original, not the 2048-px working copy.
+  const carry = annotateCarry(src);
   const front = frontOf(node);
   if (!front) {
-    return st.addVariant(nodeId, { label: 'Notes', image: src.image, layers: [], meta: { from, ...size } }).id;
+    return st.addVariant(nodeId, { label: carry.name || 'Notes', image: src.image, layers: [], meta: { from, ...carry.meta } }).id;
   }
-  if (front.image !== src.image) st.updateVariant(nodeId, front.id, { image: src.image, meta: { ...(front.meta ?? {}), from, ...size } });
+  if (front.image !== src.image || (carry.name && front.meta?.name !== carry.name)) {
+    st.updateVariant(nodeId, front.id, { image: src.image, ...(carry.name ? { label: carry.name } : {}), meta: { ...(front.meta ?? {}), from, ...carry.meta } });
+  }
   return front.id;
 }
 
@@ -107,7 +123,9 @@ type Drag =
   | { kind: 'box'; start: DrawPoint; cur: DrawPoint }
   | { kind: 'lasso'; pts: DrawPoint[] }
   | { kind: 'brush'; pts: DrawPoint[]; into: string | null }
-  | { kind: 'move' | 'resize' | 'tmove' | 'tresize'; id: string; start: DrawPoint; orig: Box; cur: DrawPoint };
+  | { kind: 'move' | 'resize' | 'tmove' | 'tresize'; id: string; start: DrawPoint; orig: Box; cur: DrawPoint; hits?: string[]; was?: boolean }
+  // W10 fix (lane reuse): a press on a lasso/brush region (not movable) — a click may cycle to the region beneath.
+  | { kind: 'pick'; id: string; start: DrawPoint; cur: DrawPoint; hits: string[]; was: boolean };
 
 const KIND_COLOUR: Record<RegionKind, string> = { change: '#2ee6c0', keep: '#f5b93b', move: '#a98bff' };
 
@@ -154,11 +172,17 @@ function RegionSurface({ image, notes, selected, tool, brushSize, large, onSelec
       return;
     }
     if (tool === 'select') {
-      if (regionEl) {
-        const id = regionEl.dataset.regionId!; onSelect(id);
-        const n = notes.find((x) => x.id === id);
-        if (n && n.shape === 'box') set({ kind: 'move', id, start: p, orig: n.box, cur: p });
-      } else onSelect(null);
+      // W10 fix (lane reuse): pick by GEOMETRY, not by the topmost SVG element — the smallest region under the
+      // pointer wins, the selected one stays grabbable when it is nested, and a second click cycles outward.
+      const hits = regionsAt(notes, p).map((h) => h.id);
+      const pinned = regionEl?.matches('[data-pin]') ? regionEl.dataset.regionId! : null;
+      const id = pinned ?? pickRegion(regionsAt(notes, p), selected);
+      if (!id) { onSelect(null); return; }
+      const was = id === selected;
+      onSelect(id);
+      const n = notes.find((x) => x.id === id);
+      if (n && n.shape === 'box') set({ kind: 'move', id, start: p, orig: n.box, cur: p, hits, was });
+      else set({ kind: 'pick', id, start: p, cur: p, hits, was });
       return;
     }
     if (tool === 'box') set({ kind: 'box', start: p, cur: p });
@@ -180,6 +204,14 @@ function RegionSurface({ image, notes, selected, tool, brushSize, large, onSelec
   const up = () => {
     const d = dragRef.current; set(null);
     if (!d) return;
+    // A plain click on an already-selected region selects the next region under the same spot (inner → outer).
+    if ((d.kind === 'pick' || d.kind === 'move') && d.was && d.hits && d.hits.length > 1
+      && Math.abs(d.cur.x - d.start.x) < 0.004 && Math.abs(d.cur.y - d.start.y) < 0.004) {
+      const next = cycleRegion(d.hits.map((id) => ({ id, shape: 'box' as const, box: { x: 0, y: 0, w: 0, h: 0 } })), d.id);
+      if (next) onSelect(next);
+      return;
+    }
+    if (d.kind === 'pick') return;
     if (d.kind === 'box') {
       const b = clampBox({ x: d.start.x, y: d.start.y, w: d.cur.x - d.start.x, h: d.cur.y - d.start.y });
       if (b.w > 0.01 && b.h > 0.01) onCreate({ shape: 'box', box: b, kind: 'change' });
@@ -318,6 +350,7 @@ function RegionCard({ nodeId, note, raw, selected, onSelect, focusInstr, compact
           </button>
         ))}
       </div>
+      {note.kind !== 'keep' && <RegionWho nodeId={nodeId} note={note} raw={raw} />}
       {note.kind !== 'keep' && (
         <div className={wf.sliderRow}>
           <span className={styles.sliderLabel}>Strength</span>
@@ -328,6 +361,43 @@ function RegionCard({ nodeId, note, raw, selected, onSelect, focusInstr, compact
       )}
       {note.kind === 'move' && <p className={styles.muted}>Drag the dashed “{note.n} → here” box on the picture to where it should end up; its corner sets the new size.</p>}
     </li>
+  );
+}
+
+/**
+ * W10 fix (lane reuse, Malik SHOULD): link a region to a Character on the canvas. The name leads the instruction
+ * ("Nia: tears on both cheeks") — that is what Generate reads — and `region.character` keeps the link.
+ */
+export function linkRegionCharacter(prompt: string, name: string, known: readonly string[]): string {
+  let rest = prompt;
+  for (const k of known) {
+    if (k && rest.toLowerCase().startsWith(`${k.toLowerCase()}:`)) { rest = rest.slice(k.length + 1).trimStart(); break; }
+  }
+  return name ? `${name}: ${rest}` : rest;
+}
+
+function RegionWho({ nodeId, note, raw }: { nodeId: string; note: RegionNote; raw: string }) {
+  // A joined string keeps the selector's result stable between renders.
+  const joined = usePipelineStore((st) => st.nodes.filter((n) => n.type === CHARACTER_TYPE).map((n) => characterName(n)).filter(Boolean).join('\u0001'));
+  const names = joined ? [...new Set(joined.split('\u0001'))] : [];
+  if (!names.length) return null;
+  const current = names.find((n) => raw.toLowerCase().startsWith(`${n.toLowerCase()}:`)) ?? '';
+  return (
+    <label className={styles.regionWho} onClick={(e) => e.stopPropagation()}>
+      <span className={styles.sliderLabel}>Who</span>
+      <select className={wf.selectInput} value={current} aria-label={`Character for region ${note.n}`} data-region-who={note.n}
+        onChange={(e) => {
+          const name = e.target.value;
+          updateRegion(nodeId, note.id, (l) => ({
+            ...l, prompt: linkRegionCharacter(l.prompt ?? '', name, names),
+            region: { ...l.region!, ...({ character: name || undefined } as object) },
+            updatedAt: Date.now(),
+          }));
+        }}>
+        <option value="">Nobody in particular</option>
+        {names.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+    </label>
   );
 }
 
@@ -387,7 +457,7 @@ function AnnotateEditor({ node, large, onExpand }: { node: PipelineNode; large?:
         )}
       </div>
       <p className={styles.toolHint} aria-live="polite">
-        {tool === 'select' ? 'Click a region to select it; drag a box to move it, its corner to resize.'
+        {tool === 'select' ? 'Click a region to select it (the smallest under the pointer); click again to reach the one beneath. Drag a box to move it, its corner to resize.'
           : tool === 'box' ? 'Drag on the picture to mark a box region.'
           : tool === 'lasso' ? 'Draw around the area; it closes by itself.'
           : sel?.shape === 'brush' ? `Painting adds to region ${sel.n}. Pick another tool or click “New region” to start one.`
@@ -507,7 +577,7 @@ export function AnnotatePanel({ node }: NodePanelProps) {
  * numbered pin, and the list in one line. Covers the card's default preview (which crops and draws mask layers in
  * box coordinates), so the pins always line up with the regions.
  */
-export function AnnotateCard({ active }: { node: PipelineNode; active?: NodeVariant }) {
+export function AnnotateCard({ node, active }: { node: PipelineNode; active?: NodeVariant }) {
   const notes = useMemo(() => regionNotes(active), [active]);
   const ref = useRef<HTMLDivElement>(null);
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
@@ -519,15 +589,34 @@ export function AnnotateCard({ active }: { node: PipelineNode; active?: NodeVari
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     ro?.observe(el);
     return () => ro?.disconnect();
-  }, []);
+    // W10 fix (lane reuse): re-attach when the picture arrives — a card mounted before its first version had no
+    // element to measure, so the face never got a size (no outlines, no pins).
+  }, [!!active?.image]); // eslint-disable-line react-hooks/exhaustive-deps
+  // W10 fix (lane reuse): a portrait panel on a default-sized card makes the card taller once (a user size wins).
+  const portrait = !!nat && nat.h > nat.w * 1.2;
+  useEffect(() => {
+    if (portrait && node.height === undefined && node.inLane === false && active?.image) {
+      usePipelineStore.getState().setNodeRect(node.id, { height: ANNOTATE_PORTRAIT_CARD_H });
+    }
+  }, [portrait, node.id, node.height, node.inLane, active?.image]);
   if (!active?.image) return null;
-  const k = nat && box.w ? Math.min(box.w / nat.w, box.h / nat.h) : 0;
-  const rect = nat && k ? { w: nat.w * k, h: nat.h * k, x: (box.w - nat.w * k) / 2, y: (box.h - nat.h * k) / 2 } : null;
-  const line = notes.map((n) => `${n.n} ${n.kind === 'keep' ? 'keep' : n.kind === 'move' ? 'move' : ''}${n.instruction ? ` ${n.instruction}` : ''}`.replace(/\s+/g, ' ').trim()).join(' · ');
+  const layout = nat && box.w ? annotateFaceLayout(box, nat, notes.length) : null;
+  const rect = layout && layout.art.w ? layout.art : null;
+  const side = layout?.side ?? null;
+  const lineOf = (n: RegionNote) => `${n.kind === 'keep' ? 'keep' : n.kind === 'move' ? 'move' : ''}${n.instruction ? ` ${n.instruction}` : ''}`.replace(/\s+/g, ' ').trim();
+  const line = notes.map((n) => `${n.n} ${lineOf(n)}`.trim()).join(' · ');
   return (
-    <div ref={ref} className={styles.annFace} data-annotate-card aria-hidden>
+    <div ref={ref} className={styles.annFace} data-annotate-card data-face-layout={side ? 'side' : 'stack'} aria-hidden>
       <img src={active.image} alt="" draggable={false} className={styles.annFaceImg}
+        style={rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto', bottom: 'auto' } : undefined}
         onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} />
+      {side && (
+        <ol className={styles.annFaceList} style={{ left: side.x, top: side.y, width: side.w, height: side.h }} data-face-list>
+          {notes.map((n) => (
+            <li key={n.id}><span className={styles.cardPinStatic} style={{ background: KIND_COLOUR[n.kind] }}>{n.n}</span><span>{lineOf(n) || REGION_KIND_LABEL[n.kind]}</span></li>
+          ))}
+        </ol>
+      )}
       {rect && (
         <div className={styles.annFaceArt} style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={styles.annFaceSvg}>
@@ -548,7 +637,7 @@ export function AnnotateCard({ active }: { node: PipelineNode; active?: NodeVari
           })}
         </div>
       )}
-      {notes.length > 0 && <span className={styles.cardStrip} title={line}>{line}</span>}
+      {notes.length > 0 && !side && <span className={styles.cardStrip} title={line}>{line}</span>}
     </div>
   );
 }

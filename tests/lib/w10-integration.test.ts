@@ -29,3 +29,17 @@ describe('W10 integration: Prompt → Generate', () => {
     expect(all).toContain('marble');
   });
 });
+
+describe('W10 integration: Character model sheet → Generate', () => {
+  it('sends the main picture plus the reference pictures (up to 4)', () => {
+    const ch = node('character-profile', 'nia', 'Nia', {}, { refs: ['/generated/a.webp', '/generated/b.webp', '/generated/c.webp'] });
+    (ch.variants[0] as { image?: string }).image = '/generated/a.webp';
+    const gen = node('generate', 'g', undefined, {}, { mode: 'image' });
+    const edge = { id: 'ec', from: 'nia', fromPort: 'character', to: 'g', toPort: 'characters' };
+    const inputs = [{ port: 'characters', source: ch, variant: ch.variants[0], variants: ch.variants, edge }] as unknown as RunInput[];
+    const plan = generatePlan(gen, inputs, {});
+    const srcs = JSON.stringify(plan);
+    for (const u of ['a.webp', 'b.webp', 'c.webp']) expect(srcs).toContain(u);
+    expect((srcs.match(/a\.webp/g) ?? []).length).toBeGreaterThan(0);
+  });
+});

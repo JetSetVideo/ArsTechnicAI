@@ -15,6 +15,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
+import { CHARACTER_TYPE, characterFill } from '@/lib/pipeline/characterRefs';
+// W10 fix (lane reuse): the Character runner registers itself here (every runner/plan path imports this module)
+// until lib/pipeline/runners/index.ts lists it — proposals-reuse.md.
+import '@/lib/pipeline/runners/character';
 
 /** Most runs one Prompt may expand to (the Generate card shows the real product before paying). */
 export const LIST_RUN_CAP = 500;
@@ -159,7 +163,8 @@ export function promptPayload(node: PipelineNode, variant?: NodeVariant): Prompt
 
 /**
  * Text wired INTO a Prompt node: `var:<name>` ports → values (several wires on one port join with ", "),
- * `context` port → extra paragraphs. Reads each source's front version text.
+ * `context` port → extra paragraphs. Reads each source's front version text; a Character (W10 fix) gives its
+ * name + look (`characterFill`: "Nia (short black hair; wearing a red scarf)") even before it has a version.
  */
 export function wiredPromptVars(
   node: PipelineNode,
@@ -173,7 +178,7 @@ export function wiredPromptVars(
     if (e.to !== node.id) continue;
     const src = byId.get(e.from);
     if (!src) continue;
-    const text = (frontVariant(src)?.text ?? '').trim();
+    const text = (src.type === CHARACTER_TYPE ? characterFill(src) : (frontVariant(src)?.text ?? '')).trim();
     if (!text) continue;
     if (e.toPort.startsWith(VAR_PORT_PREFIX)) {
       const name = e.toPort.slice(VAR_PORT_PREFIX.length);
@@ -220,4 +225,18 @@ export function listSummary(payload: Pick<PromptPayload, 'text' | 'negative' | '
   if (!used.length) return '';
   const n = comboCount(payload.lists, used);
   return `${n} run${n === 1 ? '' : 's'} · ${used.map((k) => `${k} × ${payload.lists[k].length}`).join(' · ')}`;
+}
+
+/**
+ * W10 fix (lane reuse): the working version a Prompt should get from its params when it has none yet (a workflow
+ * or starter insert copies params, never versions — Generate would refuse "wired but empty"). Null when empty.
+ */
+export function promptVersionFromParams(node: Pick<PipelineNode, 'params' | 'variants'>):
+  { label: string; text: string; meta: { negative: string; lists: Record<string, string[]> } } | null {
+  if (node.variants.length) return null;
+  const p = node.params ?? {};
+  const text = typeof p.text === 'string' ? p.text : '';
+  const negative = typeof p.negative === 'string' ? p.negative : '';
+  if (!text.trim() && !negative.trim()) return null;
+  return { label: 'Prompt', text, meta: { negative, lists: cleanLists(p.lists) } };
 }

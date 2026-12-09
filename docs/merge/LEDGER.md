@@ -899,3 +899,12 @@ satisfaction.
 - **Result**  vitest 83 files / 1377; tsc 423.
 - **Open**  Quick run of Fix flaws / Add / Remove still uses banana2 without a mask (the node uses NB3 + mask);
   wheel child column can sit ~5 px past the canvas left edge when opened near it; `NodeDeck.tsx` keeps an unused Retouch tab.
+
+## W10 — Hand-built generation workflows (2026-12-09)
+
+- **What**  Unified Import · Prompt · Sketch · Annotate · Generate (image|text, batch, name template + folder, price + confirm)
+  · Character model sheets · Run pipeline priced as a whole · custom workflows + 4 starters · drop-into-group.
+- **Who / How**  4 user agents → architect → core + 4 build lanes → 4 judges → 3 fix lanes → parent integration.
+  Details: `docs/w10-generate/RESULTS.md`, reports in `docs/w10-generate/reports/`.
+- **Result**  vitest 95 files / 1568; tsc 421. $0 spent (all AI mocked/blocked).
+- **Open**  see RESULTS.md "Open (W11)".

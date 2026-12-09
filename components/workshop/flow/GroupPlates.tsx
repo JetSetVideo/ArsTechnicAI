@@ -7,6 +7,7 @@ import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
 import type { GroupLayout, PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { setGroupDragPreview, clearDragPreview, useDragPreview } from '../dragPreview';
+import { useDropIntoGroup } from './useDropIntoGroup';
 import { nodeIcon } from '../PipelineNodeCard';
 import { GroupToolbar } from './GroupToolbar';
 import styles from '../WorkshopFlow.module.css';
@@ -105,6 +106,8 @@ const activeImage = (node: PipelineNode) =>
 
 /** Group plates (user groups): header + tools, fold button, 8 resize handles, folded deck. */
 export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageColor, onSelect, onResizing, tools, toolsHidden }: Props) {
+  // W10 fix (lane reuse): cards dragged / added into a plate join it; dragged out, they leave (one undo step).
+  useDropIntoGroup();
   const resize = useRef<{
     id: string;
     edge: ClusterEdgeName;
@@ -210,7 +213,7 @@ export function GroupPlates({ clusters, nodes, zoom, selectedClusterId, stageCol
     if (!session.moved && Math.hypot(dx * z, dy * z) < 4) return;
     if (!session.moved) { session.moved = true; usePipelineStore.setState({ draggingId: session.id }); onResizing(true); }
     session.dx = dx; session.dy = dy;
-    setGroupDragPreview(session.ids, dx, dy);
+    setGroupDragPreview(session.ids, dx, dy, 'plate');
   };
 
   const onHeaderUp = () => {

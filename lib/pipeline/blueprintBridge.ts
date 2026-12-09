@@ -612,7 +612,10 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
         mode: 'image',
         model: 'nb3',
         instruction: 'Restore this old photograph: remove scratches, dust, creases and tears, bring back faded contrast and tone. Keep every face, the expression, the clothing, the grain of the era and the framing exactly.',
-        nameTemplate: '{name}_restored_{n}',
+        // Fidelity: 2K and lossless PNG by default (a scan is never recompressed lossy); {v} = next free version.
+        imageSize: '2K',
+        format: 'png',
+        nameTemplate: '{name}_restored_v{v}',
       } },
     ],
     links: [
@@ -642,7 +645,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
         mode: 'image',
         model: 'nb3',
         roles: { panels: 'subject', ref: 'reference' },
-        nameTemplate: '{name}_fixed_{n}',
+        nameTemplate: '{name}_fixed_v{v}',
       } },
     ],
     links: [
@@ -672,6 +675,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
         model: 'nb2',
         aspectRatio: '16:9',
         roles: { ref: 'reference' },
+        nameTemplate: '{project}_shot_v{v}',
       } },
     ],
     links: [
@@ -688,7 +692,7 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'create',
       summary: 'Every product on white, marble and oak, with alt text.',
-      honesty: 'Import a folder of product photos. The Prompt\u2019s list variable bg = white | marble | oak multiplies the runs: Generate (Nano Banana 3 · editing) makes one picture per product per background, saved as {name}_{bg}_{n} under shop/. A second Generate writes alt text (\u2264125 characters) per photo.',
+      honesty: 'Import a folder of product photos. The Prompt\u2019s list variable bg = white | marble | oak multiplies the runs: Generate (Nano Banana 3 · editing) makes one picture per product per background, saved as shop-{sku}_{bg}_v{v} in the project folder. A second Generate writes alt text (\u2264125 characters) per photo.',
       image: '/workflow-cards/prop-on-white.jpg',
     },
     nodes: [
@@ -701,11 +705,12 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
         mode: 'image',
         model: 'nb3',
         aspectRatio: '1:1',
-        nameTemplate: '{name}_{bg}_{n}',
-        saveTo: 'subfolder',
+        nameTemplate: '{sku}_{bg}_v{v}',
+        // Imports have no folder on this machine: the project folder, sub-folder as a name prefix (shop-…).
+        saveTo: 'project',
         subfolder: 'shop/',
       } },
-      { key: 'alt', type: 'generate', parameters: { mode: 'text', textPreset: 'alt' } },
+      { key: 'alt', type: 'generate', parameters: { mode: 'text', textPreset: 'alt', nameTemplate: '{sku}_alt_v{v}', saveTo: 'project', subfolder: 'shop/' } },
     ],
     links: [
       { from: 'products', fromPort: 'out', to: 'shots', toPort: 'pictures' },

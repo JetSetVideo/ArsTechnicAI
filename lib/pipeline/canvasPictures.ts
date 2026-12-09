@@ -12,6 +12,8 @@ export interface CanvasPicture {
   updatedAt: number;
   /** pictureKey of the ORIGINAL src (the API swaps data URLs for previews, the key stays). */
   key?: string;
+  /** A file a Generate run saved (version `meta.generated`): listed as its own row, one per file. */
+  generated?: boolean;
 }
 
 export interface CanvasProjectPictures {
@@ -294,6 +296,7 @@ interface PictureVariant {
   image?: string;
   updatedAt?: number;
   createdAt?: number;
+  meta?: Record<string, unknown>;
 }
 
 export interface PictureNode {
@@ -330,13 +333,16 @@ export function picturesFromNodes(nodes: PictureNode[]): CanvasPicture[] {
     for (const variant of node.variants || []) {
       const src = variant.image || '';
       if (!isPictureSrc(src)) continue;
+      const generated = variant.meta?.generated === true;
+      const savedName = typeof variant.meta?.name === 'string' ? variant.meta.name : '';
       add({
         nodeId: node.id,
         nodeTitle: title,
         variantId: variant.id,
-        name: fileName(src) || variant.label || title,
+        name: (generated && savedName) || fileName(src) || variant.label || title,
         src,
         updatedAt: variant.updatedAt || variant.createdAt || 0,
+        ...(generated ? { generated: true } : {}),
       });
     }
     const file = node.params?.file;
@@ -549,9 +555,34 @@ function hasFile(node: FileNode): boolean {
   return (node.children ?? []).some(hasFile);
 }
 
-/** One file per canvas node, using the picture currently shown on that node. */
+/**
+ * One row per canvas node (the picture currently shown on it) — except files a Generate run saved: each of those is
+ * its own row (fidelity lane: "Run all" then "Run first item" are two files, the folder lists both).
+ */
 export function canvasPictureFiles(projectPath: string, projectId: string, projectName: string, pictures: CanvasPicture[]): FileNode[] {
-  return groupedCanvasAssets({ projectId, projectName, updatedAt: 0, pictures }, true).map((asset) => {
+  const saved = pictures.filter((p) => p.generated);
+  const rest = pictures.filter((p) => !p.generated);
+  const savedRows = [...saved].sort((a, b) => b.updatedAt - a.updatedAt).map((p): FileNode => {
+    const id = `canvas:${projectId}:${p.nodeId}:${p.variantId}`;
+    const path = `${projectPath}${CANVAS_FILE_SEGMENT}${p.nodeId}/${encodeURIComponent(p.variantId)}`;
+    return {
+      id,
+      name: p.name,
+      type: 'file' as const,
+      path,
+      asset: {
+        id,
+        name: p.name,
+        type: isVideo(p.src) ? 'video' as const : 'image' as const,
+        path,
+        createdAt: p.updatedAt,
+        modifiedAt: p.updatedAt,
+        thumbnail: p.src,
+        metadata: { projectIds: [projectId], prompt: p.nodeTitle },
+      },
+    };
+  });
+  return [...savedRows, ...groupedCanvasAssets({ projectId, projectName, updatedAt: 0, pictures: rest }, true).map((asset): FileNode => {
     const nodeId = asset.id.split(':').pop() || asset.id;
     const path = `${projectPath}${CANVAS_FILE_SEGMENT}${nodeId}`;
     return {
@@ -569,7 +600,7 @@ export function canvasPictureFiles(projectPath: string, projectId: string, proje
         thumbnail: asset.thumbnail,
       },
     };
-  });
+  })];
 }
 
 /**

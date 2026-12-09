@@ -8,3 +8,4 @@ import './editNodes';
 // W10 (stubs by lane core; lanes fill their own file)
 import './prompt';
 import './generate';
+import './character';

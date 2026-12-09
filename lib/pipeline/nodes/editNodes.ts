@@ -43,7 +43,8 @@ export const editNodeDefs: NodeDefBuilder = (kit) => {
       type: 'edit-character', stage: 'visual',
       title: 'Character & expression', subtitle: 'Banana 3 · restyle a character, change face or pose', icon: 'user',
       execution: 'nb3',
-      inputs: [image, notes], outputs: out,
+      // W10 fix (lane reuse): a wired Character (name, look, model sheet) says who to keep / change.
+      inputs: [image, notes, { id: 'characters', label: 'Character', type: 'character' as const, optional: true, multi: true }], outputs: out,
       params: [
         { id: 'who', label: 'Which character', widget: 'text', section: 'Change', default: 'the main character', placeholder: 'the woman in the red coat' },
         { id: 'change', label: 'Change appearance to (optional)', widget: 'textarea', section: 'Change', default: '',

@@ -3,19 +3,21 @@
 // variables `bg = white | marble | oak` (Generate makes one run per value) · saved snippets · a live preview of
 // the first/last run · "Improve with AI" ONLY on request, shown as a word diff to Accept (new version, lineage)
 // or Reject. Contract: artifacts/w10-generate/CONTRACT.md §Prompt — ONE working version updated in place.
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Sparkles, X, Plus, BookmarkPlus } from 'lucide-react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import {
   expandPrompt, formatLists, listSummary, parseListLine, parseLists, portVariables, promptPayload,
-  usedListNames, wiredPromptVars, type PromptPayload,
+  promptVersionFromParams, usedListNames, wiredPromptVars, type PromptPayload,
 } from '@/lib/pipeline/promptVars';
 import { improvePrompt, wordDiff, type ImproveResult } from '@/lib/pipeline/runners/prompt';
 import { PROMPT_HELP } from '@/lib/pipeline/nodes/prompt';
 import wf from '../WorkshopFlow.module.css';
 import styles from './AuthoringPanels.module.css';
 import { registerCardNote, registerNodePanel, type NodePanelProps } from './registry';
+// W10 fix (lane reuse): the Character panel/card registers itself here until nodePanels/index.ts lists it.
+import './CharacterPanel';
 
 function frontOf(node: PipelineNode): NodeVariant | undefined {
   return node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
@@ -56,6 +58,14 @@ export function writePrompt(nodeId: string, patch: { text?: string; negative?: s
   } else if (text.trim() || negative.trim()) {
     usePipelineStore.getState().addVariant(nodeId, { label: 'Prompt', text, meta: { negative, lists } });
   }
+}
+
+/** The working version from params when a Prompt has none (insert / starter). No write when not needed. */
+export function ensurePromptVersion(nodeId: string): void {
+  const st = usePipelineStore.getState();
+  const node = st.nodes.find((n) => n.id === nodeId);
+  const v = node ? promptVersionFromParams(node) : null;
+  if (v) st.addVariant(nodeId, v);
 }
 
 /** Accept an "Improve with AI" answer: a NEW version (meta.from → the version it improved). Exported for tests. */
@@ -300,6 +310,11 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
 
 /** Card note: how many runs the lists make, or which variables are still empty. */
 export function PromptCardNote({ node }: { node: PipelineNode }) {
+  // W10 fix (lane reuse): a Prompt inserted from a starter / workflow has words in params but no version yet —
+  // give it its working version so Generate does not refuse it as "wired but empty" (Jun's Shop pack).
+  useEffect(() => {
+    if (node.variants.length === 0 && promptVersionFromParams(node)) ensurePromptVersion(node.id);
+  }, [node]);
   const note = usePipelineStore((st) => {
     const live = st.nodes.find((n) => n.id === node.id) ?? node;
     const payload = promptPayload(live);

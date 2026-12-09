@@ -39,6 +39,9 @@ import styles from './WorkshopFlow.module.css';
 import { assetFormatLabel, isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
 
+/** Card types whose preview shows the whole picture (object-fit: contain) — fidelity lane. Exported for tests. */
+export const WHOLE_PICTURE_TYPES = new Set(['import', 'generate']);
+
 const ICONS: Record<string, LucideIcon> = {
   palette: Palette, scroll: Scroll, users: Users, 'layout-grid': LayoutGrid,
   image: ImageIcon, clapperboard: Clapperboard, music: Music, film: Film, send: Send,
@@ -839,7 +842,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </div>
               ) : active?.image ? (
                 <>
-                  <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={measureOverflow} />
+                  {/* Import / Generate show the WHOLE picture (portraits were cropped to a band across the eyes). */}
+                  <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={measureOverflow}
+                    data-fit={WHOLE_PICTURE_TYPES.has(node.type) ? 'contain' : undefined}
+                    style={WHOLE_PICTURE_TYPES.has(node.type) ? { objectFit: 'contain' } : undefined} />
                   <LayerOverlay variant={active} />
                   {!folded && <VersionScrubber node={node} active={active} />}
                   {picture && (

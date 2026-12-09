@@ -490,8 +490,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'character-profile': {
     type: 'character-profile', stage: 'world',
-    title: 'Character', subtitle: 'Author a character bible entry', icon: 'user',
+    title: 'Character', subtitle: 'Name, look and model-sheet pictures', icon: 'user',
     execution: 'manual',
+    // W10 fix (lane reuse): reference pictures live in params.refs (panel slot, lib/pipeline/characterRefs.ts);
+    // its one version = name + look + first picture (runner lib/pipeline/runners/character.ts).
     inputs: [{ id: 'script', label: 'Script', type: 'script', optional: true }],
     outputs: [{ id: 'character', label: 'Character', type: 'character' }],
     params: [
@@ -1400,6 +1402,8 @@ export function portsCompatible(from: string, to: string): boolean {
   if (from === 'image-set' && to === 'image') return true;
   if (from === 'script' && to === 'text') return true;
   if (from === 'text' && to === 'script') return true;
+  // W10 fix (lane reuse): a Character fills text slots (Prompt `{character}`) with its name + look.
+  if (from === 'character' && to === 'text') return true;
   return false;
 }
 

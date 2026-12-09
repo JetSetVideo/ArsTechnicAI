@@ -15,7 +15,7 @@ import {
   generatePlan, runInputsFromGraph, roleOf, regionInstructions, PICTURE_ROLES, TEXT_PRESETS,
   type GeneratePlan, type PictureRole,
 } from '@/lib/pipeline/generatePlan';
-import { approveGenerateRun, confirmLimit, needsConfirm, scopeUsd, type RunScope } from '@/lib/pipeline/runners/generate';
+import { approveGenerateRun, confirmLimit, needsConfirm, pendingRun, saveFolderProblem, scopeUsd, type RunScope } from '@/lib/pipeline/runners/generate';
 import { NAME_TOKENS } from '@/lib/files/outputName';
 import { formatUsd } from '@/lib/usage/pricing';
 import { requestExpandStop } from '@/lib/expand/client';
@@ -110,8 +110,9 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const [confirm, setConfirm] = useState<RunScope | null>(null);
   const [picking, setPicking] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (confirm) confirmRef.current?.focus(); }, [confirm]);
+  // W10 FIX safety (J-critic D4): the dialog opens on CANCEL; Enter never spends (click or Space on Spend only).
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (confirm) cancelRef.current?.focus(); }, [confirm]);
   if (!def) return null;
 
   const mode = plan.mode;
@@ -121,17 +122,22 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const limit = confirmLimit(node.params);
   const first = plan.items[0];
 
+  // W10 FIX safety: the folder is checked before paying (same rules as save-output); a retry after a failure
+  // resumes — items already saved are not paid again (pendingRun), and the price/label say so.
+  const folderProblem = saveFolderProblem(plan, node.params);
+  const canRun = plan.ok && !folderProblem && !running;
+  const pendingAll = pendingRun(node, plan, 'all');
   const start = (scope: RunScope) => {
-    if (!plan.ok || running) return;
-    if (needsConfirm(plan, scope, node.params)) { setConfirm(scope); return; }
-    approveGenerateRun(node.id, scope, scopeUsd(plan, scope));
+    if (!canRun) return;
+    if (needsConfirm(plan, scope, node.params, node)) { setConfirm(scope); return; }
+    approveGenerateRun(node.id, scope, scopeUsd(plan, scope, node));
     void runNode(node.id, apiKey);
   };
   const confirmed = () => {
     const scope = confirm;
     setConfirm(null);
-    if (!scope) return;
-    approveGenerateRun(node.id, scope, scopeUsd(plan, scope));
+    if (!scope || !canRun) return;
+    approveGenerateRun(node.id, scope, scopeUsd(plan, scope, node));
     void runNode(node.id, apiKey);
   };
 
@@ -160,7 +166,10 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const pictureWires = inputs.filter((i) => i.port === 'pictures');
   const annotated = inputs.find((i) => i.port === 'annotated');
   const regions = regionInstructions(annotated?.variant?.layers);
-  const runAllLabel = `Run all · ${plan.counts.runs} run${plan.counts.runs === 1 ? '' : 's'} · ≈ ${formatUsd(plan.usdTotal)}`;
+  const runAllLabel = pendingAll.resuming
+    ? `Retry the ${pendingAll.items.length} not saved · ≈ ${formatUsd(pendingAll.usd)}`
+    : `Run all · ${plan.counts.runs} run${plan.counts.runs === 1 ? '' : 's'} · ≈ ${formatUsd(plan.usdTotal)}`;
+  const confirmRuns = (scope: RunScope) => pendingRun(node, plan, scope).items.length;
   const latest = node.variants[0];
 
   return (
@@ -280,9 +289,12 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
         <ParamField node={node} id="confirmAbove" />
       </Section>
 
-      {(plan.blockers.length > 0 || plan.warnings.length > 0) && (
+      {(plan.blockers.length > 0 || plan.warnings.length > 0 || folderProblem) && (
         <div className={s.checks} data-gen-checks>
           {plan.blockers.map((b) => <div key={b} className={s.blocker} role="alert" data-gen-blocker><AlertTriangle size={12} /> {b}</div>)}
+          {folderProblem && !plan.blockers.includes(folderProblem) && (
+            <div className={s.blocker} role="alert" data-gen-blocker data-gen-folder-blocker><AlertTriangle size={12} /> {folderProblem}</div>
+          )}
           {plan.warnings.map((w) => <div key={w} className={s.warning} data-gen-warning>{w}</div>)}
         </div>
       )}
@@ -301,17 +313,20 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
               ))}
             </ol>
           )}
-          <div className={s.dim}>{plan.call.route === 'nb3' ? 'Sent to Nano Banana 3' : mode === 'text' ? 'Sent to Gemini 3.8 Flash' : 'Sent to Nano Banana 2'}{plan.call.masked ? ' with a hard mask from the change regions (outside stays pixel-identical)' : ''}{first.seed !== undefined ? ` · seed ${first.seed}` : ''} · ≈ {formatUsd(first.usd)} per run</div>
+          <div className={s.dim}>{plan.call.route === 'nb3' ? 'Sent to Nano Banana 3' : mode === 'text' ? 'Sent to Gemini 3.8 Flash' : 'Sent to Nano Banana 2'}{(first.masked ?? plan.call.masked) ? ' with a hard mask from the change regions (outside stays pixel-identical)' : ''}{first.seed !== undefined ? ` · seed ${first.seed}` : ''} · ≈ {formatUsd(first.usd)} per run</div>
         </details>
       )}
 
       <div className={s.runRow}>
-        <button type="button" className={`${wf.tbtn} ${s.runFirst}`} data-gen-run="first" disabled={!plan.ok || running}
-          title={plan.ok ? 'One run only — check it before paying for the batch' : plan.blockers[0]} onClick={() => start('first')}>
-          <Play size={12} /> Run first item · ≈ {formatUsd(scopeUsd(plan, 'first'))}
+        <button type="button" className={`${wf.tbtn} ${s.runFirst}`} data-gen-run="first" disabled={!canRun}
+          title={canRun ? 'One run only — check it before paying for the batch' : plan.blockers[0] ?? folderProblem ?? undefined} onClick={() => start('first')}>
+          <Play size={12} /> Run first item · ≈ {formatUsd(scopeUsd(plan, 'first', node))}
         </button>
-        <button type="button" className={`${wf.tbtn} ${wf.runBtn} ${wf.inspectorRun}`} data-gen-run="all" disabled={!plan.ok || running}
-          title={plan.ok ? `${plan.formula} — asks first above ${formatUsd(limit)}` : plan.blockers[0]} onClick={() => start('all')}>
+        <button type="button" className={`${wf.tbtn} ${wf.runBtn} ${wf.inspectorRun}`} data-gen-run="all" disabled={!canRun}
+          data-gen-resume={pendingAll.resuming ? pendingAll.saved : undefined}
+          title={canRun ? (pendingAll.resuming
+            ? `${pendingAll.saved} of ${plan.counts.runs} already saved — only the rest is sent and paid`
+            : `${plan.formula} — asks first above ${formatUsd(limit)}`) : plan.blockers[0] ?? folderProblem ?? undefined} onClick={() => start('all')}>
           {running ? <Loader2 size={13} className={wf.spin} /> : <Play size={13} />}
           {running ? `Generating… ${typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : ''}` : runAllLabel}
         </button>
@@ -322,15 +337,19 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
 
       {confirm && (
         <div className={s.confirm} role="alertdialog" aria-modal="false" aria-labelledby={`${node.id}-confirm`} data-gen-confirm
-          onKeyDown={(e) => { if (e.key === 'Escape') setConfirm(null); }}>
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setConfirm(null);
+            // Enter never spends: on Spend it does nothing, anywhere else it cancels.
+            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.target !== e.currentTarget.querySelector('[data-gen-confirm-yes]')) setConfirm(null); }
+          }}>
           <div id={`${node.id}-confirm`} className={s.confirmTitle}>
-            Spend ≈ {formatUsd(scopeUsd(plan, confirm))} on {confirm === 'first' ? '1 run' : `${plan.counts.runs} runs`}?
+            Spend ≈ {formatUsd(scopeUsd(plan, confirm, node))} on {confirmRuns(confirm)} run{confirmRuns(confirm) === 1 ? '' : 's'}?
           </div>
-          <div className={s.note}>That is over your {formatUsd(limit)} limit for this node. {confirm === 'all' ? `${plan.formula}, ${plan.modelLabel}.` : ''} Files go to {plan.folderLabel}.</div>
+          <div className={s.note}>That is over your {formatUsd(limit)} limit for this node. {confirm === 'all' ? `${plan.formula}, ${plan.modelLabel}.` : ''}{confirm === 'all' && pendingAll.resuming ? ` ${pendingAll.saved} already saved are not paid again.` : ''} Files go to {plan.folderLabel}.</div>
           <div className={s.row}>
-            <button type="button" className={wf.tbtn} onClick={() => setConfirm(null)}>Cancel</button>
-            <button type="button" ref={confirmRef} className={`${wf.tbtn} ${wf.runBtn}`} data-gen-confirm-yes onClick={confirmed}>
-              Spend ≈ {formatUsd(scopeUsd(plan, confirm))}
+            <button type="button" ref={cancelRef} className={wf.tbtn} data-gen-confirm-no onClick={() => setConfirm(null)}>Cancel</button>
+            <button type="button" className={`${wf.tbtn} ${wf.runBtn}`} data-gen-confirm-yes onClick={confirmed}>
+              Spend ≈ {formatUsd(scopeUsd(plan, confirm, node))}
             </button>
           </div>
         </div>
@@ -368,8 +387,10 @@ export const GenerateCardNote: React.FC<{ node: PipelineNode }> = ({ node }) => 
     const hit = noteCache.get(node.id);
     if (hit && hit.key === key) return hit;
     const plan = generatePlan(node, runInputsFromGraph(node.id, st.nodes, st.edges), { project, graph: { nodes: st.nodes, edges: st.edges } });
-    const text = plan.blockers.length ? `${plan.counts.runs} run${plan.counts.runs === 1 ? '' : 's'} · ${plan.blockers.length} to fix`
+    const base = plan.blockers.length ? `${plan.counts.runs} run${plan.counts.runs === 1 ? '' : 's'} · ${plan.blockers.length} to fix`
       : `${plan.formula} · ≈ ${formatUsd(plan.usdTotal)}`;
+    const extra = (plan as { cardNotes?: string[] }).cardNotes ?? [];
+    const text = extra.length ? `${base} · ${extra.join(' · ')}` : base;
     const next = { key, text, bad: plan.blockers.length > 0 };
     noteCache.set(node.id, next);
     return next;

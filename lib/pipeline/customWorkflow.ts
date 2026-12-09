@@ -20,6 +20,8 @@ import { applyBlueprintGroups } from '@/lib/pipeline/insertGroups';
 import { compileBlueprint, inferCategory } from '@/lib/pipeline/blueprintBridge';
 import { CLUSTER_HEADER, findClusterOrigin } from '@/lib/pipeline/clusterLayout';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
+import { isAutoTitle } from '@/lib/import/importKinds';
+import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 
 type Rect = { x: number; y: number; w: number; h: number };
 
@@ -91,13 +93,34 @@ function looksLikeFile(value: unknown): boolean {
   return false;
 }
 
+/**
+ * W10 fix (lane reuse): params that are the RECIPE even though they hold words or pictures — a Prompt's wording
+ * (Malik: "the prompt is the recipe"; Ana can still tick "Clear prompt text too") and a Character's model-sheet
+ * pictures (who the character is, not one shot).
+ */
+const RECIPE_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
+  prompt: new Set(['text', 'negative', 'listsText']),
+  'character-profile': new Set(['refs']),
+};
+
+export interface EmptyOptions {
+  /** Also empty a Prompt's main text (Ana's "Clear prompt text too"). */
+  clearPromptText?: boolean;
+}
+
+const isImportType = (type: string) => type === 'import' || isLegacyImportType(type);
+
 /** Params with per-shot values reset to the node's defaults (or removed). Pure; same object back when clean. */
-export function emptyPerShotValues(type: string, params: Record<string, unknown>): Record<string, unknown> {
+export function emptyPerShotValues(type: string, params: Record<string, unknown>, opts: EmptyOptions = {}): Record<string, unknown> {
   const def = PIPELINE_NODE_DEFS[type];
   const defaults = def ? defaultParams(def) : {};
+  const recipe = RECIPE_KEYS[type];
   let changed = false;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(params)) {
+    if (recipe?.has(key) && !(opts.clearPromptText && type === 'prompt' && key === 'text')) { out[key] = value; continue; }
+    // An emptied Import gives its automatic title back ("Import"), so the copy is not called "ref_scout.png".
+    if (isImportType(type) && key === 'autoTitle') { changed = true; continue; }
     const selectLike = def?.params.find((p) => p.id === key && (p.widget === 'select' || p.widget === 'toggle' || p.widget === 'slider' || p.widget === 'number' || p.widget === 'aspect'));
     const perShot = !selectLike && (PER_SHOT_KEYS.has(key) || looksLikeFile(value));
     if (!perShot) { out[key] = value; continue; }
@@ -125,6 +148,10 @@ export interface GroupToBlueprintOptions {
   name: string;
   description?: string;
   keepValues?: boolean;
+  /** Keep values off: also empty Prompt main text. */
+  clearPromptText?: boolean;
+  /** Turn the last number in each name template into a per-copy counter `{shot:NN}` (default true). */
+  countNames?: boolean;
   id?: string;
   now?: number;
   positionOf?: (n: PipelineNode) => { x: number; y: number };
@@ -177,8 +204,18 @@ export function groupToBlueprint(
 
   const bpNodes: BlueprintNode[] = members.map((n) => {
     const at = posOf(n, opts.positionOf);
-    const params = opts.keepValues ? { ...n.params } : { ...emptyPerShotValues(n.type, n.params ?? {}) };
+    const params = opts.keepValues ? { ...n.params } : { ...emptyPerShotValues(n.type, n.params ?? {}, { clearPromptText: opts.clearPromptText }) };
+    if (opts.countNames !== false) {
+      for (const key of NAME_TEMPLATE_KEYS) {
+        const t = params[key];
+        const counted = typeof t === 'string' ? shotTemplate(t) : null;
+        if (counted) params[key] = counted.template;
+      }
+    }
     const def = PIPELINE_NODE_DEFS[n.type];
+    // Emptied Imports: an automatic title (file name, "Import · 3 pictures") goes; a user rename stays.
+    const autoNamed = !opts.keepValues && isImportType(n.type) && (isAutoTitle(n.title, n.params ?? {})
+      || n.variants.some((v) => v.label === n.title || v.meta?.name === n.title));
     return {
       id: n.id,
       moduleId: n.type,
@@ -186,7 +223,7 @@ export function groupToBlueprint(
       y: at.y - origin.y,
       parameters: params,
       ...(n.clusterId ? { groupId: n.clusterId } : {}),
-      ...(n.title && n.title !== def?.title ? { title: n.title } : {}),
+      ...(n.title && n.title !== def?.title && !autoNamed ? { title: n.title } : {}),
       ...(typeof n.width === 'number' ? { width: n.width } : {}),
       ...(typeof n.height === 'number' ? { height: n.height } : {}),
     };
@@ -207,6 +244,107 @@ export function groupToBlueprint(
     createdAt: now,
     updatedAt: now,
   };
+}
+
+// ── Shot counter in name templates (W10 fix, lane reuse — Ana: "shot 4, 5 must not reuse shot03") ──────────
+
+/** Params that hold an output-name template. */
+export const NAME_TEMPLATE_KEYS = ['nameTemplate'] as const;
+
+const SHOT_TOKEN_RE = /\{shot(?::(\d+))?\}/;
+
+/**
+ * A name template as saved in a workflow: the LAST number written in its literal text (outside `{tokens}`)
+ * becomes the counter `{shot:NN}` (NN = that number, its digits = the padding): `{scene}_shot03_v{n}` →
+ * `{scene}_shot{shot:03}_v{n}`. A typed `{shot}` counts from 1 with 2 digits. Null when there is no number.
+ */
+export function shotTemplate(template: string): { template: string; start: number; pad: number } | null {
+  const typed = SHOT_TOKEN_RE.exec(template);
+  if (typed) {
+    const digits = typed[1] ?? '00';
+    return { template: template.replace(SHOT_TOKEN_RE, `{shot:${digits}}`), start: Number(digits), pad: digits.length };
+  }
+  // Last digit run that is not inside {...}.
+  let depth = 0; let end = -1; let start = -1;
+  for (let i = 0; i < template.length; i++) {
+    const c = template[i];
+    if (c === '{') depth += 1;
+    else if (c === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && c >= '0' && c <= '9') {
+      if (i === end) end = i + 1; else { start = i; end = i + 1; }
+    }
+  }
+  if (start < 0) return null;
+  const digits = template.slice(start, end);
+  return { template: `${template.slice(0, start)}{shot:${digits}}${template.slice(end)}`, start: Number(digits), pad: digits.length };
+}
+
+/** Counter info of a saved template (`{shot:NN}`), else null. */
+export function shotCounter(template: string): { start: number; pad: number } | null {
+  const m = SHOT_TOKEN_RE.exec(template);
+  if (!m) return null;
+  const digits = m[1] ?? '00';
+  return { start: Number(digits), pad: digits.length };
+}
+
+/** The template with its counter filled: `{scene}_shot{shot:03}_v{n}` + 4 → `{scene}_shot04_v{n}`. */
+export function fillShot(template: string, n: number): string {
+  return template.replace(SHOT_TOKEN_RE, (_m, d?: string) => String(n).padStart((d ?? '00').length, '0'));
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Next shot number for an insert: one more than the highest number already used on the canvas by a template of
+ * the same shape (the source group's `shot03`, earlier copies' `shot04`…), and never below the saved start + 1.
+ * Null when the blueprint has no counter.
+ */
+export function nextShotNumber(bp: Pick<Blueprint, 'nodes'>, canvas: readonly { params?: Record<string, unknown> }[]): number | null {
+  let best: number | null = null;
+  for (const n of bp.nodes) {
+    for (const key of NAME_TEMPLATE_KEYS) {
+      const t = n.parameters?.[key];
+      if (typeof t !== 'string') continue;
+      const c = shotCounter(t);
+      if (!c) continue;
+      const parts = t.split(SHOT_TOKEN_RE);
+      const re = new RegExp(`^${escapeRe(parts[0])}(\\d+)${escapeRe(parts[parts.length - 1])}$`);
+      let max = c.start;
+      for (const node of canvas) {
+        const v = node.params?.[key];
+        const m = typeof v === 'string' ? re.exec(v) : null;
+        if (m) max = Math.max(max, Number(m[1]));
+      }
+      best = Math.max(best ?? 0, max + 1);
+    }
+  }
+  return best;
+}
+
+/** The blueprint with every `{shot:NN}` counter filled with `n` (a new object; the saved one is untouched). */
+export function withShotNumber(bp: Blueprint, n: number): Blueprint {
+  let changed = false;
+  const nodes = bp.nodes.map((node) => {
+    let params = node.parameters;
+    for (const key of NAME_TEMPLATE_KEYS) {
+      const t = params?.[key];
+      if (typeof t === 'string' && shotCounter(t)) { params = { ...params, [key]: fillShot(t, n) }; changed = true; }
+    }
+    return params === node.parameters ? node : { ...node, parameters: params };
+  });
+  return changed ? { ...bp, nodes } : bp;
+}
+
+/** Name templates of a group as the Save dialog shows them: current → saved counter (null when no number). */
+export function groupNameTemplates(nodes: readonly PipelineNode[], groupId: string): { nodeId: string; title: string; template: string; counted: ReturnType<typeof shotTemplate> }[] {
+  const out: { nodeId: string; title: string; template: string; counted: ReturnType<typeof shotTemplate> }[] = [];
+  for (const n of groupMembers(nodes, groupId)) {
+    for (const key of NAME_TEMPLATE_KEYS) {
+      const t = n.params?.[key];
+      if (typeof t === 'string' && t.trim()) out.push({ nodeId: n.id, title: n.title, template: t, counted: shotTemplate(t) });
+    }
+  }
+  return out;
 }
 
 // ── Border ports ────────────────────────────────────────────────────────────
@@ -263,6 +401,8 @@ export function makeWorkflow(args: {
   name: string;
   exposed: readonly WorkflowPort[];
   keepValues: boolean;
+  clearPromptText?: boolean;
+  countNames?: boolean;
   id?: string;
   now?: number;
   positionOf?: (n: PipelineNode) => { x: number; y: number };
@@ -271,7 +411,7 @@ export function makeWorkflow(args: {
   const now = args.now ?? Date.now();
   const name = cleanName(args.name) || 'My workflow';
   const blueprint = groupToBlueprint(args.nodes, args.edges, args.groupId, {
-    name, keepValues: args.keepValues, id, now, positionOf: args.positionOf,
+    name, keepValues: args.keepValues, clearPromptText: args.clearPromptText, countNames: args.countNames, id, now, positionOf: args.positionOf,
   });
   const ids = new Set(blueprint.nodes.map((n) => n.id));
   const root = groupInfo(args.nodes, args.groupId);

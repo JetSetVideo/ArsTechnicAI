@@ -10,13 +10,22 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
 import { sanitizeStem, uniqueName } from '@/lib/expand/geometry';
 import { cleanUserPath, ExpandPathError, isSystemPath } from '@/lib/expand/paths';
 import { generatedDir, isGeneratedName, generatedPath } from '@/lib/storage/generatedFiles';
 import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
-import { cleanSubfolderText, libraryStem, outputFormat, type OutputFormat } from './outputName';
+import { cleanSubfolderText, hasVersionToken, libraryStem, nextVersion, outputFormat, versionPattern, withVersion, VERSION_TOKEN, type OutputFormat } from './outputName';
+import { isBlockedFolder } from './saveFolder';
+
+// W10 FIX safety: the pure rules (client-safe) live in ./saveFolder — the plan and the runner check the folder with
+// them BEFORE paying; this server keeps refusing with the same rules.
+export { checkSaveFolder, isBlockedFolder } from './saveFolder';
+
+/** Server folder guard: the old expand blocklist + ~/Library, /private, dot-folders (lib/files/saveFolder.ts). */
+const offLimits = (folder: string): boolean => isSystemPath(folder) || isBlockedFolder(folder, os.homedir());
 
 export type SaveTo = 'project' | 'same' | 'subfolder' | 'folder';
 
@@ -40,6 +49,8 @@ export interface SaveOutputRequest {
   /** Project id → owner sidecar for library files (Explorer lists them under <project>/Generated). */
   projectId?: string;
   quality?: number;
+  /** The picture it came from was lossless (PNG/TIFF…): a WebP output is written lossless (fidelity lane). */
+  lossless?: boolean;
 }
 
 export interface SaveOutputResult {
@@ -56,6 +67,10 @@ export interface SaveOutputResult {
   library: boolean;
   /** Same / Sub-folder was asked but the picture has no folder: saved to the project library instead. */
   fellBack?: boolean;
+  /** The `{v}` number written (next free version for that name), when the name had `{v}`. */
+  version?: number;
+  /** WebP written lossless (lossless source). */
+  lossless?: boolean;
 }
 
 export class SaveOutputError extends Error {
@@ -74,7 +89,7 @@ export function resolveOutputFolder(req: Pick<SaveOutputRequest, 'saveTo' | 'fol
     let abs: string;
     try { abs = cleanUserPath(req.folder); } catch (err) { throw new SaveOutputError((err as Error).message); }
     const folder = sub ? path.join(abs, sub) : abs;
-    if (isSystemPath(folder)) throw new SaveOutputError('System folders are off limits');
+    if (offLimits(folder)) throw new SaveOutputError('System folders are off limits');
     return { folder, library: false, fellBack: false };
   }
   if (saveTo === 'same' || saveTo === 'subfolder') {
@@ -84,7 +99,7 @@ export function resolveOutputFolder(req: Pick<SaveOutputRequest, 'saveTo' | 'fol
     }
     if (dir) {
       const folder = saveTo === 'subfolder' ? path.join(dir, sub || 'generated') : dir;
-      if (isSystemPath(folder)) throw new SaveOutputError('System folders are off limits');
+      if (offLimits(folder)) throw new SaveOutputError('System folders are off limits');
       return { folder, library: false, fellBack: false };
     }
     return { folder: generatedDir(), library: true, fellBack: true };
@@ -94,7 +109,7 @@ export function resolveOutputFolder(req: Pick<SaveOutputRequest, 'saveTo' | 'fol
 
 /** Exclusive write: `name`, else `stem_2.ext`, `stem_3.ext`… — never replaces a file (copied from lib/expand/server.ts). */
 export async function writeExclusive(folder: string, fileName: string, data: Buffer | string): Promise<string> {
-  if (isSystemPath(folder)) throw new SaveOutputError('System folders are off limits');
+  if (offLimits(folder) && path.resolve(folder) !== path.resolve(generatedDir())) throw new SaveOutputError('System folders are off limits');
   await fs.mkdir(folder, { recursive: true });
   const ext = path.extname(fileName);
   const stem = path.basename(fileName, ext);
@@ -126,12 +141,13 @@ async function pictureBytes(req: SaveOutputRequest): Promise<Buffer> {
   throw new SaveOutputError('Send the picture as data (data URL) or url (/generated/…)');
 }
 
-async function encode(buf: Buffer, fmt: OutputFormat, quality = 92): Promise<{ data: Buffer; width: number; height: number }> {
+async function encode(buf: Buffer, fmt: OutputFormat, quality = 92, lossless = false): Promise<{ data: Buffer; width: number; height: number }> {
   const q = Math.max(60, Math.min(100, Math.round(Number.isFinite(quality) ? quality : 92)));
   let img = sharp(buf, { limitInputPixels: 120_000_000 }).rotate();
   if (fmt === 'jpg') img = img.flatten({ background: '#ffffff' }).jpeg({ quality: q, mozjpeg: true });
   else if (fmt === 'png') img = img.png({ compressionLevel: 6 });
-  else img = img.webp({ quality: q });
+  // A lossless source (restoration of a PNG scan) is never recompressed lossy.
+  else img = lossless ? img.webp({ lossless: true }) : img.webp({ quality: q });
   const out = await img.toBuffer({ resolveWithObject: true });
   return { data: out.data, width: out.info.width, height: out.info.height };
 }
@@ -140,7 +156,10 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
   if (!req || (req.kind !== 'image' && req.kind !== 'text')) throw new SaveOutputError('kind must be image | text');
   const { folder, library, fellBack } = resolveOutputFolder(req);
   const rawStem = typeof req.stem === 'string' ? req.stem : '';
-  const stem = library ? libraryStem(sanitizeStem(rawStem)) : sanitizeStem(rawStem);
+  // `{v}` (next free version for this name) survives cleaning and is resolved against the folder below.
+  const clean = (x: string) => (library ? libraryStem(sanitizeStem(x)) : sanitizeStem(x));
+  // sanitizeStem keeps braces and libraryStem keeps the `{v}` token, so one rule covers both.
+  const stem = clean(rawStem);
 
   let data: Buffer | string;
   let ext: string;
@@ -155,7 +174,7 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
   } else {
     const fmt = outputFormat(req.format);
     let enc: { data: Buffer; width: number; height: number };
-    try { enc = await encode(await pictureBytes(req), fmt, Number(req.quality ?? 92)); } catch (err) {
+    try { enc = await encode(await pictureBytes(req), fmt, Number(req.quality ?? 92), req.lossless === true); } catch (err) {
       if (err instanceof SaveOutputError) throw err;
       throw new SaveOutputError('Not a picture this machine can read', 422);
     }
@@ -168,7 +187,28 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
 
   let taken = new Set<string>();
   try { taken = new Set(await fs.readdir(folder)); } catch { /* new folder */ }
-  const fileName = await writeExclusive(folder, uniqueName(stem, ext, (f) => taken.has(f)), data);
+  let fileName: string;
+  let version: number | undefined;
+  if (hasVersionToken(stem)) {
+    // Next free version for THIS name (continues from the highest number on disk), exclusive write; a race for the
+    // same number moves on to the next one instead of adding _2.
+    if (offLimits(folder) && path.resolve(folder) !== path.resolve(generatedDir())) throw new SaveOutputError('System folders are off limits');
+    version = nextVersion(stem, taken);
+    const re = versionPattern(stem);
+    for (let tries = 0; ; tries += 1) {
+      const name = `${withVersion(stem, version)}.${ext}`;
+      try {
+        if (!taken.has(name)) { await fs.mkdir(folder, { recursive: true }); await fs.writeFile(path.join(folder, name), data, { flag: 'wx' }); fileName = name; break; }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      if (tries > 200) throw new SaveOutputError('Could not find a free version number', 409);
+      try { taken = new Set(await fs.readdir(folder)); } catch { /* keep */ }
+      version = Math.max(version + 1, nextVersion(stem, [...taken].filter((f) => re.test(f))));
+    }
+  } else {
+    fileName = await writeExclusive(folder, uniqueName(stem, ext, (f) => taken.has(f)), data);
+  }
   const outputPath = path.join(folder, fileName);
   const owner = library ? cleanProjectId(req.projectId) : null;
   if (owner) {
@@ -184,6 +224,8 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
     url: library ? `/generated/${encodeURIComponent(fileName)}` : undefined,
     thumb, width, height, bytes: typeof data === 'string' ? Buffer.byteLength(data) : data.length, library,
     ...(fellBack ? { fellBack } : {}),
+    ...(version !== undefined ? { version } : {}),
+    ...(req.lossless === true && req.kind === 'image' && ext === 'webp' ? { lossless: true } : {}),
   };
 }
 

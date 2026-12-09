@@ -1,0 +1,122 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// W10 FIX lane `safety` — save-folder rules as ONE pure function (no fs / os / path import: runs in the browser
+// for the plan + runner pre-check, and on the server inside lib/files/saveOutput.ts).
+//
+// Why: the server only refused a bad folder AFTER the model had been paid (J-critic D1/D12). The Generate runner
+// now checks the folder with these rules before the first call; save-output keeps refusing with the same rules.
+//
+// Rules for "Another folder": a full path (/…, ~/…, file://…, C:\…), never a system folder (/etc, /usr, /System,
+// /private, /Library, ~/Library, key/config dot-folders like ~/.ssh, ~/.config …). Same folder / Sub-folder: the picture's folder must not
+// be a system folder either. "Owner only" is enforced by the server route (403 for a non-owner session).
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { cleanSubfolderText } from './outputName';
+
+export interface SaveFolderInput {
+  saveTo?: unknown;
+  folder?: unknown;
+  subfolder?: unknown;
+  /** File path of the picture an output came from (Same folder / Sub-folder). */
+  originPath?: unknown;
+}
+
+const NOTHING = 'Nothing was sent.';
+
+/** Same list as lib/expand/paths.ts BLOCKED_PREFIXES, plus the macOS roots the critic found open. */
+const BLOCKED_PREFIXES = [
+  '/etc/', '/var/', '/usr/', '/bin/', '/sbin/', '/sys/', '/proc/', '/dev/', '/boot/', '/root/', '/opt/', '/cores/',
+  '/system/', '/private/', '/library/', '/applications/',
+  'c:/windows/', 'c:/program files/', 'c:/program files (x86)/', 'c:/system/', 'c:/programdata/',
+];
+
+/** Dot-folders in a home folder that are never a save target (keys, shells, package managers, cloud config). */
+const HOME_DOT_BLOCKED = [
+  '.ssh', '.gnupg', '.aws', '.azure', '.config', '.kube', '.docker', '.local', '.npm', '.cargo', '.rustup',
+  '.oh-my-zsh', '.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile', '.gitconfig', '.git', '.vscode',
+  '.Trash',
+].map((d) => d.toLowerCase());
+
+/** POSIX-style normalise without node:path ("a/./b/../c" → "a/c"; never climbs above the root). */
+function normalise(p: string): string {
+  const unified = p.replace(/\\/g, '/');
+  const drive = /^[a-zA-Z]:\//.exec(unified)?.[0] ?? '';
+  const rest = unified.slice(drive.length);
+  const lead = rest.startsWith('/') ? '/' : '';
+  const out: string[] = [];
+  for (const seg of rest.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') { out.pop(); continue; }
+    out.push(seg);
+  }
+  return `${drive}${lead}${out.join('/')}`;
+}
+
+/** What people paste → "/abs/path", "~/rel/to/home" or "C:/…"; null when it is not a full path. */
+export function fullPathOf(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.includes('\0')) return null;
+  let p = raw.trim();
+  if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) p = p.slice(1, -1).trim();
+  if (p.startsWith('file://')) {
+    try { p = decodeURIComponent(new URL(p).pathname); } catch { return null; }
+  }
+  if (!/^[a-zA-Z]:[\\/]/.test(p)) p = p.replace(/\\(.)/g, '$1'); // Terminal-escaped spaces (My\ Photos)
+  if (p === '~') return '~';
+  if (p.startsWith('~/')) return `~/${normalise(p.slice(2))}`.replace(/\/$/, '');
+  if (p.startsWith('/') || /^[a-zA-Z]:\//.test(p.replace(/\\/g, '/'))) return normalise(p) || '/';
+  return null;
+}
+
+/**
+ * True for a folder nobody should write generated files into. `home` (server: os.homedir()) lets absolute
+ * paths under the home folder be checked like "~/…"; without it, /Users/<name>/ and /home/<name>/ are matched.
+ */
+export function isBlockedFolder(abs: string, home?: string): boolean {
+  if (typeof abs !== 'string' || !abs.trim()) return true;
+  let p = normalise(abs.trim());
+  if (p === '~' || p.startsWith('~/')) p = `/~home${p.slice(1)}`;
+  else if (home) {
+    const h = normalise(home).replace(/\/$/, '');
+    if (h && (p === h || p.toLowerCase().startsWith(`${h.toLowerCase()}/`))) p = `/~home${p.slice(h.length)}`;
+  }
+  const lower = `${p.toLowerCase().replace(/\/+$/, '')}/`;
+  if (lower === '/' || /^[a-z]:\/$/.test(lower)) return true;
+  if (BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  // Home folders (as "~", or a literal /Users/<x>, /home/<x>): Library and the dot-folders that hold keys,
+  // shell and tool config (.ssh, .config…). Other dot-folders (app caches, scratch dirs) stay allowed.
+  const homeRest = /^\/~home\/(.*)$/.exec(lower)?.[1] ?? /^\/(?:users|home)\/[^/]+\/(.*)$/.exec(lower)?.[1];
+  if (homeRest !== undefined && (/^library\//.test(homeRest) || HOME_DOT_BLOCKED.some((d) => homeRest.startsWith(`${d}/`)))) return true;
+  return false;
+}
+
+/** Parent folder of a file path, pure ("/a/b/c.png" → "/a/b"). */
+function dirOf(p: string): string {
+  const n = normalise(p);
+  const i = n.lastIndexOf('/');
+  return i <= 0 ? '/' : n.slice(0, i);
+}
+
+/**
+ * The save-folder check, shared by plan (panel), runner (before paying) and server (save-output).
+ * Returns null when the folder is fine, else one plain sentence. Project folder never fails.
+ */
+export function checkSaveFolder(input: SaveFolderInput, opts: { home?: string } = {}): string | null {
+  const saveTo = typeof input.saveTo === 'string' && input.saveTo ? input.saveTo : 'project';
+  const sub = cleanSubfolderText(input.subfolder);
+  if (saveTo === 'folder') {
+    const raw = typeof input.folder === 'string' ? input.folder.trim() : '';
+    if (!raw) return `Save to: choose a folder (or save to the project folder). ${NOTHING}`;
+    const full = fullPathOf(raw);
+    if (!full) return `Save to: “${raw.slice(0, 80)}” is not a full path — use one starting with / or ~ (or Choose folder…). ${NOTHING}`;
+    const target = sub ? `${full}/${sub}` : full;
+    if (isBlockedFolder(target, opts.home)) return `Save to: “${full}” is a system folder — pick a folder of your own. ${NOTHING}`;
+    return null;
+  }
+  if ((saveTo === 'same' || saveTo === 'subfolder') && typeof input.originPath === 'string' && input.originPath.trim()) {
+    const full = fullPathOf(input.originPath);
+    if (!full) return null; // no usable folder → the server saves to the project folder (fellBack)
+    const dir = dirOf(full);
+    const target = saveTo === 'subfolder' ? `${dir}/${sub || 'generated'}` : dir;
+    if (isBlockedFolder(target, opts.home)) return `Save to: the picture sits in a system folder (${dir}) — save to the project folder instead. ${NOTHING}`;
+  }
+  return null;
+}

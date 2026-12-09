@@ -218,6 +218,84 @@ export function leaveInnermost(nodes: PipelineNode[], ids: readonly string[]): P
   return changed ? next : nodes;
 }
 
+// ── Drop into / out of a plate (W10 fix, lane reuse) ───────────────────────
+
+export interface RegroupChange { id: string; from: string | null; to: string | null; toTitle?: string }
+
+const contains = (r: ClusterRect, x: number, y: number) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
+/**
+ * Cards `ids` were just dropped (dragged, or added) at their stored positions: each free card joins the deepest
+ * open plate under its centre, or leaves its plate when its centre is outside it. Plates are measured WITHOUT the
+ * dropped cards (a member dragged out must not stretch its own plate). Groups whose every member was dropped
+ * together (a lone card's own plate, a whole subgroup in a multi-pick) travel with the cards and nest in the
+ * target. A group with a row/column/grid layout re-arranges; the target plate's stored frame grows to hold the
+ * card. Pure; the input array back when nothing changes (one store write → one undo step).
+ */
+export function regroupDropped(nodes: PipelineNode[], ids: readonly string[]): { nodes: PipelineNode[]; changes: RegroupChange[] } {
+  const idSet = new Set(ids);
+  const movers = nodes.filter((n) => idSet.has(n.id) && n.inLane === false && n.x !== undefined && n.y !== undefined);
+  if (movers.length === 0) return { nodes, changes: [] };
+  const others = nodes.filter((n) => !idSet.has(n.id));
+  const tree = groupTree(others);
+  const byGroup = new Map(tree.map((e) => [e.id, e]));
+  const carried = (gid: string) => groupMembers(nodes, gid).every((n) => idSet.has(n.id));
+  const open = tree.filter((e) => !e.hiddenByParent && !e.info.collapsed);
+  const changes: RegroupChange[] = [];
+  const relayout = new Set<string>();
+  const grown = new Set<string>();
+  let next = nodes;
+  for (const card of movers) {
+    const box = boxOf(card);
+    const cx = box.x + box.w / 2; const cy = box.y + box.h / 2;
+    let target: GroupNodeInfo | undefined;
+    for (const e of open) if (contains(e.frame, cx, cy) && (!target || e.depth >= target.depth)) target = e;
+    const chain = chainOf(card);
+    let k = chain.length;
+    while (k > 0 && carried(chain[k - 1].id)) k -= 1;
+    const own = chain.slice(0, k);
+    const below = chain.slice(k);
+    let targetChain: GroupInfo[] = [];
+    if (target) {
+      const member = others.find((n) => inGroup(n, target!.id));
+      const mc = member ? chainOf(member) : [];
+      targetChain = mc.slice(0, mc.findIndex((g) => g.id === target!.id) + 1);
+    }
+    const sameChain = own.length === targetChain.length && own.every((g, i) => g.id === targetChain[i].id);
+    if (sameChain) continue;
+    const from = own.length ? own[own.length - 1].id : null;
+    const to = targetChain.length ? targetChain[targetChain.length - 1].id : null;
+    if (from && byGroup.get(from)?.info.layout && byGroup.get(from)!.info.layout !== 'free') relayout.add(from);
+    if (to) {
+      if (target?.info.layout && target.info.layout !== 'free') relayout.add(to); else grown.add(to);
+    }
+    changes.push({ id: card.id, from, to, ...(to ? { toTitle: targetChain[targetChain.length - 1].title } : {}) });
+    next = next.map((n) => (n.id === card.id ? withChain({ ...n, inLane: false }, [...targetChain, ...below]) : n));
+  }
+  if (!changes.length) return { nodes, changes };
+  // The plate that received cards keeps them inside its stored frame too (saves, inserts, fit read it).
+  if (grown.size) {
+    const drawn = groupTree(next);
+    for (const gid of grown) {
+      const entry = drawn.find((e) => e.id === gid);
+      if (!entry) continue;
+      // Walk up: parents may need to grow around the grown child.
+      const chainIds: string[] = [];
+      for (let e: GroupNodeInfo | undefined = entry; e; e = e.parentId ? drawn.find((t) => t.id === e!.parentId) : undefined) chainIds.push(e.id);
+      for (const id of chainIds) {
+        const f = drawn.find((e) => e.id === id)!.frame;
+        const frame = { x: Math.round(f.x), y: Math.round(f.y), w: Math.round(f.w), h: Math.round(f.h) };
+        next = patchGroup(next, id, (g) => (g.frame && g.frame.x === frame.x && g.frame.y === frame.y && g.frame.w === frame.w && g.frame.h === frame.h ? g : { ...g, frame }));
+      }
+    }
+  }
+  for (const gid of relayout) {
+    const info = groupInfo(next, gid);
+    if (info?.layout && info.layout !== 'free') next = layoutGroup(next, gid, info.layout);
+  }
+  return { nodes: next, changes };
+}
+
 // ── Move a whole group ──────────────────────────────────────────────────────
 
 /** Moves every card in the group (subgroups included) and its plates by (dx, dy). */

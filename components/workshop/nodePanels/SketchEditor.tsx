@@ -15,6 +15,7 @@ import type { StrokeInput } from '@/lib/draw/types';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import { coverRect, sketchCanvasSize } from '@/lib/pipeline/nodes/sketch';
+import { SKETCH_GUIDES_KEY, fitBox, frameGuides, readGuidePrefs } from '@/lib/pipeline/sketchFrame';
 import { uploadSketchFile, writeSketchVersion } from './SketchPanel';
 import wf from '../WorkshopFlow.module.css';
 import styles from './AuthoringPanels.module.css';
@@ -78,6 +79,10 @@ export default function SketchEditor({ node, underlay, underlayFrom, onClose }: 
   const [studio, setStudio] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [pendingPng, setPendingPng] = useState<string | null>(null);
+  // W10 fix (lane reuse): the canvas box is the doc ratio fitted in the stage (never stretched) + optional guides.
+  const [guides, setGuides] = useState(() => readGuidePrefs(typeof localStorage !== 'undefined' ? localStorage.getItem(SKETCH_GUIDES_KEY) : null));
+  const [stageBox, setStageBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const stageRef = useRef<HTMLDivElement>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const underRef = useRef<HTMLCanvasElement>(null);
@@ -151,6 +156,28 @@ export default function SketchEditor({ node, underlay, underlayFrom, onClose }: 
 
   const docW = engine?.doc?.width ?? wanted.w;
   const docH = engine?.doc?.height ?? wanted.h;
+
+  // Stage content box (minus its padding), re-measured on resize; the paper gets the fitted px size.
+  useEffect(() => {
+    const el = stageRef.current; if (!el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const w = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const h = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      setStageBox((b) => (b.w === w && b.h === h ? b : { w, h }));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [engine]);
+  const paperBox = fitBox(stageBox, { w: docW, h: docH });
+  const toggleGuide = (k: 'thirds' | 'safe') => setGuides((g) => {
+    const next = { ...g, [k]: !g[k] };
+    try { localStorage.setItem(SKETCH_GUIDES_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+    return next;
+  });
+  const frame = frameGuides();
 
   // Underlay canvas (cover, centre crop — the same framing the composite file gets).
   useEffect(() => {
@@ -408,11 +435,12 @@ export default function SketchEditor({ node, underlay, underlayFrom, onClose }: 
             <button type="button" className={styles.railBtn} onClick={() => setConfirm('clear')} title="Clear the sketch" aria-label="Clear" data-sketch-clear><Trash2 size={16} /></button>
           </div>
 
-          <div className={styles.sketchStage}>
+          <div ref={stageRef} className={styles.sketchStage}>
             {!engine ? <p className={styles.muted} role="status">Opening the canvas…</p> : engine.error ? (
               <p className={`${styles.muted} ${styles.warn}`} role="alert">The drawing engine did not load in this browser.</p>
             ) : (
-              <div className={styles.paper} style={{ aspectRatio: aspect }} data-tool={tool}>
+              <div className={styles.paper} data-tool={tool} data-sketch-paper
+                style={paperBox.w ? { width: paperBox.w, height: paperBox.h } : { aspectRatio: aspect }}>
                 <div className={styles.checker} aria-hidden />
                 <canvas ref={underRef} className={styles.layerCanvas} style={{ opacity: underlayOpacity }} aria-hidden data-sketch-underlay />
                 <canvas ref={inkRef} className={`${styles.layerCanvas} ${styles.inkCanvas}`} data-sketch-canvas
@@ -420,6 +448,13 @@ export default function SketchEditor({ node, underlay, underlayFrom, onClose }: 
                   onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
                   onPointerLeave={() => { hover.current = null; paintOverlay(); }} />
                 <canvas ref={overRef} className={`${styles.layerCanvas} ${styles.overCanvas}`} aria-hidden />
+                {(guides.thirds || guides.safe) && (
+                  <svg className={styles.guides} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden data-sketch-guides={`${guides.thirds ? 'thirds' : ''}${guides.safe ? ' safe' : ''}`.trim()}>
+                    {guides.thirds && [...frame.thirds.x.map((x) => <line key={`x${x}`} x1={x * 100} x2={x * 100} y1={0} y2={100} />),
+                      ...frame.thirds.y.map((y) => <line key={`y${y}`} y1={y * 100} y2={y * 100} x1={0} x2={100} />)]}
+                    {guides.safe && frame.safe.map((r) => <rect key={r.label} x={r.x * 100} y={r.y * 100} width={r.w * 100} height={r.h * 100} className={styles.safeRect} />)}
+                  </svg>
+                )}
               </div>
             )}
             {underErr && <p className={`${styles.muted} ${styles.warn}`}>{underErr}</p>}
@@ -433,6 +468,11 @@ export default function SketchEditor({ node, underlay, underlayFrom, onClose }: 
             <div className={styles.sideGroup}>
               <span className={styles.sideLabel}>Opacity <b>{Math.round(opacity * 100)}</b> %</span>
               <input type="range" min={0.05} max={1} step={0.05} value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} aria-label="Stroke opacity" data-sketch-opacity className={wf.slider} />
+            </div>
+            <div className={styles.sideGroup} role="group" aria-label="Guides (not saved in the sketch)">
+              <span className={styles.sideLabel}>Guides <span className={styles.muted}>· not drawn into the sketch</span></span>
+              <label className={styles.guideTick}><input type="checkbox" checked={guides.thirds} onChange={() => toggleGuide('thirds')} data-sketch-guide="thirds" /> Rule of thirds</label>
+              <label className={styles.guideTick}><input type="checkbox" checked={guides.safe} onChange={() => toggleGuide('safe')} data-sketch-guide="safe" /> Safe frame (93 % / 90 %)</label>
             </div>
             <div className={styles.sideGroup}>
               <span className={styles.sideLabel}>Colour</span>

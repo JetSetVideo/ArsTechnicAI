@@ -65,6 +65,50 @@ function useFileDrop(nodeId: string) {
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
+const numOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+
+/** "1 PNG · 2 JPG" from the ORIGINAL formats (the working copies are all WebP). */
+export function pictureFormats(variants: NodeVariant[]): string {
+  const counts = new Map<string, number>();
+  for (const v of variants) {
+    const m = (v.meta ?? {}) as Record<string, unknown>;
+    const f = typeof m.masterFormat === 'string' ? m.masterFormat.toUpperCase().replace('JPEG', 'JPG') : variantFormat(v);
+    counts.set(f, (counts.get(f) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([f, n]) => `${n} ${f}`).join(' · ');
+}
+
+/**
+ * Honest picture sizes (fidelity lane): the ORIGINAL (kept as the master when imported by this node), the working
+ * copy the card shows (≤ 2048 px WebP) and what a model receives. Exported for tests.
+ */
+export function pictureSizes(meta: Record<string, unknown>): { line: string; detail: string; masterKept: boolean; format?: string } {
+  const ow = numOf(meta.originalWidth) ?? numOf(meta.width);
+  const oh = numOf(meta.originalHeight) ?? numOf(meta.height);
+  const ww = numOf(meta.width); const wh = numOf(meta.height);
+  const mw = numOf(meta.modelWidth); const mh = numOf(meta.modelHeight);
+  const masterKept = typeof meta.masterUrl === 'string';
+  const format = typeof meta.masterFormat === 'string' ? meta.masterFormat.toUpperCase().replace('JPEG', 'JPG') : undefined;
+  if (!ow || !oh) return { line: '', detail: '', masterKept, format };
+  const orig = `${ow} × ${oh} px`;
+  const scaled = !!ww && !!wh && (ww !== ow || wh !== oh);
+  const copy = scaled ? `${ww} × ${wh}` : '';
+  if (masterKept) {
+    const sent = mw && mh && (mw !== ow || mh !== oh) ? ` · AI gets ${mw} × ${mh}` : ' · AI gets the original';
+    return {
+      line: `original ${orig}${copy ? ` · card copy ${copy}` : ''}`,
+      detail: `Original ${format ?? ''} ${orig}${meta.masterBytes ? ` · ${formatBytes(meta.masterBytes)}` : ''} (kept unchanged)${copy ? ` · card copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}` : ''}${sent}`.replace(/\s+/g, ' '),
+      masterKept, format,
+    };
+  }
+  // Imported before the master was kept: the library holds only the working copy — say so.
+  return {
+    line: scaled ? `copy ${copy} of ${orig}` : orig,
+    detail: scaled ? `Working copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''} — the only copy here (original ${orig} not kept; re-import to keep it)` : `${orig}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}`,
+    masterKept, format,
+  };
+}
+
 function PickButtons({ nodeId }: { nodeId: string }) {
   return (
     <span className={styles.pickRow}>
@@ -103,6 +147,9 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
 
   const Icon = KIND_ICON[s.kind];
   const opaque = s.kind !== 'picture';
+  const sizes = s.kind === 'picture' ? pictureSizes(meta) : null;
+  const sizeText = sizes ? sizes.line : s.size;
+  const formats = s.kind === 'picture' ? pictureFormats(node.variants) : s.formats;
   const poster = typeof meta.poster === 'string' ? meta.poster : undefined;
   return (
     <div className={`${styles.face} ${opaque ? styles.faceFile : styles.faceOverlay} ${over ? styles.faceOver : ''}`}
@@ -130,15 +177,17 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
       <div className={styles.strip} data-import-strip>
         <div className={styles.stripRow}>
           <KindChip node={node} />
-          {s.formats && <span className={styles.stat} data-import-formats>{s.formats}</span>}
+          {formats && <span className={styles.stat} data-import-formats>{formats}</span>}
           {busy && <span className={styles.stat}><Loader2 size={10} className={styles.spin} /> {busy.done}/{busy.total}</span>}
         </div>
-        {(s.size || s.originalKept || s.unread > 0) && (
+        {(sizeText || s.originalKept || s.unread > 0) && (
           <div className={styles.stripRow}>
-            {s.size && <span className={styles.stat} data-import-size>{s.size}</span>}
+            {sizeText && <span className={styles.stat} data-import-size title={sizes?.detail || undefined}>{sizeText}</span>}
             {s.originalKept && (
-              <span className={styles.kept} data-import-kept title="Imports are copies — the original file is never modified">
-                <Lock size={9} /> original kept
+              <span className={styles.kept} data-import-kept title={sizes?.masterKept
+                ? 'The original file is kept unchanged in the library and is what Generate sends (up to 4096 px)'
+                : 'Your file on disk is never modified; this import keeps only a working copy'}>
+                <Lock size={9} /> {sizes?.masterKept ? 'original kept' : 'copy only'}
               </span>
             )}
             {s.unread > 0 && <span className={styles.warnStat}>{s.unread} not read</span>}
@@ -163,15 +212,16 @@ function ItemRow({ node, v }: { node: PipelineNode; v: NodeVariant }) {
   const Icon = KIND_ICON[kind] ?? FileText;
   const [open, setOpen] = useState(false);
   const isFront = (node.activeVariantId ?? node.variants[0]?.id) === v.id;
+  const sizes = kind === 'picture' ? pictureSizes(meta) : null;
   const details = [
-    variantFormat(v),
-    kind === 'picture' && meta.originalWidth ? `${meta.originalWidth} × ${meta.originalHeight} px` : '',
+    (sizes?.format ?? variantFormat(v)),
+    sizes?.detail ?? '',
     kind === 'video' && meta.width ? `${meta.width} × ${meta.height} px` : '',
     meta.durationSec ? formatDuration(meta.durationSec) : '',
     typeof meta.pages === 'number' ? `${meta.pages} page${meta.pages === 1 ? '' : 's'}` : '',
     typeof meta.rows === 'number' ? `${meta.rows} rows` : '',
     meta.textStatus === 'unread' ? 'text not read' : typeof meta.chars === 'number' ? `${meta.chars} chars` : '',
-    meta.bytes ? formatBytes(meta.bytes) : '',
+    !sizes && meta.bytes ? formatBytes(meta.bytes) : '',
   ].filter(Boolean).join(' · ');
   return (
     <li className={`${styles.item} ${isFront ? styles.itemOn : ''}`} data-import-item={kind}>
@@ -222,8 +272,8 @@ export function ImportNodePanel({ node }: NodePanelProps) {
       {s.kind ? (
         <div className={styles.summary} data-import-summary>
           <KindChip node={node} />
-          <span>{s.formats}</span>
-          {s.size && <span>· {s.size}</span>}
+          <span>{s.kind === 'picture' ? pictureFormats(node.variants) : s.formats}</span>
+          {s.size && <span>· {s.kind === 'picture' ? (pictureSizes((node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0])?.meta ?? {}).line || s.size) : s.size}</span>}
           {s.originalKept && <span className={styles.kept}><Lock size={9} /> original kept</span>}
         </div>
       ) : (
@@ -241,7 +291,8 @@ export function ImportNodePanel({ node }: NodePanelProps) {
       )}
       {s.kind === 'picture' && (
         <div className={styles.help}>
-          Imports are copies (WebP, up to 2048 px) in the project library — your original file is never changed.
+          Your file is never changed. The library keeps the original bytes (the master — what Generate sends, up to
+          4096 px) plus a WebP card copy up to 2048 px.
         </div>
       )}
       {node.variants.length > 0 && (
