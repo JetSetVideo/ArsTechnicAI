@@ -1,6 +1,10 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { portIndex } from '@/lib/pipeline/nodePorts';
-import { nodePosition, nodeSize, NODE_W, NODE_H } from '@/stores/pipelineStore';
+import { inputRowIndex, liveWiredInputs, setAdaptiveEdgeSource } from '@/lib/pipeline/adaptivePorts';
+import { nodePosition, nodeSize, NODE_W, NODE_H, usePipelineStore } from '@/stores/pipelineStore';
+
+// R12 A1: cards with many optional inputs draw only wired ones + an add slot; sizes and wire ends read the live edges.
+setAdaptiveEdgeSource(() => usePipelineStore.getState().edges);
 
 export const PORT_TOP = 52;
 export const PORT_SPACING = 22;
@@ -15,7 +19,8 @@ export const PORT_COLORS: Record<string, string> = {
 };
 
 export function inputPortPos(node: PipelineNode, portId: string): { x: number; y: number } | null {
-  const idx = portIndex(node, portId, 'in');
+  const wired = liveWiredInputs(node);
+  const idx = wired ? inputRowIndex(node, portId, wired) : portIndex(node, portId, 'in');
   if (idx < 0) return null;
   const { x, y } = nodePosition(node);
   return { x, y: y + PORT_TOP + idx * PORT_SPACING };

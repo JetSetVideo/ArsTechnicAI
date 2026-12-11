@@ -26,6 +26,8 @@ import { clampDoubleClickMs, DOUBLE_CLICK_MS_MAX, DOUBLE_CLICK_MS_MIN, isDoubleC
 import { useUserStore } from '@/stores/userStore';
 import { useAuthStore } from '@/stores/authStore';
 import { AuthModal } from '@/components/auth/AuthModal';
+import { SpendPanel } from '../dashboard/SpendPanel';
+import { ModelCatalogue } from '../settings/ModelCatalogue';
 import styles from './SettingsModal.module.css';
 
 /**
@@ -216,24 +218,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, d
     setLocalEndpoint(settings.aiProvider.endpoint || '');
     setLocalModel(settings.aiProvider.model);
   }, [settings.aiProvider]);
-
-  // Load AI credentials from settings
-  useEffect(() => {
-    const creds: AICredential[] = Object.entries(RECOMMENDED_GENERATION_MODELS).map(([model, info], i) => ({
-      id: `cred-${i}`,
-      provider: info.provider || 'custom',
-      model,
-      apiKey: settings.aiProvider.apiKey || '',
-      endpoint: info.endpoint || settings.aiProvider.endpoint || '',
-      addedAt: Date.now() - i * 86400000,
-      lastUsed: Date.now() - i * 3600000,
-      totalTokens: Math.floor(Math.random() * 1000000),
-      totalCost: Math.random() * 5,
-      plan: 'pay-per-use',
-      enabled: model === localModel,
-    }));
-    setAICredentials(creds);
-  }, [localModel, settings.aiProvider]);
 
   if (!isOpen) return null;
 
@@ -429,85 +413,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, d
 
               {/* ═══════════ AI MODELS ═══════════ */}
               {activeTab === 'models' && (
-                <div className={styles.section}>
-                  <h3>AI Models & APIs</h3>
-                  <p className={styles.description}>Configure API keys per provider model. Toggle models on/off.</p>
+                <div className={styles.section} data-settings-models>
+                  <h3>AI Models &amp; spend</h3>
+                  <p className={styles.description}>What each model cost, the key the app uses, and every model it can price.</p>
 
-                  {/* Global API Key */}
-                  <div style={{ marginBottom: 12 }}>
-                    <span style={labelStyle}>Default API Key (applied to all models)</span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input style={inputStyle} type={showApiKey['global'] ? 'text' : 'password'}
-                        value={localApiKey} onChange={e => setLocalApiKey(e.target.value)}
-                        placeholder="sk-..." />
-                      <button onClick={() => toggleApiKey('global')} style={{ background: 'none', border: '1px solid var(--border-color)', borderRadius: 5, cursor: 'pointer', color: 'var(--text-muted)', padding: '0 8px' }}>
-                        {showApiKey['global'] ? <EyeOff size={14} /> : <Eye size={14} />}
-                      </button>
+                  <SpendPanel />
+
+                  <div className={styles.connection}>
+                    <span style={labelStyle}>Connection</span>
+                    <div className={styles.connGrid}>
+                      <label className={styles.connField}>
+                        <span>API key (all models)</span>
+                        <span style={{ display: 'flex', gap: 6 }}>
+                          <input style={inputStyle} type={showApiKey['global'] ? 'text' : 'password'} autoComplete="off"
+                            value={localApiKey} onChange={e => setLocalApiKey(e.target.value)} placeholder="Paste your provider key" />
+                          <button type="button" onClick={() => toggleApiKey('global')} aria-label={showApiKey['global'] ? 'Hide key' : 'Show key'}
+                            style={{ background: 'none', border: '1px solid var(--border-color)', borderRadius: 5, cursor: 'pointer', color: 'var(--text-muted)', padding: '0 8px' }}>
+                            {showApiKey['global'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </span>
+                      </label>
+                      <label className={styles.connField}>
+                        <span>API endpoint</span>
+                        <input style={inputStyle} value={localEndpoint} onChange={e => setLocalEndpoint(e.target.value)} placeholder="Provider default" />
+                      </label>
+                      <label className={styles.connField}>
+                        <span>Default picture model</span>
+                        <select style={inputStyle} value={localModel} onChange={e => setLocalModel(e.target.value)}>
+                          {[...new Set([...(localModel ? [localModel] : []), ...RECOMMENDED_GENERATION_MODELS])].map(m => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                      </label>
                     </div>
                   </div>
 
-                  <div style={{ marginBottom: 12 }}>
-                    <span style={labelStyle}>API Endpoint</span>
-                    <input style={inputStyle} value={localEndpoint} onChange={e => setLocalEndpoint(e.target.value)} placeholder="https://api.openai.com/v1" />
-                  </div>
-
-                  <div style={{ marginBottom: 16 }}>
-                    <span style={labelStyle}>Default Model</span>
-                    <select style={inputStyle} value={localModel} onChange={e => setLocalModel(e.target.value)}>
-                      {Object.keys(RECOMMENDED_GENERATION_MODELS).map(m => (
-                        <option key={m} value={m}>{m}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Per-Model Keys */}
-                  <span style={labelStyle}>Per-Model API Keys & Consumption</span>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 260, overflow: 'auto' }}>
-                    {Object.entries(RECOMMENDED_GENERATION_MODELS).map(([modelId, info], i) => {
-                      const isEnabled = modelId === localModel;
-                      const credId = `model-${modelId}`;
-                      return (
-                        <div key={modelId} style={{
-                          padding: '8px 10px', background: isEnabled ? 'rgba(0,212,170,0.04)' : 'var(--bg-tertiary)',
-                          borderRadius: 6, border: '1px solid', borderColor: isEnabled ? 'rgba(0,212,170,0.3)' : 'var(--border-color)',
-                        }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <div style={{ width: 8, height: 8, borderRadius: '50%', background: isEnabled ? 'var(--success)' : 'var(--text-muted)' }} />
-                              <span style={{ fontSize: '0.6875rem', fontWeight: 600 }}>{modelId}</span>
-                            </div>
-                            <span style={{ fontSize: '0.5625rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                              {info.provider || 'custom'}
-                            </span>
-                          </div>
-                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                            <input
-                              style={{ ...inputStyle, fontSize: '0.625rem', flex: 1 }}
-                              type={showApiKey[credId] ? 'text' : 'password'}
-                              placeholder={isEnabled ? localApiKey.slice(0, 8) + '...' || 'API key...' : 'Enter API key'}
-                              value={isEnabled ? localApiKey : ''}
-                              onChange={e => isEnabled && setLocalApiKey(e.target.value)}
-                            />
-                            <button onClick={() => toggleApiKey(credId)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
-                              {showApiKey[credId] ? <EyeOff size={12} /> : <Eye size={12} />}
-                            </button>
-                            <button onClick={() => setLocalModel(modelId)} style={{
-                              padding: '2px 8px', borderRadius: 4, border: '1px solid',
-                              borderColor: isEnabled ? 'var(--accent-primary)' : 'var(--border-color)',
-                              background: isEnabled ? 'rgba(0,212,170,0.1)' : 'none',
-                              color: isEnabled ? 'var(--accent-primary)' : 'var(--text-muted)',
-                              fontSize: '0.5625rem', cursor: 'pointer',
-                            }}>
-                              {isEnabled ? 'Active' : 'Set Default'}
-                            </button>
-                          </div>
-                          <div style={{ fontSize: '0.5rem', color: 'var(--text-muted)', marginTop: 3 }}>
-                            Added {new Date(Date.now() - i * 86400000).toLocaleDateString()} · ~{Math.floor(Math.random() * 500 + 100)} calls/mo · ${(Math.random() * 2 + 0.1).toFixed(2)}/mo
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <ModelCatalogue defaultModel={localModel || RECOMMENDED_GENERATION_MODELS[0]} defaultChoices={RECOMMENDED_GENERATION_MODELS} onSetDefault={setLocalModel} />
                 </div>
               )}
 
@@ -981,37 +922,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, d
 
               {/* ═══════════ USAGE ═══════════ */}
               {activeTab === 'usage' && (
-                <div className={styles.section}>
-                  <h3>Usage & Consumption</h3>
-                  <p className={styles.description}>Track API calls, token usage, and costs.</p>
-
-                  <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
-                    {[
-                      { label: 'API Calls', value: '1,247', sub: 'this month' },
-                      { label: 'Tokens', value: '4.2M', sub: 'total' },
-                      { label: 'Cost', value: '$2.84', sub: 'this month' },
-                    ].map(s => (
-                      <div key={s.label} style={{ flex: 1, padding: '10px 14px', background: 'var(--bg-tertiary)', borderRadius: 8, border: '1px solid var(--border-color)', textAlign: 'center' }}>
-                        <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--accent-primary)' }}>{s.value}</div>
-                        <div style={{ fontSize: '0.6875rem', color: 'var(--text-muted)' }}>{s.label}</div>
-                        <div style={{ fontSize: '0.5625rem', color: 'var(--text-muted)' }}>{s.sub}</div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div style={{ marginBottom: 14 }}>
-                    <span style={labelStyle}>Usage by Model</span>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {Object.entries(RECOMMENDED_GENERATION_MODELS).slice(0, 5).map(([model], i) => (
-                        <div key={model} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 10px', background: 'var(--bg-tertiary)', borderRadius: 4 }}>
-                          <span style={{ fontSize: '0.6875rem' }}>{model}</span>
-                          <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>
-                            {Math.floor(Math.random() * 500)} calls · ${(Math.random() * 1.5).toFixed(2)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                <div className={styles.section} data-settings-usage>
+                  <h3>Usage &amp; consumption</h3>
+                  <p className={styles.description}>Real calls, tokens and cost from the spend ledger, per model and per day.</p>
+                  <SpendPanel />
                 </div>
               )}
 

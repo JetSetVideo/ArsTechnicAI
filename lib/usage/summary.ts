@@ -52,6 +52,20 @@ export interface SpendSummary {
   byModel: ModelSpend[];
   /** YYYY-MM-DD → USD, oldest first. */
   byDay: { day: string; cost: number; calls: number }[];
+  /** Time buckets for the chart (hours for one day, days otherwise), oldest first, gaps filled with zeros. */
+  series: SpendBucket[];
+  bucket: 'hour' | 'day';
+}
+
+export interface SpendBucket {
+  /** ms epoch of the bucket start. */
+  at: number;
+  /** "14:00" or "2026-12-08". */
+  key: string;
+  cost: number;
+  calls: number;
+  /** model id → USD in this bucket. */
+  models: Record<string, number>;
 }
 
 export type SpendRange = 'today' | '7d' | '30d' | 'month' | 'all';
@@ -82,7 +96,18 @@ export function makeEntry(e: Omit<UsageEntry, 'cost' | 'at'> & { at?: number; in
   };
 }
 
-export function summarize(entries: UsageEntry[], since: number | null, until = Date.now()): SpendSummary {
+const startOfDay = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+const startOfHour = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()).getTime(); };
+const bucketKey = (ms: number, b: 'hour' | 'day') => (b === 'hour' ? `${String(new Date(ms).getHours()).padStart(2, '0')}:00` : dayOf(ms));
+const nextBucket = (ms: number, b: 'hour' | 'day') => {
+  const d = new Date(ms);
+  return b === 'hour' ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours() + 1).getTime() : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+};
+
+export function summarize(entries: UsageEntry[], since: number | null, until = Date.now(), o: { bucket?: 'hour' | 'day' } = {}): SpendSummary {
+  const bucket = o.bucket ?? (since !== null && until - since <= 86400000 ? 'hour' : 'day');
+  const floor = bucket === 'hour' ? startOfHour : startOfDay;
+  const buckets = new Map<number, SpendBucket>();
   const rows = new Map<string, ModelSpend>();
   const days = new Map<string, { cost: number; calls: number }>();
   let calls = 0; let images = 0; let totalTokens = 0; let cost = 0; let unpriced = 0;
@@ -115,6 +140,17 @@ export function summarize(entries: UsageEntry[], since: number | null, until = D
     const day = days.get(dayOf(e.at)) ?? { cost: 0, calls: 0 };
     day.cost += typeof e.cost === 'number' ? e.cost : 0; day.calls += 1;
     days.set(dayOf(e.at), day);
+    const bAt = floor(e.at);
+    const bk = buckets.get(bAt) ?? { at: bAt, key: bucketKey(bAt, bucket), cost: 0, calls: 0, models: {} };
+    const c = typeof e.cost === 'number' ? e.cost : 0;
+    bk.cost += c; bk.calls += 1; bk.models[e.model] = (bk.models[e.model] ?? 0) + c;
+    buckets.set(bAt, bk);
+  }
+  // Continuous axis: every bucket from the first (range start, or first call for "all") to now; capped at 400.
+  const series: SpendBucket[] = [];
+  const firstAt = since !== null ? floor(since) : (buckets.size ? Math.min(...buckets.keys()) : floor(until));
+  for (let t = firstAt, n = 0; t <= until && n < 400; t = nextBucket(t, bucket), n++) {
+    series.push(buckets.get(t) ?? { at: t, key: bucketKey(t, bucket), cost: 0, calls: 0, models: {} });
   }
   const round = (n: number) => Math.round(n * 1e6) / 1e6;
   return {
@@ -123,5 +159,7 @@ export function summarize(entries: UsageEntry[], since: number | null, until = D
       .map((r) => ({ ...r, cost: round(r.cost) }))
       .sort((a, b) => b.cost - a.cost || b.calls - a.calls),
     byDay: [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, v]) => ({ day, cost: round(v.cost), calls: v.calls })),
+    series: series.map((s) => ({ ...s, cost: round(s.cost), models: Object.fromEntries(Object.entries(s.models).map(([k, v]) => [k, round(v)])) })),
+    bucket,
   };
 }

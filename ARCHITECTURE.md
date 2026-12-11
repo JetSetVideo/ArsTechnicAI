@@ -810,6 +810,26 @@ Offline queue: ars:offline-queue key in localStorage
 - Dedicated service layer (business logic in components)
 ```
 
+### 6.3 Workshop: run state, prompt tags, wire gestures (R12, built 2026-12-11)
+
+Pure decisions live in `lib/pipeline/**` (vitest: `tests/lib/r12-*.test.ts`, 153 cases); components only wire them. Status per requirement: `docs/r12/RESULTS.md`.
+
+**Run state derivation** — one derivation for every Run surface (card button `flow/CardRunButton.tsx`, toolbar `flow/RunTargetButton.tsx`, inspector `nodePanels/GenerateRunState.tsx`).
+- `lib/pipeline/runState.ts` — `deriveRunState(input)` in this order: card never runs → `idle`; running → `running`; model unreachable for this key or last run failed on the card's *current* model → `failed:model`; other error → `failed:other`; plan blockers → `needs-setup`; else `done` / `ready`. `runButtonView` maps the state to label, tone and tooltip; `cardModel` gives provider (colour from `lib/usage/providers.ts`), model name and price; `modelReadiness` = `ready` · `unchecked` · `unavailable` · `no-key`. `noteModelFailure(id, failure, apiKey)` remembers `tried` per key in memory for the session (`modelBlocked`, `untriedAlternatives`).
+- `lib/pipeline/runQuote.ts` — `cardRuns(node)` is the single never-runs rule (`isAiWritingPrompt`: a Prompt in an AI writing mode is paid and runs). `quoteRun({ only })` prices the run target (selection + unmet upstream, or the pipeline); `orderForRun` never drops a card — loop members come last with a reason; `quote.blocked` (`blockKind` model / setup / loop, price kept apart in `blockedUsd`), `partialRunIds` (target minus blocked and their downstream), `nothingToRunReason` (disabled Run with a tooltip). `runAll` never sends a blocked card.
+- `lib/pipeline/modelError.ts` — dependency-free: `ModelUnavailableError`, `apiErrorFrom(url, status, body)`, `modelFailureOf`. It parses the routes' 502 `{ error, code: 'model-unavailable', tried, suggestion }` (`/api/pipeline/generate`; `/api/nb3/run` via `lib/nb3/errorShape.ts`). Kept outside `runState.ts` because `scriptComposition.ts` needs it and importing `runState` there cycles through the catalog.
+
+**Prompt tags** — `@{script:<cardId>}` tokens (storage name kept) inside Prompt text.
+- `lib/pipeline/promptTags.ts` — `TAG_INPUT_PORT` (`context`, label "Prompt"), `expandText`, `tagChip`, `missingTagIds`, `syncPromptTags` (wired ⇔ tagged; tags to deleted cards are kept as missing-card chips), `promptBrief`, `tagCandidates` (the `@` picker).
+- `lib/pipeline/promptTagsMigration.ts` — `migrateScriptCards`: legacy `script-gen` → Prompt in an AI writing mode, wires re-attached, `droppedWiresNotice` for wires that cannot follow.
+- `lib/pipeline/promptTagsSync.ts` — `consistentPromptGraph` (called by `loadForProject` before `set`, so conversion is never an undo step) and `installPromptGraphSync(store)` (subscriber, same tick as the edit, re-entrancy guard).
+- `lib/pipeline/scriptComposition.ts` — `expandTagsTree` / `tagTreeText` (Unroll, depth, `↻ cycle stopped`), `dropScriptTags`, `moveScriptTag`, AI writing requests. `promptVars.ts` `wireText()` is the only way a card's wired Prompt text reaches a request body (tags expanded, vars filled).
+- `lib/pipeline/adaptivePorts.ts` — cards with ≥ `ADAPTIVE_MIN_OPTIONAL` (4) optional inputs: `inputRows(node, wiredInputIds(...), pending)`, add slot `ADD_SLOT_PORT_ID = '+input'`, `routeWire` (first compatible free port or a chooser), `inputRowCount` for card height. Live edges come from `setAdaptiveEdgeSource`, registered by `components/workshop/geometry.ts`.
+
+**Wire gestures**
+- `lib/pipeline/wireGesture.ts` — `pendingWireEnd`, `emptyCanvasPress` (left/right click on empty canvas with a pending wire → link wheel), `addWithWire` (Add node while pending → `spawnLinkedNode`, one undo step), `wouldCloseLoop` / `loopRefusal` (used by `completeEdge`), `hintPlacement` (hint flipped + clamped on both axes), `portKeyStep` / `portKeyAction` / `opensWheelFromKeyboard` (keyboard wiring), `usualInputsFirst` (chooser order), `DELETE_WIRE_LABEL`, `PENDING_WIRE_HINT`. `flow/useWireDrag.ts` owns the wheel and calls these.
+- `lib/pipeline/wireRoute.ts` — `backwardWirePath`: a wire whose target sits left of its source leaves right, runs above both cards and enters from the left (free cards only; wires inside plates keep the group router in `groupPorts.ts`).
+
 ---
 
 ## 7. Conclusion & Critical Path

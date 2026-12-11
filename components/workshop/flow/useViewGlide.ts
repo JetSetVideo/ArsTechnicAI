@@ -6,14 +6,15 @@ import {
   type SceneRect,
 } from '@/lib/canvas/gestures';
 import type { PipelineNode, PipelineViewport } from '@/types/pipeline';
+import { contentBox, fitViewport } from '@/lib/pipeline/viewFit';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
+
+/** Drawn card size (scene px); a card without one counts as the default card. */
+const sizeOf = (node: PipelineNode) => { const size = nodeSize(node); return { w: size.w || NODE_W, h: size.h || NODE_H }; };
 
 /** Padding of "Fit whole pipeline" in screen px. */
 const FIT_PAD = 48;
 
-/**
- * The part of the canvas nothing covers: the canvas box minus the film strip docked at
- * its bottom. (The inspector is docked beside the canvas, so it is never inside it.)
- */
 /** Inspector card width + its margins (WorkshopFlow.module.css .inspector), docked over the canvas. */
 const INSPECTOR_INSET = 312 + 24;
 
@@ -30,13 +31,6 @@ export function usableCanvasRect(root: HTMLElement, assumeInspector = false): { 
   if (panel && panel.width > 0 && panel.left > bounds.left + bounds.width / 2) right = Math.min(right, panel.left);
   else if (assumeInspector && bounds.width > 760) right = bounds.right - INSPECTOR_INSET;
   return { left: bounds.left, top: bounds.top, right: Math.max(bounds.left + 1, right), bottom: Math.max(bounds.top + 1, bottom) };
-}
-
-export function visibleCanvas(root: HTMLElement): { w: number; h: number } {
-  const bounds = root.getBoundingClientRect();
-  const strip = root.querySelector<HTMLElement>('[data-film-strip]')?.getBoundingClientRect();
-  const bottom = strip && strip.height > 0 && strip.top > bounds.top ? Math.min(bounds.bottom, strip.top) : bounds.bottom;
-  return { w: bounds.width, h: Math.max(1, bottom - bounds.top) };
 }
 
 interface Options {
@@ -63,23 +57,17 @@ export function useViewGlide({ canvasRef, nodes, setViewport, reduceMotion, load
     const root = canvasRef.current;
     const list = usePipelineStore.getState().nodes;
     if (!root || list.length === 0) return;
-    const view = visibleCanvas(root);
-    const boxes = list.map((node) => nodePosition(node));
-    const minX = Math.min(...boxes.map((at) => at.x)) - CLUSTER_PAD_X;
-    const minY = Math.min(...boxes.map((at) => at.y)) - CLUSTER_PAD_TOP;
-    const maxX = Math.max(...boxes.map((at) => at.x)) + NODE_W + CLUSTER_PAD_X;
-    const maxY = Math.max(...boxes.map((at) => at.y)) + NODE_H + CLUSTER_PAD_BOTTOM;
-    const width = Math.max(1, maxX - minX);
-    const height = Math.max(1, maxY - minY);
-    const zoom = Math.min(
-      FIT_ZOOM_MAX,
-      Math.max(CANVAS_ZOOM_MIN, Math.min((view.w - FIT_PAD * 2) / width, (view.h - FIT_PAD * 2) / height)),
-    );
-    setViewport({
-      zoom,
-      x: FIT_PAD - minX * zoom + (view.w - FIT_PAD * 2 - width * zoom) / 2,
-      y: FIT_PAD - minY * zoom + (view.h - FIT_PAD * 2 - height * zoom) / 2,
-    });
+    // R12 fix NB-04: fit into what the user can see (left of the inspector, above the Film order strip), with each
+    // card's drawn size.
+    const bounds = root.getBoundingClientRect();
+    const u = usableCanvasRect(root);
+    const content = contentBox(list.map((node) => ({ ...nodePosition(node), ...sizeOf(node) })));
+    if (!content) return;
+    setViewport(fitViewport(
+      content,
+      { left: u.left - bounds.left, top: u.top - bounds.top, width: u.right - u.left, height: u.bottom - u.top },
+      { pad: FIT_PAD, zoomMin: CANVAS_ZOOM_MIN, zoomMax: FIT_ZOOM_MAX, margin: { x: CLUSTER_PAD_X, top: CLUSTER_PAD_TOP, bottom: CLUSTER_PAD_BOTTOM } },
+    ));
     fittedView.current = usePipelineStore.getState().viewport;
   }, [canvasRef, setViewport]);
 

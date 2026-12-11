@@ -35,7 +35,7 @@ describe('scriptComposition', () => {
 
   it('removeScriptTag removes the specified parent tag cleanly without mangling surrounding text', () => {
     const raw = `Line 1\n${makeScriptTagToken('act-1')}\nLine 2`;
-    expect(removeScriptTag(raw, 'act-1')).toBe('Line 1\n\nLine 2');
+    expect(removeScriptTag(raw, 'act-1')).toBe('Line 1\nLine 2'); // R12 fix PWR-12: the tag's line goes with it
   });
 
   it('expandScriptReferences recursively expands nested scripts and prevents cycles', () => {

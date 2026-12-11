@@ -1,9 +1,9 @@
-/* W8 groups (lane header): in-header group tools (G1), corner fit (G3), fold button + folded deck (G4). */
+/* Group plates: header tools (G1, drawn inside the header row), corner fit (G3), folded deck (G4).
+   The header's fold toggle is the group icon (.clusterIcon in WorkshopFlow.module.css, R11 block). */
 
-/* ── G1 group tools: sit centred on the group header, screen-sized (counter-scaled) ── */
+/* ── G1 group tools: a row inside .headInner, scaled with the header like the title ── */
 .tools {
-  position: absolute;
-  z-index: 60;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -12,12 +12,13 @@
   box-sizing: border-box;
   border-radius: 10px;
   white-space: nowrap;
-  transform-origin: 50% 50%;
   border: 1px solid color-mix(in srgb, var(--stage-color, #a855f7) 45%, rgba(255, 255, 255, 0.12));
   background: color-mix(in srgb, var(--stage-color, #a855f7) 10%, rgb(20, 20, 28));
   box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   color: #d4d4e2;
   font-size: 12px;
+  letter-spacing: normal;
+  text-transform: none;
   pointer-events: auto;
   cursor: default;
   animation: toolsIn 0.14s ease-out;
@@ -41,12 +42,13 @@
   font: inherit;
   cursor: pointer;
 }
-.tool:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
-.tool:focus-visible, .seg:focus-visible, .nameInput:focus-visible, .foldBtn:focus-visible, .header:focus-visible {
-  outline: 2px solid var(--accent-primary, #a855f7);
+.tool:hover:not([aria-disabled='true']) { background: rgba(255, 255, 255, 0.09); color: #fff; }
+/* aria-disabled (not disabled): the tool stays in the arrow order and says why when pressed. */
+.tool[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+.tool:focus-visible, .seg:focus-visible, .nameInput:focus-visible, .header:focus-visible {
+  outline: 2px solid var(--gn-focus, #f4f4ff);
   outline-offset: 1px;
 }
-.tool[aria-pressed='true'] { color: #fff; background: color-mix(in srgb, var(--stage-color, #a855f7) 30%, transparent); }
 .danger:hover { color: #ff7b7b; background: rgba(255, 90, 90, 0.12); }
 .name {
   max-width: 11rem;
@@ -54,7 +56,9 @@
   color: #fff;
 }
 .nameText { overflow: hidden; text-overflow: ellipsis; }
-.crumb { opacity: 0.55; font-weight: 500; }
+.crumb { max-width: 8rem; gap: 4px; font-weight: 500; color: #b4b4c8; }
+.crumb:hover { color: #fff; }
+.renameForm { display: contents; }
 .nameInput {
   width: 10rem;
   height: 26px;
@@ -72,37 +76,55 @@
   margin: 0 3px;
   background: rgba(255, 255, 255, 0.12);
 }
+
+/* ── Arrange cards segment: collapsed = only the active option; expanded = all four.
+   The hidden options shrink to 0 width (animated), then turn invisible (unfocusable, no hits). ── */
 .segment {
   display: inline-flex;
   padding: 1px;
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.25);
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+.segment[data-expanded] {
+  background: rgba(0, 0, 0, 0.4);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stage-color, #a855f7) 45%, transparent);
 }
 .seg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 28px;
   height: 26px;
+  padding: 0;
+  overflow: hidden;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: #a9a9bd;
   cursor: pointer;
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease, visibility 0s linear 0s;
 }
 .seg:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
-.seg[aria-checked='true'] {
+.seg[data-active] {
   color: #fff;
   background: color-mix(in srgb, var(--accent-primary, #a855f7) 60%, transparent);
+}
+/* Collapsed: the active option carries a caret ("more arrangements") and grows to fit it. */
+.segment:not([data-expanded]) .seg[data-active] { width: 38px; gap: 1px; }
+.segCaret { flex: none; opacity: 0.8; }
+.segment:not([data-expanded]) .seg:not([data-active]) {
+  width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.12s ease, visibility 0s linear 0.18s;
 }
 
 /* The plate no longer clips: the counter-scaled header label may rise above its top edge. */
 .plate.plate { overflow: visible; }
 .plate .header { border-radius: 21px 21px 0 0; }
-
-/* The header hands its title and fold button to the tools while the group is selected. */
 .header { outline: none; }
-.header[data-tools-open] .headInner > :not(:first-child) { visibility: hidden; }
 
 /* Header content: counter-scaled by --head-k (= max(1, 0.9/zoom) ≤ 3) from the header's bottom-left,
    so at overview zoom it grows UP as a label above the plate (never into the cards below or the
@@ -119,70 +141,29 @@
   gap: 10px;
   /* the corner targets straddle the plate corners: only half (8 px × k) reaches into the header */
   padding: 0 calc(max(22px, 8px * var(--corner-k, 1) + 4px) / var(--head-k, 1));
-  transform: scale(var(--head-k, 1));
+  /* --head-nudge (scene px, set by GroupToolbar) slides the row back inside the canvas. */
+  transform: translateX(var(--head-nudge, 0px)) scale(var(--head-k, 1));
   transform-origin: left bottom;
+  /* Only the label's content takes hits (icon, title, chips, tools — they bubble to the header):
+     a snug subgroup's counter-scaled label must not block its parent's fold icon with empty
+     background, nor the parent's label block the subgroup's. */
+  pointer-events: none;
+}
+.headInner > * { pointer-events: auto; }
+/* With the tools open the row may run past a narrow plate's right edge (it never wraps or clips). */
+.headInner[data-tools-open] {
+  width: max-content;
+  min-width: calc(100% / var(--head-k, 1));
+  gap: 8px;
 }
 .headInner[data-group-head-scaled] {
   border-radius: 10px 10px 0 0;
   background: linear-gradient(180deg, color-mix(in srgb, var(--stage-color) 22%, rgba(14, 14, 22, 0.92)), color-mix(in srgb, var(--stage-color) 10%, rgba(14, 14, 22, 0.75)));
 }
-.headInner[data-compact] .meta, .headInner[data-compact] .counts, .headInner[data-compact] .foldPill > span { display: none; }
-.headInner[data-compact] .foldPill { padding: 0 6px; }
+.headInner[data-compact] .meta, .headInner[data-compact] .counts { display: none; }
 .headInner[data-compact='2'] { gap: 6px; }
-.headInner[data-compact='2'] > :first-child { display: none; }
 .meta { flex-shrink: 1 !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ── G4 fold button: the BUTTON is the hit box (full header height × ≥ 36 px, × --head-k on screen,
-   so ≥ 32 screen px at any zoom); the pill inside is only the drawing. ── */
-.foldBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex: none;
-  height: 36px;
-  min-width: 36px;
-  margin-left: auto;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: color-mix(in srgb, var(--stage-color) 55%, #fff);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-}
-.foldPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px 0 7px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, transparent);
-  background: color-mix(in srgb, var(--stage-color) 12%, rgba(0, 0, 0, 0.25));
-  pointer-events: none;
-}
-.foldBtn:hover .foldPill { background: color-mix(in srgb, var(--stage-color) 26%, rgba(0, 0, 0, 0.2)); color: #fff; }
-.foldBtn[aria-expanded='false'] .foldPill {
-  color: #0b0b12;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--stage-color) 85%, #fff);
-}
-.foldBtn:focus-visible { outline-offset: -2px; border-radius: 10px; }
-.countBadge {
-  flex: none;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #0b0b12;
-  background: color-mix(in srgb, var(--stage-color) 80%, #fff);
-}
 .counts {
   flex: none;
   font-size: 10.5px;
@@ -191,8 +172,14 @@
   white-space: nowrap;
 }
 
-/* Fold / unfold: the plate keeps its top-left and header; only its size glides. */
-.plateAnim { transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), height 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+/* Fold / unfold / fit / arrange: the plate glides to its new box (never during a drag). */
+.plateAnim {
+  transition:
+    left 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
 
 /* ── G4 folded deck ── */
 .deck { position: absolute; inset: 0; pointer-events: none; }
@@ -276,16 +263,41 @@
   border-color: color-mix(in srgb, var(--stage-color) 70%, #fff) !important;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage-color) 45%, transparent), 0 18px 40px -28px color-mix(in srgb, var(--stage-color) 45%, transparent) !important;
 }
+/* "Fit frame to cards" pulse. An outline, not a box-shadow: the selected plate's box-shadow is
+   !important and an animation cannot override it (the pulse used to be invisible). */
 .fitFlash { animation: fitFlash 0.45s ease-out; }
 @keyframes fitFlash {
-  0% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--stage-color) 55%, transparent); }
-  100% { box-shadow: 0 0 0 0 transparent; }
+  0% { outline: 4px solid color-mix(in srgb, var(--stage-color) 70%, #fff); outline-offset: 0; }
+  100% { outline: 4px solid transparent; outline-offset: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .plateAnim, .tile, .tools, .fitFlash { transition: none; animation: none; }
+  .plateAnim, .tile, .tools, .fitFlash, .segment, .seg { transition: none; animation: none; }
 }
 
-/* The header's title + Fold button sit above the plate's edge handles (z 1) and corners (z 2):
-   at overview zoom the counter-scaled header overlaps the top resize band, which ate Fold clicks. */
-.plate > .header .headInner { z-index: 3; }
+/* Stacking (R11 fix): plates are NOT stacking contexts, so each header's inline z-index
+   (GroupPlates: 3 + depth, selected 11) ranks it against every other plate's handles (z 1/2) and
+   headers: a subgroup's fold icon stays above its parent's counter-scaled label, and the selected
+   group's tools above neighbours and cards. A header holding focus rises like a selected one. */
+.plate > .header:focus-within { z-index: 11 !important; }
+/* The folded deck keeps its tiles' z-indexes to itself (they never climb over cards or headers). */
+.deck { z-index: 0; }
+
+/* Short tool feedback ("Already fitted", "Expand the group first"): a polite live region. */
+.notice {
+  flex: none;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e4e4f0;
+  white-space: nowrap;
+}
+.notice:empty { padding: 0; }
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

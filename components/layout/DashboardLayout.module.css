@@ -51,8 +51,16 @@
 .filterChipsRow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0; }
 .filterDropWrap { position: relative; }
 .filterDropdown { position: absolute; top: calc(100% + 4px); left: 0; z-index: 200; min-width: 160px; background: var(--bg-elevated, #222228); border: 1px solid var(--border-color); border-radius: var(--r-md, 10px); box-shadow: var(--shadow-lg); padding: 4px; display: flex; flex-direction: column; gap: 1px; }
-.filterDropItem { width: 100%; justify-content: flex-start; text-align: left; white-space: nowrap; }
+.filterDropItem { width: 100%; justify-content: flex-start; text-align: left; white-space: nowrap; gap: 6px; }
 .clearFiltersBtn { white-space: nowrap; }
+/* Assets tab chips (round 10): model dot in the provider colour, counts right-aligned, a quiet note row. */
+.filterDropdown { max-height: min(420px, 70vh); overflow-y: auto; }
+.filterDropCount { margin-left: auto; padding-left: 12px; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.modelDot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28); }
+.filterChip .modelDot { margin-right: 2px; }
+.modelName { color: var(--text-primary); }
+.modelProvider { font-size: 10px; color: var(--text-muted); }
+.filterDropNote { padding: 6px 8px 4px; font-size: 10px; color: var(--text-muted); white-space: nowrap; }
 
 /* ── Generation results strip ────────────────────────────── */
 .genResultsStrip { flex-shrink: 0; border-top: 1px solid var(--border-color); background: var(--bg-secondary); }

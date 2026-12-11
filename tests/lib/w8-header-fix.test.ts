@@ -3,7 +3,6 @@ import {
   fitGroup, foldGroupAndRefit, foldedPlateSize, groupInfo, groupTree, isSnug, nestIntoGroup, patchGroup, setGroupCollapsed,
 } from '@/lib/pipeline/groupTree';
 import { cornerScale, headerCompact, headerScale } from '@/components/workshop/flow/GroupPlates';
-import { toolsNudgeX } from '@/components/workshop/flow/GroupToolbar';
 import {
   deleteConfirmText, deleteNeedsConfirm, isCanvasDeleteKey, type DeleteKeyEvent, type DeleteTarget,
 } from '@/components/workshop/flow/useCanvasSelection';
@@ -35,30 +34,8 @@ describe('fix 1 — corner targets counter-scaled', () => {
   });
 });
 
-describe('fix 2 — toolbar always inside the canvas', () => {
-  const canvas = { left: 264, right: 1440 };
-  it('a toolbar wider than its plate near the left edge is clamped, not cut (j-ux: tools.x 242 < canvas 264)', () => {
-    const tools = { left: 242, right: 242 + 534 };
-    const plate = { left: 380, right: 380 + 259 };
-    const x = toolsNudgeX(tools, plate, canvas);
-    expect(tools.left + x).toBe(272);
-  });
-  it('… and near the right edge', () => {
-    const x = toolsNudgeX({ left: 1200, right: 1700 }, { left: 1300, right: 1600 }, canvas);
-    expect(1700 + x).toBe(1432);
-  });
-  it('a centred toolbar wider than the plate stays centred when it fits', () => {
-    expect(toolsNudgeX({ left: 500, right: 900 }, { left: 600, right: 800 }, canvas)).toBe(0);
-  });
-  it('wide plate partly off-screen: still slides into the visible part', () => {
-    const x = toolsNudgeX({ left: 100, right: 500 }, { left: -900, right: 1700 }, canvas);
-    expect(100 + x).toBeGreaterThanOrEqual(272);
-  });
-  it('canvas narrower than the tools: the left edge wins (Rename stays reachable)', () => {
-    const x = toolsNudgeX({ left: 0, right: 2000 }, { left: 0, right: 3000 }, canvas);
-    expect(0 + x).toBe(272);
-  });
-});
+// fix 2 (toolsNudgeX, the floating toolbar kept inside the canvas) retired in round 11: the group
+// tools now live inside the plate header row (tests/lib/r11-group-header.test.ts).
 
 describe('fix 3 — header counter-scaled, fold hit box', () => {
   it('max(1, 0.9/zoom), capped at 3', () => {

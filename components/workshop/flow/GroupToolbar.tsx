@@ -1,63 +1,168 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  BookmarkPlus, Check, CornerLeftUp, FoldVertical, GalleryHorizontal, GalleryVertical, LayoutGrid,
-  MousePointer2, Move, Pencil, Scan, Trash2, UnfoldVertical, Ungroup,
+  BookmarkPlus, Check, ChevronRight, GalleryHorizontal, GalleryVertical, LayoutGrid,
+  MousePointer2, Pencil, Shapes, Shrink, Trash2, Ungroup,
 } from 'lucide-react';
 import type { GroupLayout } from '@/types/pipeline';
-import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
+import { usePipelineStore } from '@/stores/pipelineStore';
+import {
+  ARRANGEMENT_HINT, ARRANGEMENT_LABEL, arrangementKeyTarget, arrangementOrder, toolbarKeyTarget,
+} from '@/lib/pipeline/groupHeader';
 import { SaveWorkflowDialog } from './SaveWorkflowDialog';
+import workshopStyles from '../WorkshopFlow.module.css';
 import css from './Groups.module.css';
 
-const LAYOUTS: { id: GroupLayout; label: string; Icon: typeof Move; hint: string }[] = [
-  { id: 'free', label: 'Free', Icon: Move, hint: 'Free: cards stay where you put them' },
-  { id: 'row', label: 'Row', Icon: GalleryHorizontal, hint: 'Row: cards side by side' },
-  { id: 'column', label: 'Column', Icon: GalleryVertical, hint: 'Column: cards top to bottom' },
-  { id: 'grid', label: 'Grid', Icon: LayoutGrid, hint: 'Grid: cards in rows and columns' },
-];
+/** Free placement = scattered shapes (not the four-way Move cross, which reads as "drag the group"). */
+const ARRANGEMENT_ICON: Record<GroupLayout, typeof Shapes> = {
+  free: Shapes,
+  row: GalleryHorizontal,
+  column: GalleryVertical,
+  grid: LayoutGrid,
+};
 
-/** Screen scale of the tools at a canvas zoom: full size (28 px targets) when zoomed out, ≤ 115 % when zoomed in. */
-export function toolsScreenScale(zoom: number): number {
-  return Math.min(1.15, Math.max(1, zoom));
+/** How long a short tool notice ("Already fitted") stays visible. */
+const NOTICE_MS = 1800;
+/** Screen px the tools keep from the canvas edges when they are nudged back into view. */
+const CANVAS_EDGE_MARGIN_PX = 8;
+
+/** One roving tab stop per tool (APG toolbar); the arrange segment counts as one tool. */
+type ToolKey = 'parent' | 'rename' | 'arrange' | 'fit' | 'members' | 'save-workflow' | 'ungroup' | 'delete';
+
+// ── Arrange cards segment ──────────────────────────────────────────────────
+
+interface ArrangeSegmentProps {
+  layout: GroupLayout;
+  /** This segment holds the toolbar's single tab stop. */
+  tabStop: boolean;
+  onLayout: (layout: GroupLayout) => void;
 }
-
-type Span = { left: number; right: number };
 
 /**
- * Horizontal nudge (screen px) that keeps the tools readable: centred on the plate, sliding
- * along it to stay in the visible part, and ALWAYS inside the canvas (canvas beats plate: a
- * toolbar wider than a subgroup's plate is never cut at the canvas's left/right edge).
+ * "Arrange cards" segment. Collapsed: ONE disclosure button ("Arrange cards: Grid",
+ * aria-expanded=false) showing the active arrangement and a caret. Pressed: a radiogroup with one
+ * tab stop (the checked option); the other options open to the RIGHT of the active one, so the
+ * option under the pointer never moves. ←/→ (↑/↓, Home, End) move between the options, Enter /
+ * Space picks and collapses; Esc, a click elsewhere or focus leaving collapses it.
  */
-export function toolsNudgeX(tools: Span, plate: Span, canvas: Span, pad = 8): number {
-  const width = tools.right - tools.left;
-  const cl = canvas.left + pad; const cr = canvas.right - pad;
-  const lo = Math.max(cl, plate.left); const hi = Math.min(cr, plate.right);
-  let x = 0;
-  if (width > plate.right - plate.left) x = 0; // wider than the plate: centred on it…
-  else if (width > hi - lo) x = (lo + hi) / 2 - (tools.left + tools.right) / 2;
-  else if (tools.left < lo) x = lo - tools.left;
-  else if (tools.right > hi) x = hi - tools.right;
-  // …then clamped into the canvas (left edge wins when the canvas is narrower than the tools).
-  if (tools.right + x > cr) x = cr - tools.right;
-  if (tools.left + x < cl) x = cl - tools.left;
-  return x;
-}
+const ArrangeSegment: React.FC<ArrangeSegmentProps> = ({ layout, tabStop, onLayout }) => {
+  // ── Local state ──
+  const segmentRef = useRef<HTMLSpanElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  // ── Derived ──
+  const options = arrangementOrder(layout);
+  const activeName = `Arrange cards: ${ARRANGEMENT_LABEL[layout]}`;
+
+  // ── Handlers ──
+  const optionButtons = () => [...(segmentRef.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+
+  const collapse = (refocusActive: boolean) => {
+    setExpanded(false);
+    if (refocusActive) optionButtons()[0]?.focus({ preventScroll: true });
+  };
+
+  const onOptionClick = (event: React.MouseEvent, option: GroupLayout) => {
+    if (!expanded) { setExpanded(true); return; }
+    // The second press of a double-click on the active option only keeps the segment as it is.
+    if (event.detail > 1 && option !== layout) return;
+    if (option !== layout) onLayout(option);
+    setExpanded(false);
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (!expanded) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      collapse(true);
+      return;
+    }
+    const buttons = optionButtons();
+    const target = arrangementKeyTarget(event.key, buttons.indexOf(document.activeElement as HTMLButtonElement), buttons.length);
+    if (target === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    buttons[target]?.focus({ preventScroll: true });
+  };
+
+  const onBlur = (event: React.FocusEvent) => {
+    if (expanded && !segmentRef.current?.contains(event.relatedTarget as Node | null)) setExpanded(false);
+  };
+
+  // ── Effects ──
+  // Click-away collapses (capture: runs before the canvas or a header handles the press).
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!segmentRef.current?.contains(event.target as Node)) setExpanded(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [expanded]);
+
+  // ── Render ──
+  return (
+    <span
+      ref={segmentRef}
+      className={css.segment}
+      role={expanded ? 'radiogroup' : undefined}
+      aria-label={expanded ? 'Arrange cards' : undefined}
+      data-tool="arrange"
+      data-group-arrange
+      data-expanded={expanded ? '' : undefined}
+      onKeyDown={onKeyDown}
+      onBlur={onBlur}
+    >
+      {options.map((option) => {
+        const Icon = ARRANGEMENT_ICON[option];
+        const active = option === layout;
+        const shown = expanded || active;
+        const name = `Arrange cards: ${ARRANGEMENT_LABEL[option]}`;
+        const radioProps = expanded ? { role: 'radio', 'aria-checked': active } : {};
+        const triggerProps = !expanded && active
+          ? { 'aria-expanded': false, 'aria-haspopup': 'true' as const, 'aria-label': activeName }
+          : { 'aria-label': name };
+        return (
+          <button
+            key={option}
+            type="button"
+            {...radioProps}
+            {...triggerProps}
+            aria-hidden={shown ? undefined : true}
+            title={!expanded && active
+              ? `${activeName} — ${ARRANGEMENT_HINT[option]}. Press to choose another arrangement`
+              : `${name} — ${ARRANGEMENT_HINT[option]}`}
+            // One tab stop: the active option, and only while the segment holds the toolbar's stop
+            // (expanded, the radiogroup keeps it on the checked option; arrows move the focus).
+            tabIndex={active && (tabStop || expanded) ? 0 : -1}
+            data-group-layout-btn={option}
+            data-active={active ? '' : undefined}
+            className={css.seg}
+            onClick={(event) => onOptionClick(event, option)}
+          >
+            <Icon size={14} aria-hidden />
+            {!expanded && active && <ChevronRight size={10} aria-hidden className={css.segCaret} />}
+          </button>
+        );
+      })}
+    </span>
+  );
+};
+
+// ── Group tools row ─────────────────────────────────────────────────────────
 
 export interface GroupToolbarProps {
   groupId: string;
   title: string;
-  /** Plate box in scene units (as drawn: folded plates are smaller). */
-  box: { x: number; y: number; w: number };
-  zoom: number;
-  stageColor: string;
+  parentTitle?: string;
   layout: GroupLayout;
   folded: boolean;
-  parentTitle?: string;
   /** Focus the first tool when shown (opened from the keyboard). */
   autoFocus?: boolean;
   onRename: (title: string) => void;
   onLayout: (layout: GroupLayout) => void;
-  onFit: () => void;
-  onFold: () => void;
+  /** Fit frame to cards; returns false when the frame was already tight (nothing changed). */
+  onFit: () => boolean;
   onSelectMembers: () => void;
   onSelectParent?: () => void;
   onUngroup: () => void;
@@ -67,194 +172,268 @@ export interface GroupToolbarProps {
 }
 
 /**
- * G1 — a selected group's tools, centred on its own header. Lives in scene space (moves and
- * zooms with the plate) but is counter-scaled so it keeps a readable screen size; rendered
- * outside the plate so it is never clipped by it. role=toolbar, ←/→ move between tools.
+ * G1 — a selected group's tools, drawn INSIDE its plate header row (GroupPlates renders them in
+ * `.headInner`), so they scale and move with the header like the title. role=toolbar with ONE tab
+ * stop: ←/→ move between the tools (wrapping), Home / End jump to the ends, Esc drops the
+ * selection. When the row would leave the canvas, the header content is nudged back into view.
  */
 export const GroupToolbar: React.FC<GroupToolbarProps> = ({
-  groupId, title, box, zoom, stageColor, layout, folded, parentTitle, autoFocus,
-  onRename, onLayout, onFit, onFold, onSelectMembers, onSelectParent, onUngroup, onDelete, onClose,
+  groupId, title, parentTitle, layout, folded, autoFocus,
+  onRename, onLayout, onFit, onSelectMembers, onSelectParent, onUngroup, onDelete, onClose,
 }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  // ── Store selectors ──
+  const viewport = usePipelineStore((state) => state.viewport);
+
+  // ── Local state ──
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const renameButtonRef = useRef<HTMLButtonElement>(null);
+  /** The keyboard is working inside the tools: when they close, focus goes back to the header. */
+  const keyboardInside = useRef(false);
+  /** Rename ended from the keyboard (Enter / Esc): focus returns to the rename button. */
+  const refocusRename = useRef(false);
   const [renaming, setRenaming] = useState(false);
-  const [draft, setDraft] = useState(title);
+  const [nameDraft, setNameDraft] = useState(title);
   // W10: "Save as workflow" dialog (name, exposed border ports, keep values).
-  const [saving, setSaving] = useState(false);
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [rovingTool, setRovingTool] = useState<ToolKey>('rename');
+  const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => { setDraft(title); setRenaming(false); }, [title, groupId]);
-  useEffect(() => { if (renaming) inputRef.current?.select(); }, [renaming]);
-  useEffect(() => {
-    if (autoFocus) ref.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
-  }, [autoFocus, groupId]);
+  // ── Derived ──
+  const toolKeys: ToolKey[] = [
+    ...(onSelectParent ? ['parent' as const] : []),
+    'rename', 'arrange', 'fit', 'members', 'save-workflow', 'ungroup',
+    ...(onDelete ? ['delete' as const] : []),
+  ];
+  const tabStopTool: ToolKey = toolKeys.includes(rovingTool) ? rovingTool : 'rename';
+  const tabIndexOf = (key: ToolKey) => (key === tabStopTool ? 0 : -1);
+  const fitReasonId = `group-fit-reason-${groupId}`;
 
-  // Closing with focus inside (Esc, a tool that changes the selection): hand focus back to the
-  // group's header so the keyboard never falls to <body>. Runs before the DOM node goes away.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    return () => {
-      if (!el || !el.contains(document.activeElement)) return;
-      requestAnimationFrame(() => {
-        if (document.activeElement && document.activeElement !== document.body) return;
-        const header = document.querySelector<HTMLElement>(`[data-cluster-id="${CSS.escape(groupId)}"] [data-group-header]`);
-        header?.focus({ preventScroll: true });
-      });
-    };
-  }, [groupId]);
+  // ── Handlers ──
+  const toolElements = () => [...(toolbarRef.current?.querySelectorAll<HTMLElement>(':scope > [data-tool], :scope > form [data-tool]') ?? [])];
+  /** The element that takes focus for a tool (the arrange segment's active option). */
+  const focusTarget = (tool: HTMLElement) => (tool.dataset.tool === 'arrange' ? tool.querySelector<HTMLElement>('[data-active]') : tool);
 
-  // Keep the tools on screen: they slide along the header when the plate's centre is out of
-  // view (wide plates at high zoom), and stick under the canvas top while the plate is still
-  // visible below it. Never past the plate's own edges.
-  const [nudge, setNudge] = useState({ x: 0, y: 0 });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const canvas = el?.closest<HTMLElement>('[aria-roledescription="canvas"]');
-    const plate = document.querySelector<HTMLElement>(`[data-cluster-id="${CSS.escape(groupId)}"]`);
-    if (!el || !canvas || !plate) return;
-    const r = el.getBoundingClientRect(); const c = canvas.getBoundingClientRect(); const pr = plate.getBoundingClientRect();
-    const pad = 8;
-    const left = r.left - nudge.x; const right = r.right - nudge.x; const top = r.top - nudge.y;
-    const x = Math.round(toolsNudgeX({ left, right }, { left: pr.left, right: pr.right }, { left: c.left, right: c.right }, pad));
-    let y = 0;
-    if (top < c.top + pad) y = Math.max(0, Math.min(c.top + pad - top, pr.bottom - r.height - 8 - top));
-    y = Math.round(y);
-    if (Math.abs(x - nudge.x) > 0.5 || Math.abs(y - nudge.y) > 0.5) setNudge({ x, y });
-  });
-
-  const commit = () => {
-    const clean = draft.trim();
-    if (clean && clean !== title) onRename(clean);
+  const commitRename = () => {
+    const cleanName = nameDraft.trim();
+    if (cleanName && cleanName !== title) onRename(cleanName);
     setRenaming(false);
   };
 
+  const cancelRename = () => {
+    refocusRename.current = true;
+    setNameDraft(title);
+    setRenaming(false);
+  };
+
+  const pressFit = () => {
+    if (folded) { setNotice('Expand the group first'); return; }
+    if (!onFit()) setNotice('Already fitted');
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === 'Escape' && !renaming && !saving) {
+    keyboardInside.current = true;
+    if (event.key === 'Escape' && !renaming && !savingWorkflow) {
       event.stopPropagation();
       onClose();
       return;
     }
-    if ((event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') || renaming) return;
-    const items = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (at < 0) return;
+    if (renaming) return;
+    const tools = toolElements();
+    const focusedIndex = tools.findIndex((tool) => tool.contains(document.activeElement));
+    if (focusedIndex < 0) return;
+    const target = toolbarKeyTarget(event.key, focusedIndex, tools.length);
+    if (target === null) return;
     event.preventDefault();
-    const next = items[(at + (event.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length];
-    next?.focus();
+    focusTarget(tools[target])?.focus({ preventScroll: true });
   };
 
-  const scale = toolsScreenScale(zoom) / (zoom || 1);
+  const onToolFocus = (event: React.FocusEvent) => {
+    const tool = (event.target as HTMLElement).closest<HTMLElement>('[data-tool]');
+    if (tool?.dataset.tool && toolbarRef.current?.contains(tool)) setRovingTool(tool.dataset.tool as ToolKey);
+  };
+
+  // ── Effects ──
+  useEffect(() => { setNameDraft(title); setRenaming(false); }, [title, groupId]);
+  useEffect(() => {
+    if (renaming) { nameInputRef.current?.select(); return; }
+    if (refocusRename.current) renameButtonRef.current?.focus({ preventScroll: true });
+    refocusRename.current = false;
+  }, [renaming]);
+  useEffect(() => {
+    if (autoFocus) renameButtonRef.current?.focus({ preventScroll: true });
+  }, [autoFocus, groupId]);
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // B10: keep the row inside the canvas. The header content (.headInner) is shifted by
+  // --head-nudge (scene px, applied before its counter-scale) so the whole row — group icon
+  // included — slides back into view at the canvas edges instead of being cut off.
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    const headInner = toolbar?.parentElement;
+    const canvas = toolbar?.closest<HTMLElement>(`.${workshopStyles.canvas}`);
+    if (!toolbar || !headInner || !canvas) return undefined;
+    headInner.style.removeProperty('--head-nudge');
+    const toolsRect = toolbar.getBoundingClientRect();
+    const rowRect = headInner.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const overflowRight = toolsRect.right - (canvasRect.right - CANVAS_EDGE_MARGIN_PX);
+    const overflowLeft = (canvasRect.left + CANVAS_EDGE_MARGIN_PX) - rowRect.left;
+    /** Room to slide left before the row's own start leaves the canvas. */
+    const roomLeft = Math.max(0, rowRect.left - (canvasRect.left + CANVAS_EDGE_MARGIN_PX));
+    let shiftScreenPx = 0;
+    if (overflowRight > 0) shiftScreenPx = -Math.min(overflowRight, roomLeft);
+    else if (overflowLeft > 0) shiftScreenPx = overflowLeft;
+    if (shiftScreenPx !== 0) headInner.style.setProperty('--head-nudge', `${(shiftScreenPx / (viewport.zoom || 1)).toFixed(1)}px`);
+    return () => { headInner.style.removeProperty('--head-nudge'); };
+  }, [viewport, renaming, layout, folded, title, parentTitle]);
+
+  // Closing with focus inside (Esc, a tool that changes the selection): hand focus back to the
+  // group's header so the keyboard never falls to <body>. A timeout, not rAF: it runs right after
+  // this commit removed the tools, even when the page draws no frames (background tab).
+  useLayoutEffect(() => () => {
+    if (!keyboardInside.current) return;
+    window.setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const header = document.querySelector<HTMLElement>(`[data-cluster-id="${CSS.escape(groupId)}"] [data-group-header]`);
+      header?.focus({ preventScroll: true });
+    });
+  }, [groupId]);
+
+  // ── Render ──
   return (
     <div
-      ref={ref}
+      ref={toolbarRef}
       className={css.tools}
       role="toolbar"
-      aria-label={`Tools for group ${title}`}
+      aria-label={`Group tools: ${title}`}
       data-group-tools={groupId}
       data-canvas-overlay
-      style={{
-        left: box.x + box.w / 2,
-        top: box.y + CLUSTER_HEADER / 2,
-        transform: `translate(${nudge.x / (zoom || 1)}px, ${nudge.y / (zoom || 1)}px) translate(-50%, -50%) scale(${scale})`,
-        ['--stage-color' as string]: stageColor,
-      }}
+      // The tools live in the draggable header: a press here is a tool press, never a header drag.
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
+      onFocus={onToolFocus}
+      onBlur={(event) => {
+        // Focus moved somewhere else on purpose (not lost to a closing tool): stop tracking.
+        if (event.relatedTarget && !toolbarRef.current?.contains(event.relatedTarget as Node)) keyboardInside.current = false;
+      }}
     >
+      {parentTitle && onSelectParent && (
+        // Breadcrumb: the parent's name selects the parent group (only the current name renames).
+        <button
+          type="button"
+          className={`${css.tool} ${css.crumb}`}
+          data-tool="parent"
+          aria-label={`Select parent group ${parentTitle}`}
+          title={`Select parent group ${parentTitle}`}
+          tabIndex={tabIndexOf('parent')}
+          onClick={onSelectParent}
+        >
+          <span className={css.nameText}>{parentTitle}</span>
+          <span aria-hidden>›</span>
+        </button>
+      )}
       {renaming ? (
-        <form style={{ display: 'contents' }} onSubmit={(event) => { event.preventDefault(); commit(); }}>
+        <form className={css.renameForm} onSubmit={(event) => { event.preventDefault(); refocusRename.current = true; commitRename(); }}>
           <input
-            ref={inputRef}
+            ref={nameInputRef}
             className={css.nameInput}
-            value={draft}
+            value={nameDraft}
             aria-label="Group name"
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={commit}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onBlur={commitRename}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') { event.stopPropagation(); setDraft(title); setRenaming(false); }
+              if (event.key === 'Escape') { event.stopPropagation(); cancelRename(); }
             }}
           />
-          <button type="submit" className={css.tool} aria-label="Save name" title="Save name (Enter)"><Check size={14} /></button>
+          <button type="submit" className={css.tool} aria-label="Save group name" title="Save group name (Enter)"><Check size={14} aria-hidden /></button>
         </form>
       ) : (
         <button
+          ref={renameButtonRef}
           type="button"
           className={`${css.tool} ${css.name}`}
           data-tool="rename"
-          aria-label={`Rename ${title}`}
-          title={parentTitle ? `${parentTitle} › ${title} — click to rename` : 'Click to rename'}
+          aria-label={`Rename group ${title}`}
+          title={`Rename group ${title}`}
+          tabIndex={tabIndexOf('rename')}
           onClick={() => setRenaming(true)}
         >
-          <Pencil size={12} />
-          <span className={css.nameText}>
-            {parentTitle && <span className={css.crumb}>{parentTitle} › </span>}
-            {title}
-          </span>
+          <Pencil size={12} aria-hidden />
+          <span className={css.nameText}>{title}</span>
         </button>
       )}
-      <span className={css.sep} />
-      <span className={css.segment} role="radiogroup" aria-label="Arrange the cards">
-        {LAYOUTS.map(({ id, label, Icon, hint }) => (
-          <button
-            key={id}
-            type="button"
-            role="radio"
-            aria-checked={layout === id}
-            aria-label={label}
-            title={hint}
-            data-group-layout-btn={id}
-            className={css.seg}
-            onClick={() => onLayout(id)}
-          >
-            <Icon size={14} />
-          </button>
-        ))}
-      </span>
-      <span className={css.sep} />
-      <button type="button" className={css.tool} data-tool="fit" onClick={onFit} aria-label="Fit the plate" title="Fit the plate around its cards (or double-click a corner)" disabled={folded}>
-        <Scan size={14} />
-      </button>
+      <span className={css.sep} aria-hidden />
+      <ArrangeSegment layout={layout} tabStop={tabStopTool === 'arrange'} onLayout={onLayout} />
       <button
         type="button"
         className={css.tool}
-        data-tool="fold"
-        onClick={onFold}
-        aria-pressed={folded}
-        aria-label={folded ? `Open ${title}` : `Fold ${title}`}
-        title={folded ? 'Open the group' : 'Fold the group into a deck'}
+        data-tool="fit"
+        aria-label="Fit frame to cards"
+        aria-disabled={folded || undefined}
+        aria-describedby={folded ? fitReasonId : undefined}
+        title={folded ? 'Fit frame to cards — expand the group first' : 'Fit frame to cards (or double-click a frame corner)'}
+        tabIndex={tabIndexOf('fit')}
+        onClick={pressFit}
       >
-        {folded ? <UnfoldVertical size={14} /> : <FoldVertical size={14} />}
-        <span>{folded ? 'Open' : 'Fold'}</span>
+        <Shrink size={14} aria-hidden />
       </button>
-      <span className={css.sep} />
-      <button type="button" className={css.tool} data-tool="members" onClick={onSelectMembers} aria-label="Select the cards inside" title="Select the cards inside">
-        <MousePointer2 size={14} />
+      {folded && <span id={fitReasonId} className={css.srOnly}>Expand the group to fit its frame to its cards.</span>}
+      <span className={css.sep} aria-hidden />
+      <button
+        type="button"
+        className={css.tool}
+        data-tool="members"
+        aria-label="Select the cards inside"
+        title="Select the cards inside"
+        tabIndex={tabIndexOf('members')}
+        onClick={onSelectMembers}
+      >
+        <MousePointer2 size={14} aria-hidden />
       </button>
-      {onSelectParent && (
-        <button type="button" className={css.tool} data-tool="parent" onClick={onSelectParent} aria-label="Select the group above" title={`Select ${parentTitle ?? 'the group above'}`}>
-          <CornerLeftUp size={14} />
-        </button>
-      )}
       <button
         type="button"
         className={css.tool}
         data-tool="save-workflow"
-        onClick={() => setSaving(true)}
-        aria-label="Save as workflow"
-        title="Save as workflow — reuse this group in any project (My workflows)"
+        aria-label="Save group as workflow"
+        title="Save group as workflow — reuse it in any project (My workflows)"
+        tabIndex={tabIndexOf('save-workflow')}
+        onClick={() => setSavingWorkflow(true)}
       >
-        <BookmarkPlus size={14} />
+        <BookmarkPlus size={14} aria-hidden />
       </button>
-      {saving && <SaveWorkflowDialog groupId={groupId} title={title} onClose={() => setSaving(false)} />}
-      <button type="button" className={css.tool} data-tool="ungroup" onClick={onUngroup} aria-label="Ungroup" title="Ungroup — the cards stay (⇧⌘G)">
-        <Ungroup size={14} />
+      {savingWorkflow && <SaveWorkflowDialog groupId={groupId} title={title} onClose={() => setSavingWorkflow(false)} />}
+      <button
+        type="button"
+        className={css.tool}
+        data-tool="ungroup"
+        aria-label="Ungroup (⇧⌘G)"
+        title="Ungroup — the cards stay (⇧⌘G)"
+        tabIndex={tabIndexOf('ungroup')}
+        onClick={onUngroup}
+      >
+        <Ungroup size={14} aria-hidden />
       </button>
       {onDelete && (
-        <button type="button" className={`${css.tool} ${css.danger}`} data-tool="delete" onClick={onDelete} aria-label={`Delete ${title}`} title="Delete the group from the canvas (Delete)">
-          <Trash2 size={14} />
+        <button
+          type="button"
+          className={`${css.tool} ${css.danger}`}
+          data-tool="delete"
+          aria-label={`Delete group ${title} (Delete)`}
+          title="Delete group from the canvas (Delete)"
+          tabIndex={tabIndexOf('delete')}
+          onClick={onDelete}
+        >
+          <Trash2 size={14} aria-hidden />
         </button>
       )}
+      <span className={css.notice} role="status" data-group-tools-notice={notice ? '' : undefined}>{notice}</span>
     </div>
   );
 };

@@ -21,6 +21,11 @@ import {
 } from '@/lib/pipeline/nodeSizing';
 import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
+import { ADD_SLOT_PORT_ID, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import { AddSlotChooser, clickAddSlot, routeDroppedWire } from './prompt/addSlot';
+import promptStyles from './prompt/PromptComposition.module.css';
+import { PromptUnrolled } from './prompt/PromptText';
+import { untagCard, writeCardText } from './prompt/promptEdit';
 import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { VersionScrubber } from './VersionScrubber';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
@@ -30,11 +35,15 @@ import { visibleLaneFrames } from './laneFrames';
 import { settleNode } from './settleNode';
 import { clearDragPreview, dragSet, groupMoveTargets, setDragPreview, setGroupDragPreview, useDragPreview } from './dragPreview';
 import { wireRefusal } from './flow/wireRefusal';
-import { isNb3NodeType } from '@/lib/nb3/nodeOps';
+import { keyboardWheelPoint, portKeyAction, portKeyStep, pendingWireEnd } from '@/lib/pipeline/wireGesture';
+import { cardGroupLabel } from '@/lib/pipeline/selectionAnnounce';
+import { knownStage } from '@/lib/pipeline/stageGuard';
+import { announce } from './flow/canvasAnnouncer';
+import { CardRunButton } from './flow/CardRunButton';
 import { PORT_COLORS, PORT_TOP, PORT_SPACING } from './geometry';
 import { LayerOverlay } from './LayerSystem';
 import { ScriptTagEditor } from './ScriptTagEditor';
-import { useParentScripts } from './useParentScripts';
+import { useParentScripts, useTagPicker } from './useParentScripts';
 import styles from './WorkshopFlow.module.css';
 import { assetFormatLabel, isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
@@ -89,7 +98,10 @@ function explainRefusedWire(args: {
     othersAccept: !!source && linkCandidates(args.wireType, args.wireSide === 'out' ? 'input' : 'output', source.stage).length > 0,
   });
   if (!refusal) return;
-  useToastStore.getState().addToast({ type: 'warning', title: refusal.title, message: refusal.message, duration: 5000 });
+  // R12 fix (PWR-11): the same refusal again while its toast is still up replaces it — one message, read once.
+  const toasts = useToastStore.getState();
+  toasts.toasts.filter((t) => t.title === refusal.title && t.message === refusal.message).forEach((t) => toasts.removeToast(t.id));
+  toasts.addToast({ type: 'warning', title: refusal.title, message: refusal.message, duration: 5000 });
 }
 
 function portLook(
@@ -200,7 +212,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   wire = null, panKeyRef, onWireMove, onLinkMenu, pickedRef, onPickedChange,
 }) {
   const def = PIPELINE_NODE_DEFS[node.type];
-  const stage = STAGES[node.stage];
+  const stage = STAGES[knownStage(node.stage, node.type)];
   // Only `selectedId` needs to be a reactive subscription (it drives the
   // `isSelected` render below) — the rest are stable action functions and a
   // click-time-only flag, read live via getState() instead of subscribing.
@@ -227,8 +239,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const [hasOverflow, setHasOverflow] = React.useState(false);
   const [peekVariantId, setPeekVariantId] = React.useState<string | null>(null);
 
-  const isScriptNode = node.type === 'script-gen';
-  const { parents: scriptParents, rawText: scriptRawText } = useParentScripts(node.id);
+  // R12 P1: the Prompt card has the writing face of the former Write Script card (@tag chips, Unroll).
+  const isScriptNode = node.type === 'prompt';
+  const { parents: scriptParents, rawText: scriptRawText, missingIds: scriptMissingIds } = useParentScripts(node.id);
+  const tagPicker = useTagPicker(node.id);
+  const [faceUnrolled, setFaceUnrolled] = React.useState(false);
+  const faceHasTags = isScriptNode && scriptRawText.includes('@{script:');
   // Transient drag / resize: only this card + EdgeLayer re-render per pointermove.
   const dragX = useDragPreview((s) => (s.id === node.id ? s.x : null));
   const dragY = useDragPreview((s) => (s.id === node.id ? s.y : null));
@@ -427,17 +443,40 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     clearDragPreview();
   }, [node.id]);
 
+  /** ⇧-press toggles this card in the pick and starts no drag (P-ux-1 rule 3). */
+  const togglePick = useCallback(() => {
+    if (!onPickedChange) return;
+    const store = usePipelineStore.getState();
+    const picked = pickedRef?.current ?? [];
+    const base = picked.length > 0 ? picked : store.selectedId && store.selectedId !== node.id ? [store.selectedId] : [];
+    const next = base.includes(node.id) ? base.filter((id) => id !== node.id) : [...base, node.id];
+    onPickedChange(next);
+    store.select(null);
+  }, [node.id, pickedRef, onPickedChange]);
+
+  /**
+   * R12 fix PWR-3: ⇧-press picks from anywhere on the face — title field and text included — before those controls
+   * take the press. Ports, resize handles and buttons keep their own action; text being edited keeps ⇧-click
+   * (extend the text selection).
+   */
+  const pickOnShiftPress = useCallback((e: React.PointerEvent) => {
+    if (!e.shiftKey || e.button !== 0 || !onPickedChange) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-port], [data-resize-handle], button, select, a')) return;
+    const editable = target.closest<HTMLElement>('input, textarea, [contenteditable="true"]');
+    if (editable && editable.contains(document.activeElement)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    togglePick();
+  }, [onPickedChange, togglePick]);
+
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-port], [data-deck], [data-resize-handle], [data-script-editor], [data-node-title-input], button, input, textarea, [contenteditable="true"]')) return;
     e.stopPropagation();
     const store = usePipelineStore.getState();
     const picked = pickedRef?.current ?? [];
-    // ⇧-press toggles this card in the pick and starts no drag (P-ux-1 rule 3).
     if (e.shiftKey && onPickedChange) {
-      const base = picked.length > 0 ? picked : store.selectedId && store.selectedId !== node.id ? [store.selectedId] : [];
-      const next = base.includes(node.id) ? base.filter((id) => id !== node.id) : [...base, node.id];
-      onPickedChange(next);
-      store.select(null);
+      togglePick();
       return;
     }
     // A press on a picked card drags the whole pick and leaves the selection as it is (rule 1);
@@ -452,7 +491,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       group, dx: 0, dy: 0,
     };
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-  }, [node.id, pos.x, pos.y, pickedRef, onPickedChange]);
+  }, [node.id, pos.x, pos.y, pickedRef, onPickedChange, togglePick]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     const d = dragRef.current;
@@ -584,6 +623,14 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const wireSide: 'in' | 'out' = pending.origin === 'output' ? 'out' : 'in';
     const sourceId = pending.origin === 'output' ? pending.from : pending.to ?? '';
     if (hit && hitNode && (hitSide === 'in' || hitSide === 'out') && (gesture.dragged || gesture.mode === 'complete')) {
+      // R12 A1: the add slot routes the wire to a free compatible input (or opens the chooser).
+      if (hitPort === ADD_SLOT_PORT_ID) {
+        if (routeDroppedWire(hitNode) === 'none') {
+          store.cancelEdge();
+          if (hitNode !== sourceId) explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: hitNode, hitSide: null });
+        }
+        return;
+      }
       const linked = store.completeEdge(hitNode, hitPort, hitType, hitSide);
       if (!linked && hitNode !== sourceId) {
         explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: hitNode, hitSide, hitPortId: hitPort });
@@ -593,6 +640,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (!gesture.dragged) return;
     const card = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-node]');
     if (card) {
+      // R12 A1: on an adaptive card (Generate) the body takes the wire like its add slot.
+      const bodyId = card.getAttribute('data-node-id') ?? '';
+      const bodyNode = store.nodes.find((n) => n.id === bodyId);
+      if (bodyNode && isAdaptiveType(bodyNode.type) && routeDroppedWire(bodyId) !== 'none') return;
       store.cancelEdge();
       // Dropped on a card body: explain only when that card has no port that could take this wire.
       const cardId = card.getAttribute('data-node-id') ?? '';
@@ -618,6 +669,51 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     usePipelineStore.getState().cancelEdge();
   }, []);
 
+  /** R12 fix A1: the card's ports are one tab stop (roving); this is the index of the port that holds it. */
+  const [portFocus, setPortFocus] = React.useState(0);
+
+  /**
+   * R12 fix A1 — keyboard wiring on a focused port: arrows move between this card's ports; Enter / Space starts a
+   * wire, finishes the pending one, or — on the port the wire started from — opens the link wheel (cards to add).
+   */
+  const portKeyDown = useCallback((
+    event: React.KeyboardEvent<HTMLElement>, side: 'in' | 'out', portId: string, portType: string, portLabel: string,
+  ) => {
+    const list = [...(cardRef.current?.querySelectorAll<HTMLElement>('[data-port]') ?? [])];
+    const step = portKeyStep(event.key, list.indexOf(event.currentTarget), list.length);
+    if (step !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      setPortFocus(step);
+      list[step]?.focus({ preventScroll: true });
+      return;
+    }
+    if ((event.key !== 'Enter' && event.key !== ' ') || portId === ADD_SLOT_PORT_ID) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const store = usePipelineStore.getState();
+    const pending = store.pendingEdge;
+    const box = event.currentTarget.getBoundingClientRect();
+    const canvas = event.currentTarget.closest<HTMLElement>('[role="region"]')?.getBoundingClientRect() ?? box;
+    const freeEnd = keyboardWheelPoint({ x: box.left + box.width / 2, y: box.top + box.height / 2 }, side, canvas);
+    const title = displayTitle(node);
+    const end = pendingWireEnd(pending);
+    if (end && end.nodeId === node.id && end.portId === portId && end.side === side) {
+      onLinkMenu?.({ clientX: freeEnd.x, clientY: freeEnd.y, nodeId: node.id, portId, portType, side });
+      return;
+    }
+    if (pending && portKeyAction(pending, side) === 'complete') {
+      const wireSide: 'in' | 'out' = pending.origin === 'output' ? 'out' : 'in';
+      const sourceId = pending.origin === 'output' ? pending.from : pending.to ?? '';
+      if (store.completeEdge(node.id, portId, portType, side)) announce(`Connected to ${title} · ${portLabel}.`);
+      else if (node.id !== sourceId) explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: node.id, hitSide: side, hitPortId: portId });
+      return;
+    }
+    store.startEdge(node.id, portId, portType, side);
+    onWireMove?.(freeEnd.x, freeEnd.y);
+    announce(`Wire started from ${title} · ${portLabel}. Tab to ${side === 'out' ? 'an input' : 'an output'} port and press Enter to connect; Enter here again lists cards to add; Escape cancels.`);
+  }, [node, onLinkMenu, onWireMove]);
+
   if (!def) return null;
 
   const picture = isImportPictureNode(node.type);
@@ -639,6 +735,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     ? importDisplayTitle(node, active, def.title)
     : { title: displayTitle(node), subtitle: def.subtitle };
   const ports = nodePorts(node);
+  const inRows = inputRows(node, wiredInputIds(node.id, edges), wire?.picking ? { side: wire.side, type: wire.type } : null);
+  /** Roving tab stop over inputs (rows) then outputs (R12 fix A1). */
+  const portTabStop = Math.min(portFocus, inRows.length + ports.outputs.length - 1);
+  const cardTitle = displayTitle(node);
 
   return (
     <div
@@ -666,6 +766,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         ['--stage-color' as string]: stage.color,
         ['--fold-alpha' as string]: fold ? String(fold.alpha) : undefined,
       }}
+      role="group"
+      aria-label={cardGroupLabel({ title: cardTitle, typeTitle: def.title })}
+      aria-current={isSelected ? 'true' : undefined}
+      tabIndex={-1}
+      onPointerDownCapture={pickOnShiftPress}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -733,8 +838,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 data-node-title-input
                 className={styles.scriptNodeTitleInput}
                 value={node.title}
-                aria-label="Script node title"
-                placeholder="Script title…"
+                aria-label="Prompt title"
+                placeholder="Prompt title…"
                 onPointerDown={(e) => { e.stopPropagation(); usePipelineStore.getState().select(node.id); }}
                 onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().select(node.id); }}
                 onFocus={() => usePipelineStore.getState().select(node.id)}
@@ -742,6 +847,20 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 onChange={(e) => usePipelineStore.getState().renameNode(node.id, e.target.value)}
               />
               {isRunning && <Loader2 size={12} className={styles.spin} aria-label="Generating" />}
+              {faceHasTags && (
+                <button
+                  type="button"
+                  className={styles.scriptHeaderBtn}
+                  data-face-unroll
+                  aria-pressed={faceUnrolled}
+                  title={faceUnrolled ? 'Back to editing (chips)' : 'Unroll: show the full text, part by part'}
+                  aria-label={faceUnrolled ? 'Collapse the unrolled prompt' : 'Unroll the prompt'}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); setFaceUnrolled(!faceUnrolled); }}
+                >
+                  <ListTree size={11} />
+                </button>
+              )}
               {hasOverflow && (
                 <button
                   type="button"
@@ -767,19 +886,27 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               </button>
             </div>
 
+            {(() => { const CardNote = folded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
             <div className={styles.scriptNodeBody}>
               {node.status === 'error' && (
                 <div className={styles.scriptErrorBanner}>{friendlyNodeError(node.error)}</div>
               )}
-              <ScriptTagEditor
-                value={scriptRawText}
-                parents={scriptParents}
-                variant="node"
-                ariaLabel={`Write script directly in ${node.title}`}
-                onFocusNode={() => usePipelineStore.getState().select(node.id)}
-                onChange={(next) => usePipelineStore.getState().setNodeScriptText(node.id, next)}
-                onDisconnectParent={(parentId) => usePipelineStore.getState().disconnectScriptParent(node.id, parentId)}
-              />
+              {faceUnrolled && faceHasTags ? (
+                <PromptUnrolled text={scriptRawText} ownerId={node.id} className={promptStyles.faceUnroll} />
+              ) : (
+                <ScriptTagEditor
+                  value={scriptRawText}
+                  parents={scriptParents}
+                  missingIds={scriptMissingIds}
+                  findTagCandidates={tagPicker.findTagCandidates}
+                  onPickTag={tagPicker.onPickTag}
+                  variant="node"
+                  ariaLabel={`Write the prompt directly in ${node.title}`}
+                  onFocusNode={() => usePipelineStore.getState().select(node.id)}
+                  onChange={(next) => writeCardText(node.id, next)}
+                  onDisconnectParent={(parentId) => untagCard(node.id, parentId)}
+                />
+              )}
             </div>
           </>
         ) : (
@@ -878,23 +1005,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
             {!picture && (
               <div className={styles.nodeFooter}>
-                <button
-                  className={`${styles.nodeBtn} ${styles.nodeBtnPrimary}`}
-                  disabled={isRunning}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    // Nodes whose panel owns the run (cost shown there: Light Room, Camera Angle, NB3 tools)
-                    // open that panel instead of spending from the card with no price in sight.
-                    if (nodePanelFor(node.type)?.ownsRun || def.execution === 'author' || node.type === 'import') { usePipelineStore.getState().openInspectorTab(node.id, 'params'); return; }
-                    void usePipelineStore.getState().runNode(node.id, apiKey);
-                  }}
-                  title={def.execution === 'author' || node.type === 'import' ? 'Open it in the inspector — nothing runs, nothing is spent' : nodePanelFor(node.type)?.ownsRun ? 'Open the settings — the cost is shown beside Run there' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run on Nano Banana 3 (your Google key)' : def.execution === 'expand' ? 'Expand and save beside the originals' : def.execution === 'banana-text' ? 'Generate with Gemini text' : def.execution.startsWith('banana') ? 'Generate with Nano Banana 2' : 'Apply / snapshot'}
-                >
-                  {isRunning ? <Loader2 size={11} className={styles.spin} /> : <Play size={11} />}
-                  {def.execution === 'expand'
-                    ? (isRunning && typeof node.progress === 'number' ? `${Math.round(node.progress * 100)}%` : 'Expand')
-                    : def.execution === 'author' || node.type === 'import' ? 'Open' : nodePanelFor(node.type)?.ownsRun ? 'Set up' : isNb3NodeType(node.type) || def.execution === 'nb3' ? 'Run' : def.execution.startsWith('banana') ? 'Generate' : 'Apply'}
-                </button>
+                {/* R12 R1: run-state button + provider/model chip (flow/CardRunButton.tsx, lib/pipeline/runState.ts). */}
+                <CardRunButton node={node} apiKey={apiKey} />
                 <button
                   data-deck
                   className={styles.variantBadge}
@@ -937,8 +1049,38 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           />
         ))}
 
-        {/* Ports */}
-        {ports.inputs.map((port, i) => {
+        {/* Ports — R12 A1: adaptive cards draw wired inputs + one add slot (+ compatible ones while a wire is out). */}
+        {inRows.map((row, i) => {
+          if (row.kind === 'add') {
+            return (
+              <React.Fragment key="in-add-slot">
+                <div
+                  data-port
+                  data-add-slot
+                  data-node-id={node.id}
+                  data-port-id={ADD_SLOT_PORT_ID}
+                  data-port-side="in"
+                  data-port-type="any"
+                  role="button"
+                  tabIndex={i === portTabStop ? 0 : -1}
+                  aria-label={`Add an input to ${cardTitle}`}
+                  className={`${styles.port} ${styles.portIn} ${promptStyles.addSlot} ${wire?.picking && wire.side === 'out' && wire.nodeId !== node.id ? styles.portReady : ''}`}
+                  style={{ top: PORT_TOP + i * PORT_SPACING - 6 }}
+                  title={`Add input — free: ${row.free.map((p) => p.label).join(', ')}. Drop a wire here or click to choose.`}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => { event.stopPropagation(); clickAddSlot(node.id, row.free); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); clickAddSlot(node.id, row.free); return; }
+                    portKeyDown(event, 'in', ADD_SLOT_PORT_ID, 'any', '+ input');
+                  }}
+                >
+                  <span className={styles.portLabel}>+ input</span>
+                </div>
+                <AddSlotChooser nodeId={node.id} top={PORT_TOP + i * PORT_SPACING + 10} />
+              </React.Fragment>
+            );
+          }
+          const { port } = row;
           const look = portLook(wire, node.id, 'in', port.id, port.type, portConnected('in', port.id));
           return (
             <div
@@ -948,12 +1090,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               data-port-id={port.id}
               data-port-side="in"
               data-port-type={port.type}
+              data-port-revealed={row.revealed ? '' : undefined}
               className={`${styles.port} ${styles.portIn} ${look}`}
               style={{
                 top: PORT_TOP + i * PORT_SPACING - 6,
                 ['--port-color' as string]: PORT_COLORS[port.type] ?? '#8a8aa2',
               }}
-              title={`${port.label} (${port.type}${port.multi ? ', multi' : ''}) — drag to an output, or drop a wire here`}
+              role="button"
+              tabIndex={i === portTabStop ? 0 : -1}
+              aria-label={`${port.label} input of ${cardTitle}`}
+              title={`${port.label} (${port.type}${port.multi ? ', multi' : ''}) — drag or click to connect an output (Enter from the keyboard)`}
+              onKeyDown={(event) => portKeyDown(event, 'in', port.id, port.type, port.label)}
               onPointerDown={(event) => beginWire(event, 'in', port.id, port.type)}
               onPointerMove={moveWire}
               onPointerUp={endWire}
@@ -979,7 +1126,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 top: PORT_TOP + i * PORT_SPACING - 6,
                 ['--port-color' as string]: PORT_COLORS[port.type] ?? '#8a8aa2',
               }}
-              title={`${port.label} (${port.type}) — drag to an input`}
+              role="button"
+              tabIndex={inRows.length + i === portTabStop ? 0 : -1}
+              aria-label={`${port.label} output of ${cardTitle}`}
+              title={`${port.label} (${port.type}) — drag or click to connect an input (Enter from the keyboard)`}
+              onKeyDown={(event) => portKeyDown(event, 'out', port.id, port.type, port.label)}
               onPointerDown={(event) => beginWire(event, 'out', port.id, port.type)}
               onPointerMove={moveWire}
               onPointerUp={endWire}

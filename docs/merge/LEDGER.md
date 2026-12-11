@@ -908,3 +908,150 @@ satisfaction.
   Details: `docs/w10-generate/RESULTS.md`, reports in `docs/w10-generate/reports/`.
 - **Result**  vitest 95 files / 1568; tsc 421. $0 spent (all AI mocked/blocked).
 - **Open**  see RESULTS.md "Open (W11)".
+
+## Preference — Drawing Studio merge (intake, 2026-12-10)
+
+- **Standing**  One Drawing Studio only — never two drawing toolbars at once. Host = full Atelier (`DrawingStudio`); workshop overlay absorbs into it (masks / collage / Apply stay reachable).
+- **How they test**  MacBook trackpad + Safari first; mouse-only when checking clicks; real pinch for zoom claims.
+- **Habits they want**  Double-click tool button opens secondary board (brush board; shape form picker). Esc drops / deselects current tool. Shift locks square/circle on shapes. Text: drag handles resize, double-click corner fits, hold+drag moves; zoomed writing must stay correct size on the picture.
+- **Hate**  Plain system `<input type="color">` as the main colour control; separate rectangle / ellipse / arrow buttons; cut pieces that do not become layers; no opacity / no Figma-style boolean combine on two layers.
+
+## Round 9 — One Drawing Studio (plan, 2026-12-10)
+
+### R9.0 conductor — intake → phased dispatch (D1–D10)
+
+- **What**  Plan the merge of three drawing surfaces into **one host**: `DrawingStudio` + `StudioEngine`. Surveyor (intake): DrawingStudio (Atelier), LayerEditorModal (AssetLayer workshop + crude ink/shapes), SketchEditor (thin shell that already embeds DrawingStudio). Advocate criteria stand. Backlog rows **D1–D10** opened; Phase A is the only ship target for this round unless A gates green with time left.
+- **Why**  User asked for one studio, not two toolbars. Evidence of the split: `LayerEditorModal.tsx` still paints ink/rect/ellipse/arrow + `input type=color` beside an "Open in Drawing Studio" button; `ToolRail` exposes `rect`/`ellipse` as **selection marquees**, not drawable shapes; `ColorPanel` leads with native color; Esc in `DrawingStudio.tsx` closes the studio after ending text edit (no tool/selection drop ladder); `cutOrCopy` / `importImageAsLayer` / layer opacity already exist — boolean ops do not.
+- **When**  Round 9. Unblocks D1–D6 + D9 (Phase A). Phase B (D7–D8) only after Phase A evidence + gates. Does not touch U7/U9 build debt or W7 rows.
+- **Where**  Host: `components/draw/{DrawingStudio,ToolRail,TextPanel,ColorPanel,BrushPanel,BrushLibrary,LayerPanel,Viewport,SelectionBar}.tsx`, `lib/draw/ui/{engine,shortcuts}.ts`, `lib/draw/types.ts`, `lib/draw/text/**`. Workshop: `components/workshop/LayerEditorModal.tsx` (+ editor styles in `WorkshopFlow.module.css`). Shell: `components/workshop/nodePanels/SketchEditor.tsx`. Dev surface: `pages/dev/draw.tsx`.
+- **Who**  Ordered below. No `porter` of donor files (destination already owns Atelier). No `surgeon` until D1 strip is bridged and user says yes to deleting CSS/helpers.
+- **How**  Phase A vertical slice → run on **3010** → breaker/accessibilist → steward type ratchet → evidence before/after → conductor quotes gates. Phase B only if A closed.
+- **Result**  `open` — plan only; nothing built this entry.
+
+### R9.1 conductor — Phase A (ship this round): merge UI + text + shapes + color + Esc
+
+Ordered build steps (do not reorder past the bridge):
+
+1. **Before-shot** — `evidence` photographs: LayerEditorModal (tools strip visible), DrawingStudio open from AssetLayer and from Sketch "More brushes…", ColorPanel, text layer selected, ToolRail. Tag `r9-before-studio`. Port **3010** only.
+2. **Bridge first (D9)** — `guardian` threat-models Apply / mask / collage persistence; `interface-smith` + `graph-engineer` (AssetLayer semantics) design the thin chrome: mask include/exclude, collage import, Apply-to-version must remain one click away **before** crude tools are removed. Acceptable shapes: (a) keep mask/collage/Apply in LayerEditor header/footer and default primary CTA opens DrawingStudio for all ink; or (b) port mask annotate into studio as workshop modes. **Do not delete mask/annotate without a working bridge.**
+3. **Esc ladder (D2)** — `ergonomist` in `DrawingStudio` keydown: Escape order = dismiss popover/board → end text edit → clear selection → drop to move/select tool → then requestClose. Mirror in shortcuts help.
+4. **Colour (D4)** — `interface-smith` on `ColorPanel` + rail well: swatches / HS wheel / recent as primary; native `input type=color` demoted to optional fallback, never the hero control.
+5. **One shape tool (D5)** — `graph-engineer` (layer/doc model) + `interface-smith`: add drawable shape tool (rect | ellipse | arrow) distinct from marquee select; double-click tool → form menu; corner handles; Shift locks square/circle. Keep existing `rect`/`ellipse` **selection** tools renamed/labelled so users are not confused (or fold marquees under select — steward decides with surveyor note).
+6. **Interactive text (D3)** — `ergonomist` + `graph-engineer` on Viewport/text: side+corner resize, double-click corner = fit, hold+drag moves; zoom path keeps document text size correct (adaptive resolution — measure before claiming).
+7. **Brush board wire (D6)** — `interface-smith`: double-click brush (and optionally eraser) opens existing BrushPanel/BrushLibrary board; single click still selects tool.
+8. **Retire crude parallel ink (D1)** — after bridge proven: remove LayerEditor ink / rect / ellipse / arrow / color strip as drawing tools; leave select + mask + collage (+ entry to studio). **No mass delete** of CSS files — `surgeon` only if orphaned rules proven unused and user says yes.
+9. **Break / a11y / review** — `breaker` (wrong tools, Esc spam, Apply with empty mask, sketch save after studio round-trip, Shift shape lock off-by-one); `accessibilist` (tool names, color without relying on hue alone, focus when boards open); `steward` (type ratchet on touched files, no new ToolId holes).
+10. **After-shot + compare** — `evidence` `r9-after-phase-a` vs before; `advocate` click-path close-out; `scribe` if in-app help/shortcuts lie; `conductor` quotes tsc/vitest/(build if no competing `.next` writer)/run.
+11. **Phase B only if time** — see R9.2.
+
+**Agents to call (Phase A):**
+| Step | Agent | Job |
+|------|-------|-----|
+| 1, 10 | `evidence` | before/after shots + compare |
+| 2 | `guardian` then `interface-smith` (+ `graph-engineer` if mask ports into studio) | bridge AssetLayer semantics |
+| 3, 6 | `ergonomist` | Esc ladder; text handles / zoom size |
+| 4, 5, 7, 8 | `interface-smith` | color, shape UI, brush dbl-click, strip crude tools |
+| 5, 6 | `graph-engineer` | shape layer contract; text/box in engine |
+| 9 | `breaker`, `accessibilist`, `steward` | battery / a11y / ratchet |
+| close | `advocate`, `scribe`, `conductor` | criteria note; docs; gates |
+| commit | `shipwright` | only on user yes |
+
+**What NOT to break:**
+- **Sketch save / reload / underlay** — `SketchEditor` thin shell, `onApply` PNG round-trip, "More brushes…" studio path (D10).
+- **AssetLayer masks** — include/exclude regions and prompts that feed banana/NB3.
+- **Collage** — add image as layer in workshop flow.
+- **Apply** — DrawingStudio `onApply` → version image (`Apply to this version` / sketch Back).
+- **Existing selection cut** — `⇧⌘J` / SelectionBar cut-to-layer must keep working while D7 polish waits.
+- **Layer opacity slider** — already in LayerPanel; do not regress.
+- **Marquee select** — rect/ellipse selection must remain reachable after shape tool lands.
+- Ports **3010** programme / **3002** user's; no `npm install`; no `next build` while dev serves this checkout.
+
+### R9.2 conductor — Phase B (defer unless Phase A green): cut / boolean / import UX
+
+- **What**  D7 discoverable Cut tool (engine already cuts selection → new layer); D8 import-picture affordance in LayerPanel if buried; **Figma four boolean ops** (union / subtract / intersect / exclude) on exactly two layers — new engine work, no existing API.
+- **Why**  Too large to claim in one round with Phase A; boolean ops need doc model + tests before UI. Import + opacity largely exist — Phase B is mostly boolean + cut-tool discoverability.
+- **When**  After Phase A Evidence column filled and gates quoted.
+- **Where**  `lib/draw/doc/selection.ts` / new boolean module; `LayerPanel`; ToolRail cut entry.
+- **Who**  `graph-engineer` (boolean + cut tool), `guardian` (import paths), `optimiser` if boolean on large rasters, then breaker/evidence.
+- **How**  Pure functions + vitest first; UI second.
+- **Result**  planned; not started.
+
+### R9.3 conductor — explicit non-goals this round
+
+- **What**  Do not delete `LayerEditorModal.tsx`; do not merge SketchEditor away; do not port donor Deno draw code by file copy; do not implement boolean ops inside Phase A; do not touch canvasStore (U8) or Explorer (U15).
+- **Why**  Standing rules: no delete-by-script; Sketch stays thin; destination already has Atelier.
+- **When**  Round 9.
+- **Where**  —
+- **Who**  every build agent.
+- **How**  refuse scope creep in steward review.
+- **Result**  recorded.
+
+### R9.4 build — Phase A (+ boolean/import pulled forward)
+
+- **What**  One paint host = DrawingStudio. LayerEditor keeps select / masks / collage / Apply + studio CTA; crude ink/rect/ellipse/arrow/color strip removed. Studio: Esc ladder, HSV colour, unified `shape` + `marquee` tools (dbl-click menus), text handles + fit, brush dbl-click → Brush panel, import + Figma-4 boolean on picked rasters, cut via existing SelectionBar.
+- **Why**  User ask 2026-12-10 (DOM paths on dual editors).
+- **When**  Round 9.
+- **Where**  `LayerEditorModal.tsx`, `components/draw/*`, `lib/draw/ui/engine.ts`, `lib/draw/doc/shapes.ts`, `lib/draw/types.ts`, i18n/shortcuts.
+- **Who**  parent agent (+ advocate/surveyor/conductor intake). Steward-style review → FIX-FIRST items patched (vector clear on paint, reshape history, arrow handles, boolean pick filter, studio open waits for natural size).
+- **How**  vitest `tests/lib/draw` 131 passed. Safari trackpad evidence still owed (dev server was not running in-session).
+- **Result**  D1–D9 marked built in BACKLOG; D10 still open for breaker on Sketch path. User should click through Drawing Studio on a workshop picture.
+
+### R9.5 build — one editor for real + cut tool + adaptive zoom
+
+- **What**  `LayerEditorModal` no longer has its own stage: opening a node's picture editor opens the Drawing Studio directly (one surface). Workshop masks = "AI regions" (overlay on the picture, list + prompt at the top of the AI tab, made from a selection via "AI edits here / AI keeps this"). Old text/shape/ink/collage overlays convert into studio layers on first open and are dropped from the version on Apply (baked into the "Drawing Studio" layer). New Cut tool (C): draw around a part → "Cut N" layer. Adaptive resolution: screen-space `draw-hires` canvas re-renders the visible region at zoom·DPR after 140 ms idle. New text sized ~30 screen px at any zoom. Tool double-clicks use native dblclick. Apply saves the doc before storing its id (reopen restores editable layers).
+- **Why**  User ask 2026-12-10: "keep only one with all the functionalities"; R9.4 still had two modals.
+- **When**  Round 9, 2026-12-10.
+- **Where**  `components/workshop/LayerEditorModal.tsx`, `components/draw/{workshopBridge.ts,DrawingStudio.tsx,Viewport.tsx,SelectionBar.tsx,ToolRail.tsx,DrawingStudio.module.css}`, `lib/draw/ui/{engine.ts,shortcuts.ts}`, `lib/draw/i18n.ts`, `tests/lib/draw/shapes.test.ts`.
+- **Who**  parent agent; review wave interface-smith / ergonomist / breaker / graph-engineer / advocate (findings in scratch r9-review/).
+- **How**  tsc 421 (baseline 516); vitest tests/lib/draw 135 passed; browser walk on :3012 (studio opens from a workshop node, legacy text+shape converted, region from marquee, cut → "Cut 1", Shift circle w=h, text resize/move/fit, Apply → [mask, mask, image:Drawing Studio], reopen → text+vector restored; hi-res text sharp on screen only after moving the canvas out of the scaled stage).
+- **Result**  built; review wave running.
+
+### R9.6 fix wave after the 5 visual reviewers
+
+- **What**  P0s fixed: shape/marquee form menu portaled out of the clipped rail (fixed, next to the tool; ✓ + bar on the chosen form; arrows; Esc closes it first); boolean ops hide both sources (result visible, Figma order: bottom layer is the base); node card overlay laid out in the picture's own contain/cover box (no stretched portrait); inspector "add layer" for text/shape/ink/picture/mask opens the Drawing Studio. P1s: constant 1-screen-px text/shape/selection frames at any zoom; selected text body only grabs with Move; hi-res re-renders on viewport resize; new text min 1 px and clamped inside the paper; colour drag no longer floods Recent and keeps the hue at black/grey; colour square keyboard-operable; FR strings (hue, system picker, Apply, Cut layer names, boolean labels); ⌘-click picks the active layer too; layer list scrolls to the active row; short Merge/Label labels; studio image sits under AI regions; region colours = workshop mask colours; new region focuses its prompt; studio works on a fork of the applied doc (Close discards for real).
+- **Why**  Findings in ~/.hermes/cache/scratch/r9-review/{rail,color,text-zoom,layers,merge}.md (P0 4 · P1 31 · P2 23).
+- **Who**  interface-smith, ergonomist, breaker, graph-engineer, advocate → parent fixes.
+- **How**  tsc 421 (≤516); vitest tests/lib/draw 135 passed; re-walk on :3012: menu items all hit (elementFromPoint), Esc closes menu and keeps the tool, subtract result rect 402² with sources hidden, card overlay ratio 0.753 vs picture 0.752.
+- **Result**  Open: M6 (studio AI Generate ignores regions: two prompt fields), M3 (region edits not in the studio undo), selection bar width in FR, RAIL-04 brush board shows collapsed tip settings, TZ-6..10 and the remaining P2s.
+
+### R10 — AI spend into Settings; assets grid filters, lineage, tags
+
+- **What**  SpendPanel left the home page → Settings › AI Models (top) and Settings › Usage (replaced random numbers): family colours (lib/usage/providers.ts: Google, Anthropic, OpenAI, xAI, DeepSeek, Qwen, Nous, open source, ElevenLabs), interactive stacked chart per hour/day (hover breakdown, family chips toggle, row click focuses a model), table grouped by family. AI Models tab rebuilt: connection block + ModelCatalogue (real month use, list prices, unused models folded; the old list iterated an array's indices and showed Math.random costs). Assets (lane builder): Model + Edits filters, Family (lineage) panel, single-row filter bar, type ▸ kind sub-chips and badges, folder open/closed group icon with highlighted title/path, transparent info with px + bytes, uncropped thumbnails.
+- **Where**  components/dashboard/SpendPanel*, components/settings/ModelCatalogue*, components/layout/SettingsModal*, DashboardLayout.tsx; lib/usage/{providers,summary}.ts; lib/assets/**, components/dashboard/AssetsGrid*, components/dashboard/assets/**, components/home/HomeFilterBar.tsx, homeStore/homeConstants.
+- **How**  tsc 417; vitest assets 18 + usage 33 + draw 135 pass; browser walk :3012 (home has no spend panel; Settings › AI Models chart + tooltip "2026-12-08 $0.88 = NB3 $0.46 + Pro $0.42"; Assets chips Source/Model/Edits/Newest, 38 cards, family panel 5 children).
+- **Open**  lineage only where recorded (Drawing Studio results and folder files have none; name-suffix links labelled "file name"); assets tab fetches each canvas draft once per load (one is 4.6 MB); 13 assets have no recorded model.
+
+### R11 — History in the Workshop toolbar; group header = fold icon + tools
+
+- **What**  History: floating corner toggle removed; toolbar control (icon + real undo depth) after Workflows opens a page-level popover clamped to the window: Undo / Redo / Clear list / Close in its header (left the toolbar), sections Just now / Earlier today / Yesterday / Last 7 days / Older, filters All / Edits / Other activity, "Next undo" mark, redo restores the original line (no "Redid" lines), Clear = this project's list only, aria-disabled controls keep focus, Esc returns focus and never reaches the canvas, text ≥ 4.5:1. Groups: header icon is the fold control (raised + outer shadow when expanded, pressed + inset shadow when collapsed, ▾/▸ badge), separate Fold buttons deleted, selected group's tools live in the header row (one tab stop, roving arrows, edge-nudged), arrange segment collapsed to the active option and expanding in place (button → radiogroup), Fit refits snug parents, "Already fitted" when nothing changes, header stacking fixed (all controls hit at 15–60 %). describeEdit labels: "Arranged Group 2 as a row", "Fitted the frame of Group 1 to its cards", "Collapsed … into a deck", "card(s)".
+- **Who**  builders HISTORY + GROUPS → reviewers advocate / accessibilist / breaker+steward (P0 1 · P1 22 · P2 16) → HISTORY-FIX + GROUPS-FIX.
+- **How**  tsc 417; vitest tests/lib 78 files / 1251 tests pass; dev log clean; parent walk on :3012 (popover "1 to undo / Added 3 cards", header row icon · Group 1 · arrange · fit · tools).
+- **Open**  A6 header targets < 24 px below 30 % zoom; resize handles unlabeled (pre-existing); arranging a subgroup can overlap parent cards (pre-existing); edge-nudged header row can sit away from its plate.
+
+## W11 — Workshop canvas: prompt chain → Generate clarity (intake, 2026-12-11)
+
+- **Goal (their words)**  Import stuff → chain Prompt / script nodes to improve text → wire into Generate → run → feed the next node. Make *what each step does* obvious on the card and in the inspector.
+- **How they test**  MacBook trackpad + Safari first; mouse-only when checking clicks; real pinch only when claiming zoom behaviour.
+- **Hate**  Raw `@{script:uuid}` in a field they edit; buried "exact prompt" at the bottom; Run buttons that look ready when the model/key is wrong; dangling wires that only go away after an empty right-click; card "Generate" pretending it can spend when inspector says Set up.
+- **Standing**  Picture cards: cursor scrub through versions; pick which version (or All N) reaches the next node's input (built 2026-12-09 — must stay true when touching Generate ports).
+- **Process they asked for**  Expand vocabulary in MD before code; screenshot + multi-agent UI review; tests for success and failure states; update README/Design/docs; push GitHub when the round closes (only when they say).
+
+### R11.0 conductor — W11 scheduled; vocabulary frozen; build blocked on §5
+
+- **What**  Created `docs/w11-generate-clarity/BRIEF.md` (vocabulary, acceptance, click paths, disappointments, ambiguities). Opened backlog rows **W11-1 … W11-12** in `BACKLOG.md` — all `open`, none built. No product code in this entry.
+- **Why**  User asked for prompt-chain clarity before more Generate UI churn; advocate + surveyor established gaps (`generatePlan` vs script tags, `GenerateCardNote` without `hasKey`, left-click does not cancel `pendingEdge`, nine port circles).
+- **When**  2026-12-11 intake; **blocks** implementation rounds until BRIEF §5 ambiguities **1, 2, 4, 5** answered (minimum); **7** optional for storage format.
+- **Where**  Brief: `docs/w11-generate-clarity/BRIEF.md`. Code (later): `generatePlan.ts`, `GeneratePanel.tsx`, `PipelineNodeCard.tsx`, `CanvasToolbar.tsx`, `useWireDrag.ts`, `useMarquee.ts`, `nodes/generate.ts`.
+- **Who**  **User** → answers §5 → **conductor** dispatches round with advocate re-check → ordered: evidence before-shot → graph-engineer (W11-1/9) + provider-broker (W11-4) as **first slice** → interface-smith (W11-2/3/6) → ergonomist (W11-7) → breaker/evidence/scribe → shipwright on yes.
+- **How**  Read BRIEF; user ping on five questions; then `PROGRAM.md` round gates on :3010.
+- **Result**  `open` — schedule complete; first build slice when unblocked: **composed prompt truth + run readiness honesty (W11-1 + W11-4)** before port declutter or wire UX.
+
+### R12 — Prompt composition, adaptive ports, model-aware Run, wire gestures (built + FIX wave)
+
+- **What**  Write Script merged into the Prompt card as AI writing modes (New draft · Weave @tags · Continue · Refine); `script-gen` is legacy and converted on load (localStorage and disk drafts), blueprint and seed. @tags render as chips everywhere, tags to deleted cards as red missing-card chips with remove; nested expansion + Unroll with "Level N" markers; `@` picker; Generate input list is interactive and holds the exact prompt; adaptive ports (wired ports + `+ input` add slot + chooser); no raw `@{script:}` reaches any model. Run states idle · needs-setup · ready · running · done · failed:model · failed:other drive the card button (provider dot, model, price, Fix model with alternatives, models already failed marked per key), the toolbar Run (run target = selection or pipeline; disabled with reason; blocked badge; refusal dialog with "Run the other N cards"; loops listed as blocked) and the inspector run row (Save to beside Run, sticky). `/api/pipeline/generate` and `/api/nb3/run` return `{error, code:'model-unavailable', tried, suggestion}`; a writing-mode Prompt is a paid runnable card. Wires: left/right click on empty canvas with a pending wire opens the link wheel (centre Delete wire, Esc cancels); Add node or a wheel pick while a wire is pending links the new card (one undo step); hint clamped on screen; loops refused at wire time; keyboard wiring; Add node combobox with French terms; backward wires routed around cards; Fit respects the inspector; focus never drops to `<body>` on wire surfaces; selection announced.
+- **Why**  User request 2026-12-10 rewritten as `docs/r12/SPEC.md` (IDs P1–P6, A1–A3, R1–R4, W1–W4); closes BACKLOG W11-1…9 and W11-11 (W11 intake §5 questions answered by that request).
+- **When**  2026-12-10 → 2026-12-11 (build lanes, six-profile test swarm, FIX wave).
+- **Where**  `lib/pipeline/{promptTags,promptTagsSync,promptTagsMigration,adaptivePorts,scriptComposition,promptVars,generatePlan,runState,runQuote,modelError,wireGesture,wireRoute,addMenuSearch,viewFit,stageGuard,selectionAnnounce}.ts`, `lib/pipeline/runners/prompt.ts`, `lib/nb3/errorShape.ts`, `pages/api/{pipeline/generate,nb3/run}.ts`, `components/workshop/prompt/**`, `components/workshop/flow/{CardRunButton,RunTargetButton,AddNodeMenu}.tsx`, `nodePanels/GenerateRunState.tsx`, shared edits in `stores/pipelineStore.ts`, `PipelineNodeCard.tsx`, `ChoiceWheel.tsx`. `ScriptNodeInspector` removed.
+- **Who**  builders PROMPT / RUN / WIRE → testers newbie, power, limited-key, a11y, small-screen French, legacy (P0 10 · P1 38 · P2 44) → PROMPT-FIX / RUN-FIX / WIRE-FIX → scribe (docs).
+- **How**  tsc **417** (baseline 516; none in R12 files); `vitest run tests/lib` **86 files / 1404 tests pass** (153 cases in `tests/lib/r12-*.test.ts`); dev log no new Syntax Error / Module not found; walks on :3012 at 1440×900, 1024×700, 820×640 with every paid route faked in-page — 0 real model calls. Reports: `~/.hermes/cache/scratch/r12/{fix-prompt,fix-run,fix-wire,coord-run,test-*}.md`.
+- **Result**  Built; per-ID table in `docs/r12/RESULTS.md`. Open (BACKLOG R12-1…7): A19 partial (toggle lacks `aria-controls`); nodeSizing `script-gen` rules kept (tests pin them); NB3 404 → model-unavailable proven with Google mocked only; failed-model memory lost on reload; card Run still runs a card behind a pre-R12 loop; no card-face run button for writing Prompts; untouched P2s. Push to GitHub not done (waits for the user's yes).

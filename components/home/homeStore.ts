@@ -5,11 +5,13 @@
  * component-local state did.
  */
 import { create } from 'zustand';
-import type { ActiveFilters, GeneratedImage, Platform } from './homeConstants';
+import { DEFAULT_FILTERS, type ActiveFilters, type AssetFacets, type GeneratedImage, type Platform } from './homeConstants';
 
 export interface HomeData {
   searchQuery: string;
   activeFilters: ActiveFilters;
+  /** Published by the Assets grid while it is mounted (model / edit chips); null on the Projects tab. */
+  assetFacets: AssetFacets | null;
   // quick-create parameters
   prompt: string;
   negativePrompt: string;
@@ -34,7 +36,8 @@ export interface HomeData {
 
 export const HOME_DEFAULTS: HomeData = {
   searchQuery: '',
-  activeFilters: { platform: null, source: null, sortBy: 'recent' },
+  activeFilters: DEFAULT_FILTERS,
+  assetFacets: null,
   prompt: '',
   negativePrompt: '',
   selectedPlatform: 'tiktok',

@@ -1,0 +1,83 @@
+/* R12 lane WIRE: pending-wire visuals (free end, cursor hint) and the link wheel's Delete wire centre. */
+
+/* Dashed ring at the wire's free end (scene space; radius set inline as 7 / zoom). */
+.freeEnd {
+  fill: rgba(12, 12, 18, 0.55);
+  stroke-width: 2;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+/* Cursor hint: canvas space, beside the pointer; never a hit target (ports under it stay grabbable). */
+.hint {
+  position: absolute;
+  z-index: 58;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(22, 22, 28, 0.92);
+  color: #e8e8f2;
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+/* Link wheel centre = Delete wire (drops the wire; the wheel closes). */
+.deleteWire {
+  flex-direction: column;
+  gap: 2px;
+  color: #ffb4b4;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  text-align: center;
+}
+.deleteWire:hover,
+.deleteWire:focus-visible {
+  color: #fff;
+  border-color: rgba(255, 120, 120, 0.6);
+  background: rgba(120, 28, 36, 0.9);
+}
+
+/* R12 fix A7: the link wheel's keyboard focus is visible. Wedges are clipped to their slice, so the ring is drawn
+   on the wedge label (inside the clip); rows and the root get a plain teal ring. */
+.wheelKeys:focus-visible {
+  outline: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(0, 212, 170, 0.9);
+}
+.wheelKeys [data-wedge]:focus-visible {
+  outline: none;
+}
+.wheelKeys [data-wedge]:focus-visible > span {
+  outline: 2px solid #00d4aa;
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.wheelKeys [data-fan-item]:focus-visible,
+.wheelKeys [data-wheel-centre]:focus-visible {
+  outline: 2px solid #00d4aa;
+  outline-offset: 2px;
+}
+
+/* R12 fix A5: the canvas live region (selection, keyboard wires, added cards) — read, never shown. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* R12 fix PWR-4/A9: the Add node result Enter will add (combobox highlight). */
+.addMenuKeys [data-add-choice][data-active='true'] {
+  background: rgba(0, 212, 170, 0.14);
+  box-shadow: inset 0 0 0 2px rgba(0, 212, 170, 0.75);
+}

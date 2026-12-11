@@ -17,11 +17,31 @@ export type Platform = 'tiktok' | 'instagram' | 'youtube' | 'twitter' | 'custom'
 export type FilterPlatform = 'tiktok' | 'instagram' | 'youtube' | 'twitter';
 export type FilterSource = 'ai-generated' | 'imported' | 'remixed' | 'manual';
 export type FilterSort = 'recent' | 'alpha' | 'size' | 'published';
+/** Sort of the Assets tab (same chip, its own value: the Projects grid's sort union stays unchanged). */
+export type AssetSortId = 'recent' | 'oldest' | 'alpha' | 'size';
+/** Assets tab: modified after generation (Expand, edits, layers…) vs untouched originals. */
+export type FilterEdit = 'edited' | 'original';
 
 export interface ActiveFilters {
   platform: FilterPlatform | null;
   source: FilterSource | null;
   sortBy: FilterSort;
+  assetSort: AssetSortId;
+  /** Assets tab: model id that generated the asset; NO_MODEL (lib/assets/modelBadge) = none recorded. */
+  model: string | null;
+  edit: FilterEdit | null;
+}
+
+export const DEFAULT_FILTERS: ActiveFilters = { platform: null, source: null, sortBy: 'recent', assetSort: 'recent', model: null, edit: null };
+
+/** What the Assets grid found, published for the filter chips (null while the Projects tab is shown). */
+export interface AssetFacets {
+  models: { id: string; label: string; provider: string; color: string; count: number }[];
+  /** Assets with no recorded model. */
+  noModel: number;
+  edit: Record<FilterEdit, number>;
+  /** Drafts still loading: counts may grow. */
+  loading: boolean;
 }
 
 export const FILTER_PLATFORMS: { id: FilterPlatform; label: string; icon: React.ReactNode }[] = [

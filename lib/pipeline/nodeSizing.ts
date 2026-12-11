@@ -1,6 +1,7 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
+import { inputRowCount } from '@/lib/pipeline/adaptivePorts';
 import { isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 
 export const DEFAULT_NODE_W = 292;
@@ -55,9 +56,10 @@ export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 
 }
 
 /** Height that keeps the last port row above the card's rounded bottom corner (resolved ports, W10). */
-export function portFloor(node: { type: string; params?: PipelineNode['params'] }): number {
+export function portFloor(node: { type: string; id?: string; params?: PipelineNode['params'] }): number {
   const ports = nodePorts(node);
-  const maxPorts = Math.max(ports.inputs.length, ports.outputs.length);
+  // R12 A2: an adaptive card (Generate) counts only the rows it draws — wired inputs + the add slot.
+  const maxPorts = Math.max(inputRowCount(node), ports.outputs.length);
   return maxPorts > 0 ? PORT_TOP + (maxPorts - 1) * PORT_SPACING + 36 : 0;
 }
 

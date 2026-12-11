@@ -18,6 +18,7 @@ import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, 
 import { pictureForGenerator } from '@/lib/pipeline/layers';
 import { formatUsd } from '@/lib/usage/pricing';
 import { useUserStore } from '@/stores/userStore';
+import { apiErrorFrom, clearModelFailure, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import type { AssetLayer, NodeVariant } from '@/types/pipeline';
 
 export type RunScope = 'first' | 'all';
@@ -145,6 +146,12 @@ export function saveFolderProblem(plan: GeneratePlan, params: Record<string, unk
   return null;
 }
 
+/** R12 FIX (C4): the plan's blockers + the save-folder problem, once — what the card, panel and quote all show. */
+export function planBlockers(plan: GeneratePlan, params: Record<string, unknown>): string[] {
+  const folder = saveFolderProblem(plan, params);
+  return folder && !plan.blockers.includes(folder) ? [...plan.blockers, folder] : plan.blockers;
+}
+
 // ── Network (injectable for tests) ───────────────────────────────────────────
 
 export interface GenerateDeps {
@@ -160,7 +167,8 @@ export interface GenerateDeps {
 async function postJson(f: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}): Promise<any> {
   const resp = await f(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data?.error || `${url} failed (${resp.status})`);
+  // R12 R4: `code: 'model-unavailable'` answers become a ModelUnavailableError (the card shows "Fix model").
+  if (!resp.ok) throw apiErrorFrom(url, resp.status, data);
   return data;
 }
 
@@ -220,6 +228,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
 
   const items = pending.items;
   const batchTotal = itemsFor(plan, scope).length;
+  clearModelFailure(node.id);
   const cache = new Map<string, string | undefined>();
   const problems: string[] = [];
   let done = 0;
@@ -318,6 +327,9 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
         problems.push(`Stopped: the file could not be saved, so nothing more was sent (${items.length - done - 1} not run). Fix Save to and press Run all — saved items are not paid again.`);
         break;
       }
+      // The model is out of reach for this key: every later run fails the same way (and costs the server ~10 tries).
+      const failure = modelFailureOf(err);
+      if (failure) { noteModelFailure(node.id, failure, ctx.apiKey); break; }
       // A bad key or an exhausted quota fails every run the same way: stop instead of retrying 200 times.
       if (/api key|quota|rate limit|permission/i.test(message)) break;
     }

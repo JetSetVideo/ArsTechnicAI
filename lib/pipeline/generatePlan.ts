@@ -26,10 +26,11 @@ import type { AssetLayer, NodeVariant, PipelineEdge, PipelineNode } from '@/type
 import type { LineageRef, RunInput } from '@/lib/pipeline/runners';
 import { PIPELINE_NODE_DEFS, describeReferencePictures } from '@/lib/pipeline/catalog';
 import { findPort, portPicture } from '@/lib/pipeline/nodePorts';
-import { normalizeAspectRatio, normalizeImageSize } from '@/lib/pipeline/bananaModels';
+import { BANANA_TEXT_MODEL_NAMES, normalizeAspectRatio, normalizeImageSize, textModelOf } from '@/lib/pipeline/bananaModels';
 import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
 import { estimateUsd } from '@/lib/nb3/estimate';
-import { fillTemplate, promptPayload, wiredPromptVars } from '@/lib/pipeline/promptVars';
+import { fillTemplate, promptPayload, replaceTags, wiredPromptVars } from '@/lib/pipeline/promptVars';
+import { missingTagIds, promptBrief } from '@/lib/pipeline/promptTags';
 import {
   cleanSubfolderText, fileStem, finalStem, hasVersionToken, nextVersion, outputFormat, renderOutputStem, withVersion,
   type OutputFormat,
@@ -64,6 +65,11 @@ export const GENERATE_MODELS: Record<GenerateModel, { label: string; apiModel: s
   nb3: { label: 'Nano Banana 3 · editing, needs a picture', apiModel: 'gemini-nano-banana-3', needsPicture: true },
 };
 export const TEXT_MODEL = { label: 'Gemini 3.8 Flash · reads pictures and documents', apiModel: 'gemini-3.8-flash' };
+/** R12 LK4: label of the text model a Generate card picked (params.textModel). */
+export const textModelLabel = (params: Record<string, unknown>): string => {
+  const id = textModelOf(params);
+  return id === TEXT_MODEL.apiModel ? TEXT_MODEL.label : `${BANANA_TEXT_MODEL_NAMES[id as keyof typeof BANANA_TEXT_MODEL_NAMES]} · reads pictures and documents`;
+};
 
 export const TEXT_PRESETS: Record<TextPreset, { label: string; task: string; fields: string[] }> = {
   describe: { label: 'Describe', task: 'Describe what you see in 2–4 plain sentences: subject, setting, light and colours.', fields: ['description'] },
@@ -146,6 +152,8 @@ export interface GeneratePlan {
   call: PlanCall;
   /** Wired-but-empty inputs, missing picture for Nano Banana 3, nothing to say, too many runs… Run stays off. */
   blockers: string[];
+  /** R12 fix C5: wire ids of the wired-but-empty inputs (the input list marks them — never match wording). */
+  emptyInputs: string[];
   /** Shown, never blocking: "uses 1 of 4", pictures over the cap, unfilled {x}. */
   warnings: string[];
   counts: { sets: number; lists: number; count: number; runs: number };
@@ -387,6 +395,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const model: GenerateModel = paramOf<string>(params, 'model') === 'nb3' ? 'nb3' : 'nb2';
   const blockers: string[] = [];
   const warnings: string[] = [];
+  const emptyInputs: string[] = [];
   const by = (port: string) => inputs.filter((i) => i.port === port);
   const label = (i: RunInput) => `“${i.source.title}”`;
   const nodesOf = ctx.graph?.nodes;
@@ -404,6 +413,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
       continue;
     }
     if (empty) {
+      emptyInputs.push(i.edge.id);
       const port = findPort({ type: 'generate', params } as PipelineNode, i.port, 'in')?.label ?? i.port;
       blockers.push(`${port}: ${label(i)} is wired but empty — ${wantsPicture ? 'give it a picture' : wantsText ? 'write or run it' : 'fill it'} first. Nothing was sent.`);
     }
@@ -412,13 +422,32 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   // 2. Text parts.
   const promptInputs = by('prompt');
   // A Prompt's own `{variables}` are filled from the wires into that Prompt (list names stay for the combos below).
+  // R12 P4: its @tags become the tagged cards' words (nested, cycle-safe) — the exact prompt is the unrolled text.
   const wiredFill = (i: RunInput, text: string): string => {
     if (!ctx.graph || !text || i.source.type !== 'prompt') return text;
     const wired = wiredPromptVars(i.source, ctx.graph.nodes, ctx.graph.edges);
-    if (!Object.keys(wired.values).length) return text;
-    return fillTemplate(text, wired.values).text;
+    const unrolled = replaceTags(text, wired.tags);
+    if (!Object.keys(wired.values).length) return unrolled;
+    return fillTemplate(unrolled, wired.values).text;
   };
   const promptTexts = promptInputs.map((i) => wiredFill(i, payloadOf(i).text)).filter(Boolean);
+  // R12 fix L10: a Prompt `{variable}` with no wire and no list would reach the model as literal braces — block.
+  // R12 fix (missing-card tags): a tag to a deleted card is skipped when sent — say so before the run.
+  const emptyPromptVars = new Set<string>();
+  if (ctx.graph) {
+    for (const i of promptInputs) {
+      if (i.source.type !== 'prompt') continue;
+      const own = promptPayload(i.source, i.variant);
+      const filled = wiredPromptVars(i.source, ctx.graph.nodes, ctx.graph.edges).values;
+      const empty = own.variables.filter((v) => !filled[v]?.trim());
+      empty.forEach((v) => emptyPromptVars.add(v));
+      if (empty.length) {
+        blockers.push(`Prompt: ${empty.map((v) => `{${v}}`).join(' ')} in ${label(i)} ${empty.length === 1 ? 'is' : 'are'} empty — wire text into ${empty.length === 1 ? 'it' : 'them'} or give ${empty.length === 1 ? 'it' : 'them'} a list. Nothing was sent.`);
+      }
+      const ghosts = missingTagIds(promptBrief(i.source), ctx.graph.nodes).length;
+      if (ghosts) warnings.push(`${label(i)} has ${ghosts} tag${ghosts === 1 ? '' : 's'} to a card that no longer exists — nothing is sent for ${ghosts === 1 ? 'it' : 'them'}.`);
+    }
+  }
   const negativeOf = (i: RunInput) => (i.source.type === 'prompt' ? promptPayload(i.source, i.variant).negative : str(i.variant?.meta?.negative)).trim();
   const negatives = promptInputs.map((i) => wiredFill(i, negativeOf(i))).filter(Boolean);
   const lists: Record<string, string[]> = {};
@@ -509,7 +538,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const itemRegions = items0.map((it) => regionsFit(it.v));
   const masked = canMask && itemRegions.some(Boolean);
   const call: PlanCall = mode === 'text'
-    ? { route: 'generate', kind: 'text', model: TEXT_MODEL.apiModel, masked: false }
+    ? { route: 'generate', kind: 'text', model: textModelOf(params), masked: false }  // R12 LK4: params.textModel
     : model === 'nb3'
       ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked }  // any item masked (see PlanItem.masked)
       : { route: 'generate', kind: hasBase ? 'image-edit' : 'image', model: GENERATE_MODELS.nb2.apiModel, aspectRatio, imageSize: sizeParam, masked: false };
@@ -693,7 +722,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   });
   const allPics = (items0[0]?.v ? 1 : 0) + fixed.length;
   if (allPics > cap) warnings.push(`Only the first ${cap} pictures are sent per run (${allPics} wired).`);
-  const unfilled = [...new Set([...(items[0]?.prompt ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1]))];
+  const unfilled = [...new Set([...(items[0]?.prompt ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].filter((u) => !emptyPromptVars.has(u));
   if (unfilled.length) warnings.push(`Unfilled ${unfilled.map((u) => `{${u}}`).join(' ')} in the prompt — sent as written.`);
   if (ctx.hasKey === false) blockers.push('Add your Google API key in Settings → AI Provider first.');
 
@@ -707,7 +736,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     : saveTo === 'subfolder' ? `a sub-folder “${str(params.subfolder).trim() || 'generated'}” beside the picture`
     : `${ctx.project || 'project'}/Generated${sub ? ` · saved as ${sub}-… (folders: W11)` : ''}`;
   return {
-    mode, model, modelLabel: mode === 'text' ? TEXT_MODEL.label : GENERATE_MODELS[model].label, call, blockers, warnings,
+    mode, model, modelLabel: mode === 'text' ? textModelLabel(params) : GENERATE_MODELS[model].label, call, blockers, emptyInputs, warnings,
     counts: { sets, lists: combos.length, count, runs },
     formula: `${sets} × ${combos.length} × ${count} = ${runs} run${runs === 1 ? '' : 's'}`,
     items, usdPerRun: items[0]?.usd ?? 0, usdTotal,

@@ -484,29 +484,51 @@ export function isSnug(nodes: readonly PipelineNode[], groupId: string, slack = 
 }
 
 /**
- * Folds / unfolds a group AND refits every group above it that was snug before (innermost
- * first, stopping at the first loose one): a parent that hugged its open subgroup hugs its deck
- * after the fold, and vice versa. A loosely framed parent (the user's own frame) is left alone.
- * Only the ancestors' own frames change (sibling subgroups keep theirs). One array back → one
- * store write → one undo step. Same array back when nothing changes.
+ * Applies `change` to one group and then refits every group ABOVE it that hugged it before
+ * (innermost first, stopping at the first loosely framed one — the user's own frame is left
+ * alone): a parent that hugged its subgroup still hugs it after a fold, fit or arrangement, with
+ * no gap where the subgroup's old size used to be. Only the ancestors' own frames change (sibling
+ * subgroups keep theirs). One array back → one store write → one undo step; the same array back
+ * when `change` changes nothing. Shared by fold, Fit frame to cards (groupHeader.ts) and Arrange.
  */
-export function foldGroupAndRefit(nodes: PipelineNode[], groupId: string, collapsed: boolean): PipelineNode[] {
-  const before = groupTree(nodes);
-  const me = before.find((e) => e.id === groupId);
-  if (!me) return nodes;
-  const ancestors: string[] = [];
-  for (let p = me.parentId; p; p = before.find((e) => e.id === p)?.parentId ?? null) ancestors.push(p);
-  const snug: string[] = [];
-  for (const id of ancestors) { if (!isSnug(nodes, id)) break; snug.push(id); }
-  let next = setGroupCollapsed(nodes, groupId, collapsed);
+export function changeGroupAndRefitAncestors(
+  nodes: PipelineNode[],
+  groupId: string,
+  change: (nodes: PipelineNode[]) => PipelineNode[],
+): PipelineNode[] {
+  const treeBefore = groupTree(nodes);
+  const target = treeBefore.find((entry) => entry.id === groupId);
+  if (!target) return nodes;
+  const snugAncestorIds: string[] = [];
+  for (let parentId = target.parentId; parentId; parentId = treeBefore.find((entry) => entry.id === parentId)?.parentId ?? null) {
+    if (!isSnug(nodes, parentId)) break;
+    snugAncestorIds.push(parentId);
+  }
+  let next = change(nodes);
   if (next === nodes) return nodes;
-  for (const id of snug) {
+  for (const ancestorId of snugAncestorIds) {
     const tree = groupTree(next);
-    const e = tree.find((t) => t.id === id);
-    const tight = e && tightAround(tree, new Map(next.map((n) => [n.id, n])), e);
-    if (tight) next = patchGroup(next, id, (g) => (sameRect(g.frame, tight) ? g : { ...g, frame: tight }));
+    const ancestor = tree.find((entry) => entry.id === ancestorId);
+    const tight = ancestor && tightAround(tree, new Map(next.map((node) => [node.id, node])), ancestor);
+    if (tight) next = patchGroup(next, ancestorId, (group) => (sameRect(group.frame, tight) ? group : { ...group, frame: tight }));
   }
   return next;
+}
+
+/** Folds / unfolds a group and refits the snug groups above it (one undo step). */
+export function foldGroupAndRefit(nodes: PipelineNode[], groupId: string, collapsed: boolean): PipelineNode[] {
+  return changeGroupAndRefitAncestors(nodes, groupId, (current) => setGroupCollapsed(current, groupId, collapsed));
+}
+
+/**
+ * "Arrange cards": lays the group out as a row / column / grid (or records free placement) and
+ * refits the snug groups above it (one undo step). Choosing free placement on a group that is
+ * already free changes nothing (same array back, no undo step).
+ */
+export function arrangeGroupAndRefit(nodes: PipelineNode[], groupId: string, layout: GroupLayout): PipelineNode[] {
+  const currentLayout = groupInfo(nodes, groupId)?.layout ?? 'free';
+  if (layout === 'free' && currentLayout === 'free') return nodes;
+  return changeGroupAndRefitAncestors(nodes, groupId, (current) => layoutGroup(current, groupId, layout));
 }
 
 /** The outermost FOLDED group the node is hidden in (wires end on that plate), if any. */

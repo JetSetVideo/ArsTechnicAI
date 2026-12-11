@@ -28,6 +28,26 @@ export function isPictureFile(file: File): boolean {
   return file.type.startsWith('image/') || PICTURE_EXT.test(file.name);
 }
 
+/** Uppercase format token for an imported asset (JPG, PNG, WEBP…). */
+export function assetFormatLabel(name?: string | null, imageUrl?: string | null): string | null {
+  const fromName = String(name || '').match(/\.([a-z0-9]+)(?:\?|#|$)/i);
+  if (fromName) {
+    const ext = fromName[1].toLowerCase();
+    return ext === 'jpeg' ? 'JPG' : ext.toUpperCase();
+  }
+  const data = String(imageUrl || '').match(/^data:image\/([a-z0-9+.-]+)/i);
+  if (data) {
+    const kind = data[1].toLowerCase().replace('jpeg', 'jpg');
+    return kind.toUpperCase();
+  }
+  const path = String(imageUrl || '').match(/\.([a-z0-9]+)(?:\?|#|$)/i);
+  if (path) {
+    const ext = path[1].toLowerCase();
+    return ext === 'jpeg' ? 'JPG' : ext.toUpperCase();
+  }
+  return null;
+}
+
 /** Folder order: path, then natural number order (IMG_2 before IMG_10). */
 export function sortPictureFiles(files: File[]): File[] {
   const key = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
@@ -73,7 +93,17 @@ export function addPicturesToNode(nodeId: string, pictures: (ImportedPicture & {
     });
   }
   const first = pictures[0];
-  if (first) store.setParam(nodeId, 'file', first.url);
+  if (first) {
+    store.setParam(nodeId, 'file', first.url);
+    const node = store.nodes.find((n) => n.id === nodeId);
+    // Stamp the catalog Import title with the active asset extension (e.g. Import .png).
+    if (node && isImportPictureNode(node.type)) {
+      const format = assetFormatLabel(first.name, first.url);
+      if (format && (!node.title || /^Import(\s|\.|$)/i.test(node.title) || node.title === 'Import Image' || node.title === 'Import References')) {
+        store.renameNode(nodeId, `Import .${format.toLowerCase()}`);
+      }
+    }
+  }
 }
 
 // ── Picker bridge: the card / inspector call requestImport from a click ─────

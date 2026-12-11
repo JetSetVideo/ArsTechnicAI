@@ -23,6 +23,7 @@ import { LaneFrames, LaneCycles } from './flow/LaneFrames';
 import { GroupPlates } from './flow/GroupPlates';
 import { EdgeLayer } from './flow/EdgeLayer';
 import { LinkWheelOverlay } from './flow/LinkWheelOverlay';
+import { PendingWireHint } from './flow/PendingWireHint';
 import { useProjectLifecycle } from './flow/useProjectLifecycle';
 import { useViewGlide } from './flow/useViewGlide';
 import { useCanvasSelection } from './flow/useCanvasSelection';
@@ -31,7 +32,14 @@ import { useWireDrag } from './flow/useWireDrag';
 import { useCanvasModel } from './flow/useCanvasModel';
 import { canvasKeyHandler, useCanvasDrop, useDoubleClickZoom, useSpaceKey } from './flow/useCanvasInput';
 import { useEscapeAll, useMoveToStage } from './flow/useCanvasActions';
+import { announce, focusCanvas, focusCard, useCanvasAnnouncer } from './flow/canvasAnnouncer';
+import { opensWheelFromKeyboard } from '@/lib/pipeline/wireGesture';
+import { selectionMessage } from '@/lib/pipeline/selectionAnnounce';
+import { knownStage } from '@/lib/pipeline/stageGuard';
+import { displayTitle } from '@/lib/pipeline/nodeDisplay';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import styles from './WorkshopFlow.module.css';
+import wireStyles from './flow/WireGesture.module.css';
 
 /** In-canvas panels: they scroll themselves and never zoom with the canvas. */
 const CANVAS_OVERLAYS = '[data-canvas-overlay]';
@@ -55,12 +63,12 @@ export const WorkshopFlow: React.FC = () => {
   const draggingId = usePipelineStore((s) => s.draggingId);
   const dragInsertIndex = usePipelineStore((s) => s.dragInsertIndex);
   const dragOverStage = usePipelineStore((s) => s.dragOverStage);
-  const { setViewport, select, cancelEdge, groups, toggleGroupCollapsed, closeStage } = usePipelineStore.getState();
+  const { setViewport, select, groups, toggleGroupCollapsed, closeStage } = usePipelineStore.getState();
   const settings = useSettingsStore((s) => s.settings);
   const currentProject = useUserStore((s) => s.currentProject);
   const apiKey = settings.aiProvider.apiKeys?.GOOGLE_IMAGEN || settings.aiProvider.apiKey || '';
   const stageColor = useCallback(
-    (stage: PipelineStageId) => settings.appearance?.stageLaneColors?.[stage] || STAGES[stage].color,
+    (stage: PipelineStageId) => settings.appearance?.stageLaneColors?.[stage] || STAGES[knownStage(stage)].color,
     [settings.appearance?.stageLaneColors],
   );
 
@@ -87,7 +95,7 @@ export const WorkshopFlow: React.FC = () => {
   const sel = useCanvasSelection({ canvasRef, nodes, selectedId, viewport, selecting: marqueeOn, focusElements: view.focusElements });
   const marquee = useMarquee({
     canvasRef, spaceRef, toScene, setViewport, pickedRef: sel.pickedRef, setPicked: sel.setPicked,
-    closeLinkWheel: wire.closeLinkWheel,
+    onEmptyPress: wire.pressEmptyCanvas,
     onMarqueeStart: (additive) => {
       sel.setSelectedClusterId(null);
       sel.setSelectedLane(null);
@@ -100,8 +108,7 @@ export const WorkshopFlow: React.FC = () => {
   if (marqueeOn !== marquee.selecting) setMarqueeOn(marquee.selecting);
 
   useEscapeAll(() => {
-    cancelEdge();
-    wire.closeLinkWheel();
+    wire.dropWire();
     sel.setSelectedClusterId(null);
     sel.setSelectedLane(null);
     sel.setPicked([]);
@@ -121,7 +128,18 @@ export const WorkshopFlow: React.FC = () => {
 
   // Add node menu: a free card beside the selected node (or mid-view), never into a stage lane,
   // never under the inspector; the view glides to it if it still lands off-screen.
+  // R12 W3: with a wire pending (or held by the link wheel) the card lands at the wire's end, linked.
+  const { addOnPendingWire } = wire;
   const addNodeHere = useCallback((type: string) => {
+    const typeTitle = PIPELINE_NODE_DEFS[type]?.title ?? type;
+    const linked = addOnPendingWire(type);
+    if (linked.status === 'linked') {
+      view.revealNode(linked.id);
+      // R12 fix A3/A9: focus lands on the new card and the canvas says what happened.
+      focusCard(canvasRef.current, linked.id);
+      announce(`Added ${typeTitle} card, linked to the wire`);
+      return;
+    }
     const store = usePipelineStore.getState();
     const root = canvasRef.current;
     const cards = root ? [...root.querySelectorAll<HTMLElement>('[data-node][data-node-id]')] : [];
@@ -130,13 +148,61 @@ export const WorkshopFlow: React.FC = () => {
     const anchor = anchorEl ? view.sceneBoundsOf([anchorEl]) : null;
     const at = newNodeSpot({ taken, size: { w: NODE_W, h: NODE_H }, view: view.visibleSceneBox(true), anchor });
     const node = store.addNode(type, { at });
-    if (node) view.revealNode(node.id);
-  }, [view]);
+    if (!node) return;
+    view.revealNode(node.id);
+    focusCard(canvasRef.current, node.id);
+    announce(`Added ${typeTitle} card`);
+  }, [view, addOnPendingWire]);
 
   const handleDrop = useCanvasDrop(toScene);
   const dbl = useDoubleClickZoom(canvasRef, settings.appearance?.doubleClickMs, view.focusElements);
   const fitWhole = () => { view.fitView(); view.setViewFitted(true); };
-  const onCanvasKey = canvasKeyHandler(setViewport, view.zoomFromCentre, fitWhole);
+  const panZoomKey = canvasKeyHandler(setViewport, view.zoomFromCentre, fitWhole);
+  // R12 fix A1: with a wire pending, Enter / Space / Shift+F10 / the menu key on the canvas = "click empty space".
+  const onCanvasKey = (event: React.KeyboardEvent) => {
+    if (event.target === event.currentTarget && opensWheelFromKeyboard(event) && wire.openWheelFromKeyboard()) {
+      event.preventDefault();
+      return;
+    }
+    panZoomKey(event);
+  };
+
+  // R12 fix A5: selection changes are announced (inspector + Run target follow the selection).
+  const selectedNode = sel.selectedNode;
+  const pickedCount = sel.picked.length;
+  const selectionSentence = selectionMessage(
+    selectedNode ? { title: displayTitle(selectedNode), typeTitle: PIPELINE_NODE_DEFS[selectedNode.type]?.title ?? selectedNode.type } : null,
+    pickedCount,
+  );
+  React.useEffect(() => {
+    if (selectionSentence) announce(selectionSentence);
+  }, [selectionSentence]);
+  const liveMessage = useCanvasAnnouncer((s) => s.message);
+  const liveSerial = useCanvasAnnouncer((s) => s.serial);
+
+  // R12 fix A4: the canvas box never scrolls (focus moving to a card below the fold used to scroll it and shift the
+  // whole layout); keyboard focus entering a card reveals it by panning the view instead.
+  const lastPointerAt = React.useRef(0);
+  React.useEffect(() => {
+    const root = canvasRef.current;
+    if (!root) return;
+    const unscroll = () => { if (root.scrollTop !== 0 || root.scrollLeft !== 0) { root.scrollTop = 0; root.scrollLeft = 0; } };
+    const notePointer = () => { lastPointerAt.current = performance.now(); };
+    const reveal = (event: FocusEvent) => {
+      unscroll();
+      if (performance.now() - lastPointerAt.current < 400) return;
+      const card = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-node][data-node-id]');
+      if (card?.dataset.nodeId) view.revealNode(card.dataset.nodeId);
+    };
+    root.addEventListener('scroll', unscroll);
+    root.addEventListener('pointerdown', notePointer, true);
+    root.addEventListener('focusin', reveal);
+    return () => {
+      root.removeEventListener('scroll', unscroll);
+      root.removeEventListener('pointerdown', notePointer, true);
+      root.removeEventListener('focusin', reveal);
+    };
+  }, [view]);
 
   React.useEffect(() => {
     if (!fitAfterOpen.current || nodes.length === 0) return;
@@ -153,6 +219,7 @@ export const WorkshopFlow: React.FC = () => {
       <CanvasToolbar
         apiKey={apiKey}
         nodeCount={nodes.length}
+        selectedIds={sel.pickedOrSelected}
         zoom={viewport.zoom}
         undoShortcut={settings.shortcuts?.undo ?? 'mod+z'}
         viewFitted={view.viewFitted}
@@ -188,12 +255,7 @@ export const WorkshopFlow: React.FC = () => {
           onPointerMove={marquee.onPointerMove}
           onPointerUp={marquee.onPointerUp}
           onPointerCancel={marquee.cancel}
-          onContextMenu={(event) => {
-            if (!pendingEdge && !wire.linkWheel) return;
-            event.preventDefault();
-            cancelEdge();
-            wire.closeLinkWheel();
-          }}
+          onContextMenu={wire.onContextMenu}
           onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
           onDrop={(e) => void handleDrop(e)}
         >
@@ -227,7 +289,6 @@ export const WorkshopFlow: React.FC = () => {
               clusters={model.clusters}
               nodes={nodes}
               zoom={viewport.zoom}
-              apiKey={apiKey}
               selectedClusterId={sel.selectedClusterId}
               stageColor={stageColor}
               onSelect={(cluster) => sel.selectOnly({ cluster })}
@@ -247,8 +308,7 @@ export const WorkshopFlow: React.FC = () => {
               collapsedNodeIds={model.collapsedNodeIds}
               collapsedWiring={model.collapsedWiring}
               laneHeights={model.laneHeights}
-              pendingStart={wire.pendingStart}
-              mouse={wire.mouse}
+              pendingWire={wire.drawnWire}
             />
             <LaneCycles laneGroups={laneGroups} laneHeights={model.laneHeights} collapsedWiring={model.collapsedWiring} />
 
@@ -291,9 +351,13 @@ export const WorkshopFlow: React.FC = () => {
               size={settings.appearance?.groupWheelSize ?? 280}
               colorOf={stageColor}
               onClose={wire.closeLinkWheel}
-              onSpawned={view.revealNode}
+              onDeleteWire={() => { wire.dropWire(); focusCanvas(canvasRef.current); }}
+              onSpawned={(id) => { view.revealNode(id); focusCard(canvasRef.current, id); }}
             />
           )}
+          <PendingWireHint canvasRef={canvasRef} wire={wire.drawnWire} viewport={viewport} />
+          {/* A trailing no-break space toggles so the same sentence twice is read twice. */}
+          <div className={wireStyles.srOnly} role="status" aria-live="polite" data-canvas-live>{liveMessage}{liveSerial % 2 ? '\u00a0' : ''}</div>
 
           {/* Groups carry their tools in their own header (GroupPlates → GroupToolbar), not here. */}
           {sel.barAnchor && !marquee.selecting && !draggingId && (selectionMode === 'nodes' || selectionMode === 'lane') && (

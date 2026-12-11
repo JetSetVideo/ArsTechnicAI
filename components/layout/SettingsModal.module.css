@@ -405,3 +405,9 @@
     flex-direction: column;
   }
 }
+
+/* AI Models tab (round 10) */
+.connection { margin: 4px 0 16px; }
+.connGrid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.connField { display: flex; flex-direction: column; gap: 4px; font-size: 0.6875rem; color: var(--text-muted); min-width: 0; }
+@media (max-width: 900px) { .connGrid { grid-template-columns: 1fr; } }

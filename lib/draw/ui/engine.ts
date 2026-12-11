@@ -7,19 +7,41 @@
  */
 import type {
   BrushParams, DrawDoc, Layer, Point, RasterLayer, Rect, Selection, StrokeInput, SurfaceStore, TextLayer,
+  VectorShape, VectorShapeForm,
 } from '../types';
 import type { History, PixelPatch } from '../doc/history';
 import type { TextRenderer } from '../doc/composite';
+import { booleanRaster, normalizeShapeBox, paintVectorShape, shapeBounds, type BooleanOp } from '../doc/shapes';
 import { mods } from './modules';
 
-export type ToolId = 'brush' | 'eraser' | 'smudge' | 'fill' | 'eyedropper' | 'move' | 'rect' | 'ellipse' | 'lasso' | 'text' | 'hand';
+export type ToolId = 'brush' | 'eraser' | 'smudge' | 'fill' | 'eyedropper' | 'move' | 'marquee' | 'lasso' | 'cut' | 'shape' | 'text' | 'hand';
 export type PaintTool = 'brush' | 'eraser' | 'smudge';
+export type MarqueeKind = 'rect' | 'ellipse';
+export type { BooleanOp, VectorShapeForm };
 export interface ViewState { zoom: number; panX: number; panY: number }
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+/**
+ * A host overlay (workshop AssetLayer) converted into the studio doc on first open, so one editor owns it.
+ * Geometry is normalised 0..1 like the workshop's; `fontSize` is a fraction of the picture height.
+ */
+export interface LegacyLayer {
+  id: string; name: string;
+  kind: 'text' | 'image' | 'shape' | 'draw';
+  x: number; y: number; w: number; h: number; opacity?: number; visible?: boolean;
+  text?: string; fontSize?: number; color?: string;
+  image?: string;
+  shape?: 'rect' | 'rectangle' | 'ellipse' | 'arrow' | 'line' | string; fill?: string; stroke?: string; strokeWidth?: number;
+  strokes?: { points: { x: number; y: number }[]; color: string; size: number }[];
+}
 
 export interface StudioInit {
   docId?: string; backgroundImage?: string; width?: number; height?: number; name?: string;
   source?: DrawDoc['source']; background?: string | null; lang?: string;
+  /** Load `docId` as a copy with a new id (host keeps the original until the next Apply). */
+  fork?: boolean;
+  /** Converted into layers when a NEW doc is created (ignored when `docId` loads a saved doc). */
+  legacy?: LegacyLayer[];
 }
 
 interface StrokeState {
@@ -91,6 +113,12 @@ export class StudioEngine {
   error: string | null = null;
 
   tool: ToolId = 'brush';
+  /** Localised name pattern for Cut layers ('Cut {n}' / 'Découpe {n}'), set by the shell. */
+  cutLabel: string | null = null;
+  /** Marquee sub-form (rect / ellipse). */
+  marqueeKind: MarqueeKind = 'rect';
+  /** Drawable shape sub-form (rect / ellipse / arrow). */
+  shapeForm: VectorShapeForm = 'rectangle';
   brushes: Record<PaintTool, BrushParams | null> = { brush: null, eraser: null, smudge: null };
   /** The preset each paint tool started from (for Reset). */
   brushBase: Record<PaintTool, BrushParams | null> = { brush: null, eraser: null, smudge: null };
@@ -99,7 +127,7 @@ export class StudioEngine {
   recentColors: string[] = [];
   view: ViewState = { zoom: 1, panX: 0, panY: 0 };
   editingTextId: string | null = null;
-  /** Layers multi-selected in the panel (⌘/⇧-click) for Group. */
+  /** Layers multi-selected in the panel (⌘/⇧-click) for Group / boolean. */
   picked: string[] = [];
   saveState: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
   saveError: string | null = null;
@@ -148,6 +176,8 @@ export class StudioEngine {
     let surfaces: SurfaceStore | null = null;
     if (o.docId && m.persist) {
       try { const got = await m.persist.loadDoc(o.docId); if (got) { doc = got.doc; surfaces = got.surfaces; } } catch { /* new doc */ }
+      // Work on a copy: autosave never overwrites the doc the host applied, so "Close without applying" really discards.
+      if (doc && o.fork) doc = { ...doc, id: `${doc.id.split('~')[0]}~${Date.now().toString(36)}` };
     }
     if (!doc) {
       doc = m.doc.createDoc({ width: o.width ?? 1600, height: o.height ?? 1000, name: o.name, background: o.background === undefined ? '#ffffff' : o.background, source: o.source ?? { kind: 'new' } });
@@ -161,6 +191,9 @@ export class StudioEngine {
           doc = paint ? m.doc.moveLayer(r.doc, paint.id, { toTop: true }) : r.doc;
           if (paint) doc = withActive(doc, paint.id);
         } catch (e) { this.status = `Import failed: ${e instanceof Error ? e.message : String(e)}`; }
+      }
+      if (o.legacy?.length && surfaces) {
+        try { doc = await this.convertLegacy(doc, surfaces, o.legacy); } catch { /* keep what converted */ }
       }
     }
     this.doc = doc; this.surfaces = surfaces;
@@ -244,6 +277,16 @@ export class StudioEngine {
     }, 1200);
   }
 
+  /** Save the doc right away (Apply stores its id, so it must exist in IndexedDB before the host keeps it). */
+  async saveNow(): Promise<boolean> {
+    const p = mods().persist;
+    if (!p || !this.doc || !this.surfaces) return false;
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    this.flush();
+    try { await p.saveDoc(this.doc, this.surfaces); this.saveState = 'saved'; this.savedAt = Date.now(); this.emit(); return true; }
+    catch (e) { this.saveState = 'error'; this.saveError = e instanceof Error ? e.message : String(e); this.emit(); return false; }
+  }
+
   async exportPng(): Promise<string | null> {
     const c = mods().composite;
     if (!this.doc || !this.surfaces || !c) return null;
@@ -269,6 +312,13 @@ export class StudioEngine {
         ctx.drawImage(s.buffer, l.x, l.y); ctx.restore();
       }
     }
+  }
+
+  /** Adaptive resolution: draw doc `region` at `scale` device px per doc px (crisp text/edges when zoomed in). */
+  renderRegion(ctx: CanvasRenderingContext2D, region: Rect, scale: number): void {
+    const c = mods().composite;
+    if (!c || !this.doc || !this.surfaces) return;
+    c.renderDoc(this.doc, this.surfaces, ctx, { text: this.text, background: true, region, scale, exclude: this.editingTextId ? [this.editingTextId] : undefined });
   }
 
   // ───────────── view ─────────────
@@ -302,8 +352,18 @@ export class StudioEngine {
     this.tool = t; this.status = null; this.emit();
     void import('../../telemetry/w5h').then((w) => w.w5h?.track?.({ name: 'draw.tool', intent: `tool ${t}`, surface: 'drawing-studio' } as never)).catch(() => {});
   }
-  setColor(c: string): void {
+  setMarqueeKind(k: MarqueeKind): void { this.marqueeKind = k; this.tool = 'marquee'; this.emit(); }
+  setShapeForm(f: VectorShapeForm): void { this.shapeForm = f; this.tool = 'shape'; this.emit(); }
+  /** Esc ladder step: clear selection, else drop tool to Move. Returns true if something changed. */
+  dropToolOrSelection(): boolean {
+    if (this.doc?.selection) { this.setSelection(null); return true; }
+    if (this.tool !== 'move') { this.setTool('move'); return true; }
+    return false;
+  }
+  /** `recent: false` while dragging in the colour square (only the colour you land on joins Recent). */
+  setColor(c: string, o?: { recent?: boolean }): void {
     this.color = c;
+    if (o?.recent === false) { this.emit(); return; }
     this.recentColors = [c, ...this.recentColors.filter((x) => x.toLowerCase() !== c.toLowerCase())].slice(0, 12);
     this.emit();
   }
@@ -354,10 +414,18 @@ export class StudioEngine {
     return c;
   }
 
+  /** Drop editable vector metadata once the user paints over a shape layer. */
+  private clearVectorIfAny(id: string): void {
+    const m = mods(); const l = this.layer(id);
+    if (!m.doc || !this.doc || !l || l.kind !== 'raster' || !l.vector) return;
+    this.doc = m.doc.updateLayer(this.doc, id, { vector: undefined } as Partial<Layer>);
+  }
+
   beginStroke(p: StrokeInput): boolean {
     const m = mods(); const why = this.canPaint();
     if (why) { this.status = why; this.emit(); return false; }
     const l = this.activeLayer as RasterLayer; const surfaces = this.surfaces!;
+    this.clearVectorIfAny(l.id);
     const tool = this.paintTool() ?? 'brush';
     let params = this.brushes[tool]!;
     if (tool === 'eraser' && !params.eraser) params = m.brushPresets!.cloneBrush(params, { eraser: true });
@@ -406,6 +474,7 @@ export class StudioEngine {
     const why = this.canPaint();
     if (why && why !== 'brush.missing') { this.status = why; this.emit(); return; }
     const l = this.activeLayer as RasterLayer; if (!l || l.kind !== 'raster' || !this.surfaces || !this.doc) return;
+    this.clearVectorIfAny(l.id);
     const surface = this.surfaces.ensure(l.id, l.width, l.height); const ctx = ctxOf(surface);
     const x0 = Math.floor(pt.x - l.x), y0 = Math.floor(pt.y - l.y);
     if (x0 < 0 || y0 < 0 || x0 >= l.width || y0 >= l.height) return;
@@ -620,9 +689,14 @@ export class StudioEngine {
     const m = mods(); if (!m.doc || !this.doc) return null;
     if (this.editingTextId) this.endTextEdit();
     this.flush();
-    const style = m.textPresets?.DEFAULT_TEXT_STYLE;
-    const size = style?.size ?? 48;
-    const w = Math.max(160, Math.min(560, this.doc.width - pt.x - 8));
+    const base = m.textPresets?.DEFAULT_TEXT_STYLE;
+    // Zoom-relative: new text reads ~30 screen px at any zoom (zoomed in → finer doc size, zoomed out → bigger).
+    const z = this.view.zoom || 1;
+    const size = Math.max(1, Math.round(Math.min(this.doc.height / 3, 30 / z)));
+    // Clicking outside the paper starts the text on its nearest edge, never off the document.
+    pt = { x: Math.min(Math.max(0, pt.x), Math.max(0, this.doc.width - size * 3)), y: Math.min(Math.max(0, pt.y), Math.max(0, this.doc.height - size * 1.5)) };
+    const style = base ? { ...base, size } : undefined;
+    const w = Math.max(size * 3, Math.min(Math.round(320 / z), this.doc.width - pt.x - 8));
     const before = this.doc;
     const active = this.activeLayer;
     const r = m.doc.addLayer(this.doc, 'text', {
@@ -669,6 +743,254 @@ export class StudioEngine {
   cancelTextEdit(): void {
     if (this.textBefore) this.doc = this.textBefore;
     this.editingTextId = null; this.textBefore = null; this.emit(true);
+  }
+
+  /** Resize text wrap box (document px). Corner fit uses measureTextLayer. */
+  resizeTextBox(id: string, box: Rect, label = 'Resize text'): void {
+    const m = mods(); const l = this.layer(id);
+    if (!m.doc || !this.doc || !l || l.kind !== 'text') return;
+    const next = { x: Math.round(box.x), y: Math.round(box.y), w: Math.max(24, Math.round(box.w)), h: Math.max(16, Math.round(box.h)) };
+    if (this.editingTextId === id) {
+      this.doc = m.doc.updateLayer(this.doc, id, { box: next } as Partial<Layer>);
+      this.emit(true);
+      return;
+    }
+    this.live(label, (d) => m.doc!.updateLayer(d, id, { box: next } as Partial<Layer>));
+  }
+  fitTextBox(id: string): void {
+    const m = mods(); const l = this.layer(id) as TextLayer | null;
+    if (!m.doc || !m.textRender || !this.doc || !l || l.kind !== 'text') return;
+    try {
+      const r = m.textRender.measureTextLayer(l);
+      if (!r || r.w < 1 || r.h < 1) return;
+      const box = { x: Math.round(r.x), y: Math.round(r.y), w: Math.max(24, Math.round(r.w + 4)), h: Math.max(16, Math.round(r.h + 4)) };
+      this.resizeTextBox(id, box, 'Fit text box');
+      this.flush();
+    } catch { /* keep */ }
+  }
+
+  // ───────────── shapes ─────────────
+  private paintVectorLayer(id: string, v: VectorShape): void {
+    if (!this.surfaces || !this.doc) return;
+    const bounds = shapeBounds(v);
+    const x = Math.max(0, Math.floor(bounds.x));
+    const y = Math.max(0, Math.floor(bounds.y));
+    const w = Math.max(1, Math.ceil(bounds.x + bounds.w) - x);
+    const h = Math.max(1, Math.ceil(bounds.y + bounds.h) - y);
+    const surface = this.surfaces.ensure(id, w, h);
+    const ctx = ctxOf(surface);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    paintVectorShape(ctx, v, x, y);
+    const m = mods();
+    if (m.doc) {
+      this.doc = m.doc.updateLayer(this.doc, id, { x, y, width: w, height: h, vector: v } as Partial<Layer>);
+    }
+  }
+  commitShape(form: VectorShapeForm, a: Point, b: Point, shift = false): string | null {
+    const m = mods(); if (!m.doc || !this.doc || !this.surfaces) return null;
+    this.flush();
+    const box = normalizeShapeBox(form, a, b, shift);
+    if (form !== 'arrow' && (box.w < 2 || box.h < 2)) return null;
+    if (form === 'arrow' && Math.hypot(box.w, box.h) < 4) return null;
+    const v: VectorShape = {
+      form, box,
+      fill: form === 'arrow' ? 'transparent' : this.color,
+      stroke: this.color,
+      strokeWidth: form === 'arrow' ? 4 : 2,
+    };
+    const name = form === 'arrow' ? 'Arrow' : form === 'ellipse' ? 'Ellipse' : 'Rectangle';
+    const before = this.doc;
+    const active = this.activeLayer;
+    const r = m.doc.addLayer(this.doc, 'raster', {
+      name, x: 0, y: 0, width: 1, height: 1, vector: v,
+      origin: { by: 'user', at: Date.now() },
+    } as never, active ? { above: active.id } : undefined);
+    this.doc = withActive(r.doc, r.layer.id);
+    this.paintVectorLayer(r.layer.id, v);
+    const after = this.doc; this.doc = before;
+    this.commit(after!, `Add ${name.toLowerCase()}`);
+    return r.layer.id;
+  }
+  private reshapeStart: { before: DrawDoc; id: string; beforePixels: ImageData | null; beforeRect: Rect } | null = null;
+  beginReshape(id: string): boolean {
+    const l = this.layer(id);
+    if (!this.doc || !this.surfaces || !l || l.kind !== 'raster' || !l.vector) return false;
+    this.flush();
+    const rect = { x: 0, y: 0, w: l.width, h: l.height };
+    const beforePixels = this.surfaces.read(id, rect);
+    this.reshapeStart = { before: this.doc, id, beforePixels, beforeRect: rect };
+    return true;
+  }
+  updateVectorShape(id: string, box: Rect, shift = false): void {
+    const m = mods(); const l = this.layer(id);
+    if (!m.doc || !this.doc || !this.surfaces || !l || l.kind !== 'raster' || !l.vector) return;
+    if (!this.reshapeStart || this.reshapeStart.id !== id) this.beginReshape(id);
+    const form = l.vector.form;
+    const nextBox = form === 'arrow' ? box : normalizeShapeBox(form, { x: box.x, y: box.y }, { x: box.x + box.w, y: box.y + box.h }, shift);
+    const v: VectorShape = { ...l.vector, box: nextBox };
+    const bounds = shapeBounds(v);
+    const x = Math.max(0, Math.floor(bounds.x));
+    const y = Math.max(0, Math.floor(bounds.y));
+    const w = Math.max(1, Math.ceil(bounds.x + bounds.w) - x);
+    const h = Math.max(1, Math.ceil(bounds.y + bounds.h) - y);
+    const surface = this.surfaces.ensure(id, w, h);
+    const ctx = ctxOf(surface);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    paintVectorShape(ctx, v, x, y);
+    this.doc = m.doc.updateLayer(this.doc, id, { x, y, width: w, height: h, vector: v } as Partial<Layer>);
+    this.emit(true);
+  }
+  endReshape(): void {
+    const s = this.reshapeStart; this.reshapeStart = null;
+    if (!s || !this.doc || !this.surfaces || s.before === this.doc) return;
+    const l = this.layer(s.id) as RasterLayer | null;
+    const afterRect = l ? { x: 0, y: 0, w: l.width, h: l.height } : s.beforeRect;
+    const after = l ? this.surfaces.read(s.id, afterRect) : null;
+    const patches: PixelPatch[] = [];
+    // Full-layer replace: write empty-before for new size when dimensions changed.
+    if (s.beforePixels && after && s.beforeRect.w === afterRect.w && s.beforeRect.h === afterRect.h) {
+      patches.push({ id: s.id, rect: afterRect, before: s.beforePixels, after });
+    }
+    const afterDoc = this.doc;
+    this.doc = s.before;
+    this.commit(afterDoc, 'Reshape', patches.length ? patches : undefined);
+  }
+
+  // ───────────── import + boolean ─────────────
+  async importImageFile(file: File): Promise<string | null> {
+    const m = mods(); if (!m.persist || !this.doc || !this.surfaces) return null;
+    const url = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+    this.flush();
+    const before = this.doc;
+    try {
+      const out = await m.persist.importImageAsLayer(this.doc, this.surfaces, url, { name: file.name.replace(/\.[^.]+$/, '') || 'Image', fit: 'contain' });
+      this.doc = before;
+      this.commit(out.doc, 'Import image');
+      return out.layerId;
+    } catch (e) {
+      this.status = e instanceof Error ? e.message : String(e);
+      this.emit();
+      return null;
+    }
+  }
+  /** Workshop overlays → studio layers (text stays editable text, shapes stay reshapeable vectors). */
+  private async convertLegacy(doc: DrawDoc, surfaces: SurfaceStore, list: LegacyLayer[]): Promise<DrawDoc> {
+    const m = mods(); if (!m.doc) return doc;
+    const W = doc.width, H = doc.height;
+    const paint = doc.layers.find((l) => l.kind === 'raster' && l.name !== 'Background image');
+    let d = doc;
+    const rect = (l: LegacyLayer) => ({ x: Math.round(l.x * W), y: Math.round(l.y * H), w: Math.max(1, Math.round(l.w * W)), h: Math.max(1, Math.round(l.h * H)) });
+    const base = (l: LegacyLayer) => ({ name: l.name || l.kind, opacity: l.opacity ?? 1, visible: l.visible !== false, origin: { by: 'user', at: Date.now() } });
+    for (const l of list) {
+      const r = rect(l);
+      if (l.kind === 'text') {
+        const style = { ...(m.textPresets?.DEFAULT_TEXT_STYLE ?? {}), size: Math.max(6, Math.round((l.fontSize ?? 0.06) * H)), color: l.color ?? '#ffffff', weight: 700 };
+        d = m.doc.addLayer(d, 'text', { ...base(l), text: l.text ?? '', lang: this.textLang, box: r, style } as never, undefined).doc;
+      } else if (l.kind === 'image' && l.image) {
+        const img = await new Promise<HTMLImageElement | null>((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = l.image!; });
+        if (!img) continue;
+        const a = m.doc.addLayer(d, 'raster', { ...base(l), x: r.x, y: r.y, width: r.w, height: r.h } as never, undefined);
+        d = a.doc; ctxOf(surfaces.ensure(a.layer.id, r.w, r.h)).drawImage(img, 0, 0, r.w, r.h);
+      } else if (l.kind === 'shape') {
+        const form: VectorShapeForm = l.shape === 'ellipse' ? 'ellipse' : l.shape === 'arrow' || l.shape === 'line' ? 'arrow' : 'rectangle';
+        const box = form === 'arrow' ? r : r;
+        const v: VectorShape = { form, box, fill: form === 'arrow' ? 'transparent' : (l.fill ?? 'transparent'), stroke: l.stroke ?? '#ffffff', strokeWidth: Math.max(1, Math.round((l.strokeWidth ?? 3) * W / 1024)) };
+        const b = shapeBounds(v);
+        const x = Math.max(0, Math.floor(b.x)), y = Math.max(0, Math.floor(b.y));
+        const w = Math.max(1, Math.ceil(b.x + b.w) - x), h = Math.max(1, Math.ceil(b.y + b.h) - y);
+        const a = m.doc.addLayer(d, 'raster', { ...base(l), x, y, width: w, height: h, vector: v } as never, undefined);
+        d = a.doc; paintVectorShape(ctxOf(surfaces.ensure(a.layer.id, w, h)), v, x, y);
+      } else if (l.kind === 'draw' && l.strokes?.length) {
+        const a = m.doc.addLayer(d, 'raster', { ...base(l), x: 0, y: 0, width: W, height: H } as never, undefined);
+        d = a.doc; const ctx = ctxOf(surfaces.ensure(a.layer.id, W, H));
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (const s of l.strokes) {
+          if (s.points.length < 1) continue;
+          ctx.strokeStyle = s.color; ctx.lineWidth = Math.max(1, s.size * W);
+          ctx.beginPath(); ctx.moveTo(s.points[0].x * W, s.points[0].y * H);
+          for (const p of s.points.slice(1)) ctx.lineTo(p.x * W, p.y * H);
+          ctx.stroke();
+        }
+      }
+    }
+    // Keep the empty paint layer on top and active, like a fresh doc.
+    if (paint && d !== doc) { d = m.doc.moveLayer(d, paint.id, { toTop: true }); d = withActive(d, paint.id); }
+    return d;
+  }
+
+  /**
+   * Cut tool: the pixels inside a freehand outline (doc px) leave their layer for a new layer.
+   * Target = the active pixel layer when it has pixels there, else the top visible pixel layer that does.
+   */
+  cutOutline(pts: Point[]): string | null {
+    const m = mods(); const sm = m.selection;
+    if (!sm || !m.doc || !this.doc || !this.surfaces || pts.length < 3) return null;
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
+    const x1 = Math.min(this.doc.width, Math.ceil(Math.max(...xs))), y1 = Math.min(this.doc.height, Math.ceil(Math.max(...ys)));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+    const sel: Selection = { kind: 'lasso', bbox: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, polygon: pts.map((p) => ({ x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 })), feather: 0, inverted: false };
+    const hasInk = (l: RasterLayer): boolean => {
+      const ix = Math.max(x0, l.x), iy = Math.max(y0, l.y), ax = Math.min(x1, l.x + l.width), ay = Math.min(y1, l.y + l.height);
+      if (ax <= ix || ay <= iy) return false;
+      const px = this.surfaces!.read(l.id, { x: ix - l.x, y: iy - l.y, w: ax - ix, h: ay - iy });
+      if (!px) return false;
+      const step = Math.max(4, Math.floor(px.data.length / 4 / 20000) * 4);
+      for (let i = 3; i < px.data.length; i += step) if (px.data[i] > 8) return true;
+      return false;
+    };
+    const usable = (l: Layer): l is RasterLayer => l.kind === 'raster' && !!m.doc!.isEffectivelyVisible(this.doc!, l.id) && !m.doc!.isEffectivelyLocked(this.doc!, l.id);
+    const active = this.activeLayer;
+    let target: RasterLayer | null = active && usable(active) && hasInk(active) ? active : null;
+    if (!target) for (let i = this.doc.layers.length - 1; i >= 0; i--) { const l = this.doc.layers[i]; if (usable(l) && hasInk(l)) { target = l; break; } }
+    if (!target) { this.status = 'cut.nothing'; this.emit(); return null; }
+    this.flush();
+    const r = sm.cutToNewLayer(this.doc, this.surfaces, target.id, sel);
+    const base = this.cutLabel ?? 'Cut {n}';
+    const taken = new Set(this.doc.layers.map((l) => l.name));
+    let n = 1; while (taken.has(base.replace('{n}', String(n)))) n++;
+    let named = m.doc.updateLayer(r.doc, r.layerId, { name: base.replace('{n}', String(n)), vector: undefined } as Partial<Layer>);
+    // The source lost pixels: it is no longer the shape its vector describes.
+    if (target.vector) named = m.doc.updateLayer(named, target.id, { vector: undefined } as Partial<Layer>);
+    this.commit(withActive(named, r.layerId), 'Cut to layer', r.pixels);
+    return r.layerId;
+  }
+
+  booleanLayers(op: BooleanOp): string | null {
+    const m = mods(); if (!m.doc || !this.doc || !this.surfaces) return null;
+    // Figma rule: the BOTTOM layer is the base (subtract removes the top one from it), whatever the click order.
+    const order = (id: string) => this.doc!.layers.findIndex((l) => l.id === id);
+    const ids = this.picked.filter((id) => this.layer(id)?.kind === 'raster').slice(0, 2).sort((p, q) => order(p) - order(q));
+    if (ids.length < 2) { this.status = 'layers.booleanNeedTwo'; this.emit(); return null; }
+    const a = this.layer(ids[0]); const b = this.layer(ids[1]);
+    if (!a || !b || a.kind !== 'raster' || b.kind !== 'raster') { this.status = 'layers.booleanNeedTwo'; this.emit(); return null; }
+    const sa = this.surfaces.get(a.id); const sb = this.surfaces.get(b.id);
+    if (!sa || !sb) return null;
+    const result = booleanRaster(sa, a.x, a.y, sb, b.x, b.y, this.doc.width, this.doc.height, op);
+    if (!result) return null;
+    this.flush();
+    const before = this.doc;
+    const r = m.doc.addLayer(this.doc, 'raster', {
+      name: `${op} · ${a.name}+${b.name}`.slice(0, 48),
+      x: result.rect.x, y: result.rect.y, width: result.rect.w, height: result.rect.h,
+      origin: { by: 'user', at: Date.now() },
+    } as never, { above: b.id });
+    const surface = this.surfaces.ensure(r.layer.id, result.rect.w, result.rect.h);
+    ctxOf(surface).drawImage(result.canvas, 0, 0);
+    // Like Figma, the result replaces what you see: the two sources are hidden (kept, so you can bring them back).
+    let next = m.doc.updateLayer(r.doc, a.id, { visible: false } as Partial<Layer>);
+    next = m.doc.updateLayer(next, b.id, { visible: false } as Partial<Layer>);
+    this.doc = before;
+    this.commit(withActive(next, r.layer.id), `Boolean ${op}`);
+    this.picked = [];
+    return r.layer.id;
   }
 }
 

@@ -16,6 +16,9 @@ import type { Plate } from './GroupPlates';
 import type { Wiring } from './LaneFrames';
 import { GroupPorts } from './GroupPorts';
 import styles from '../WorkshopFlow.module.css';
+import wireStyles from './WireGesture.module.css';
+import type { DrawnWire } from './useWireDrag';
+import { backwardWirePath, isBackwardWire } from '@/lib/pipeline/wireRoute';
 
 interface Props {
   nodes: PipelineNode[];
@@ -23,8 +26,8 @@ interface Props {
   collapsedNodeIds: Set<string>;
   collapsedWiring: Map<PipelineStageId, Wiring>;
   laneHeights: Partial<Record<PipelineStageId, number>>;
-  pendingStart: { x: number; y: number } | null;
-  mouse: { x: number; y: number };
+  /** The pending wire (or the one the link wheel holds), drawn dashed with a ring at its free end (R12 W4). */
+  pendingWire: DrawnWire | null;
 }
 
 /**
@@ -33,9 +36,8 @@ interface Props {
  * W8 G5: a wire that crosses group borders is routed through port widgets on each border
  * (lib/pipeline/groupPorts.ts); wires inside one group are drawn as before.
  */
-export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, laneHeights, pendingStart, mouse }: Props) {
+export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, laneHeights, pendingWire }: Props) {
   const edges = usePipelineStore((s) => s.edges);
-  const pendingEdge = usePipelineStore((s) => s.pendingEdge);
   const zoom = usePipelineStore((s) => s.viewport.zoom);
   const preview = useDragPreview();
   const [hot, setHot] = useState<string | null>(null);
@@ -137,6 +139,8 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
   });
   const world: WireWorld = { plates, cards, widgets: ports.widgets, scale };
   const titleOf = (id: string) => clusters.find((c) => c.id === id)?.title ?? 'group';
+  /** Drawn box of a card in scene px (R12 fix NB-06: backward wires go around it). */
+  const boxOf = (node: PipelineNode) => ({ ...nodePosition(node), w: nodeSize(node).w, h: nodeSize(node).h });
 
   return (
     <>
@@ -167,7 +171,10 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
             if (!p1 || !p2) return null;
             const ra = plates.size > 0 && !fromFolded && !toFolded ? regionOf(from) : undefined;
             const rb = plates.size > 0 && !fromFolded && !toFolded ? regionOf(to) : undefined;
-            if (ra !== undefined && ra === rb) {
+            if (!fromFolded && !toFolded && !ra && !rb && isBackwardWire(p1, p2)) {
+              // R12 fix NB-06: a free right → left wire goes around both cards instead of through them.
+              d = backwardWirePath(p1, p2, boxOf(from), boxOf(to));
+            } else if (ra !== undefined && ra === rb) {
               // Both ends in one plate (or both free): the wire stays inside it, around subplates (and cards when
               // it lives in a plate), never out through the border.
               const a: WirePoint = { ...p1, owner: from.id, region: ra };
@@ -193,15 +200,17 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
             </g>
           );
         })}
-        {pendingStart && pendingEdge && (() => {
-          const a = pendingEdge.origin === 'input' ? mouse : pendingStart;
-          const b = pendingEdge.origin === 'input' ? pendingStart : mouse;
+        {pendingWire && (() => {
+          // Wires always run output → input: an input-started wire is drawn from its free end.
+          const a = pendingWire.side === 'in' ? pendingWire.end : pendingWire.start;
+          const b = pendingWire.side === 'in' ? pendingWire.start : pendingWire.end;
           const d = edgePath(a.x, a.y, b.x, b.y);
-          const color = PORT_COLORS[pendingEdge.portType] ?? '#cbd5e1';
+          const color = PORT_COLORS[pendingWire.portType] ?? '#cbd5e1';
           return (
-            <g>
+            <g data-pending-wire={pendingWire.held ? 'held' : 'free'}>
               <path className={styles.edgeGlow} d={d} stroke={color} />
               <path className={styles.pendingPath} d={d} stroke={color} />
+              <circle className={wireStyles.freeEnd} cx={pendingWire.end.x} cy={pendingWire.end.y} r={7 / Math.max(zoom, 0.25)} stroke={color} data-wire-free-end />
             </g>
           );
         })()}

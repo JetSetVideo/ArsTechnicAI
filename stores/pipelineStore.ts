@@ -20,6 +20,7 @@ import {
 } from '@/lib/pipeline/clusterLayout';
 import { GROUP_ICON, groupIntoPlate, nextGroupTitle } from '@/lib/pipeline/nodeGroups';
 import { dissolveGroup, groupInfo, layoutGroup, leaveInnermost, moveGroup as moveGroupNodes, nestIntoGroup, patchGroup, setGroupCollapsed } from '@/lib/pipeline/groupTree';
+import { cardCount, describeGroupEdit, lastFitRecord } from '@/lib/pipeline/groupHeader';
 import {
   PIPELINE_NODE_DEFS, STAGES, STAGE_ORDER, defaultParams, buildPrompt, portsCompatible,
   describeReferencePictures, migrateLegacyParams,
@@ -28,15 +29,11 @@ import { applyGroup, applyUngroup, createLayer, compositeVariant, layerDirective
 import { useLogStore } from '@/stores/logStore';
 import { freeSpot } from '@/lib/pipeline/placement';
 import { clearExpandStop, consumeExpandStop, expandParamsFrom, listExpandSources, parseSourceLines, runExpandOne } from '@/lib/expand/client';
-import {
-  buildScriptGenerationPrompt,
-  expandScriptReferences,
-  removeScriptTag,
-  syncScriptTagsWithParents,
-} from '@/lib/pipeline/scriptComposition';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
 import { runnerFor, runnerOptions, type RunInput, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { consistentPromptGraph, installPromptGraphSync } from '@/lib/pipeline/promptTagsSync';
+import { wireText } from '@/lib/pipeline/promptVars';
 import { droppedLinksMessage, findPort, paramsToFit, portDrivingParams, portPicture, reconcileNodeEdges } from '@/lib/pipeline/nodePorts';
 import { useToastStore } from '@/stores/toastStore';
 import { applyBlueprintGroups, shiftInserted } from '@/lib/pipeline/insertGroups';
@@ -45,10 +42,12 @@ import '@/lib/pipeline/runners/index';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
-import { approvalCovers, isUpToDate, nodeFingerprint, quoteRun, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
+import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, quoteRun, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
+import { modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, pendingRun } from '@/lib/pipeline/runners/generate';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
-import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { loopRefusal, wouldCloseLoop } from '@/lib/pipeline/wireGesture';
 import { useUserStore } from '@/stores/userStore';
 
 export { nodeSize };
@@ -229,10 +228,6 @@ interface PipelineState {
   duplicateVariant: (nodeId: string, variantId: string) => void;
   /** Edits the text content of a version (script, shot list…). */
   setVariantText: (nodeId: string, variantId: string, text: string) => void;
-  /** Edits a Write Script node's text inline, creating an initial draft version if empty. */
-  setNodeScriptText: (nodeId: string, text: string) => void;
-  /** Removes a @ParentScript tag from a child Write Script and disconnects the parent wire. */
-  disconnectScriptParent: (childNodeId: string, parentNodeId: string) => void;
   /** Applies a retouch operation (banana2 image-edit) to a version → new version. */
   retouchVariant: (nodeId: string, variantId: string, opLabel: string, instruction: string, apiKey: string) => Promise<void>;
   /**
@@ -310,7 +305,7 @@ interface PipelineState {
    * `needs-confirm` when the total is over the project limit and `approvedUsd` (the total the user confirmed) does
    * not cover it, skips done + unchanged nodes, and does nothing while any node runs (`busy`).
    */
-  runAll: (apiKey: string, opts?: { approvedUsd?: number }) => Promise<RunAllOutcome>;
+  runAll: (apiKey: string, opts?: { approvedUsd?: number; only?: readonly string[] }) => Promise<RunAllOutcome>;
   stopRun: () => void;
   /** Drops errors left by retired Gemini ids so the node can be run again. */
   clearRetiredModelErrors: () => void;
@@ -412,32 +407,15 @@ function legacyImportIsEmpty(node: PipelineNode): boolean {
     && typeof node.params[p.id] === 'string' && (node.params[p.id] as string).trim() !== '');
 }
 
-function scriptParentIdsOf(nodeId: string, nodes: PipelineNode[], edges: PipelineEdge[]): string[] {
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const e of edges) {
-    if (e.to !== nodeId) continue;
-    const src = nodes.find((n) => n.id === e.from);
-    if (!src) continue;
-    const isScriptEdge =
-      e.toPort === 'scripts' ||
-      (e.toPort === 'logline' && (src.type === 'script-gen' || src.type === 'script-import'));
-    if (isScriptEdge && !seen.has(src.id)) {
-      seen.add(src.id);
-      ids.push(src.id);
-    }
-  }
-  return ids;
-}
-
-function resolveExpandedScriptText(node: PipelineNode, nodes: PipelineNode[]): string {
-  const raw = activeVariant(node)?.text ?? '';
-  if (!raw) return '';
-  return expandScriptReferences(raw, (refId) => {
-    const src = nodes.find((n) => n.id === refId);
-    if (!src) return undefined;
-    return { title: src.title, text: activeVariant(src)?.text ?? '' };
-  });
+/**
+ * R12 fix L1: a loaded graph (this browser's cache or the draft on disk) with Write Script cards converted and
+ * @tags in step BEFORE it is set, so the conversion is part of the load (never an undo step, never left for the
+ * first unrelated edit). Wires the conversion could not keep are announced.
+ */
+function loadedGraph(rawNodes: PipelineNode[], rawEdges: PipelineEdge[] | undefined): { nodes: PipelineNode[]; edges: PipelineEdge[] } {
+  const graph = consistentPromptGraph(rawNodes.map(normalizeLoadedNode), Array.isArray(rawEdges) ? rawEdges : [], { positionOf: nodePosition });
+  if (graph.notice) useToastStore.getState().info(graph.notice.title, graph.notice.detail);
+  return { nodes: graph.nodes, edges: graph.edges };
 }
 
 async function callBanana(req: BananaRequest): Promise<BananaResponse> {
@@ -520,6 +498,11 @@ let restoringUndo = false;
 /** Undone edits, newest last: what redo puts back (state AFTER the edit + its label). */
 const redoStack: { entry: UndoEntry; label: string }[] = [];
 
+/**
+ * History / undo label of one edit (the user-facing word for a node is "card"). Group edits
+ * (group, ungroup, rename, arrange, fold, fit, frame resize, header drag) are worded by
+ * describeGroupEdit in lib/pipeline/groupHeader.ts; the rest is about cards, links and stages.
+ */
 function describeEdit(before: UndoEntry, after: PipelineState): string {
   const beforeIds = new Set(before.nodes.map((node) => node.id));
   const afterIds = new Set(after.nodes.map((node) => node.id));
@@ -528,15 +511,15 @@ function describeEdit(before: UndoEntry, after: PipelineState): string {
   if (before.nodes.length > 0 && after.nodes.length === 0) return 'Cleared the workshop';
   if (added.length === 1 && removed.length === 0) return `Added ${added[0].title}`;
   if (removed.length === 1 && added.length === 0) return `Removed ${removed[0].title}`;
-  if (added.length > 1 && removed.length === 0) return `Added ${added.length} nodes`;
+  if (added.length > 1 && removed.length === 0) return `Added ${cardCount(added.length)}`;
   if (removed.length > 1 && added.length === 0) {
     const clusterId = removed[0].clusterId;
     if (clusterId && removed.every((node) => node.clusterId === clusterId)) {
       return `Removed ${removed[0].clusterTitle || 'a workflow'}`;
     }
-    return `Removed ${removed.length} nodes`;
+    return `Removed ${cardCount(removed.length)}`;
   }
-  if (added.length > 0 && removed.length > 0) return `Loaded a blueprint (${added.length} nodes)`;
+  if (added.length > 0 && removed.length > 0) return `Loaded a blueprint (${cardCount(added.length)})`;
 
   const beforeEdgeIds = new Set(before.edges.map((edge) => edge.id));
   const afterEdgeIds = new Set(after.edges.map((edge) => edge.id));
@@ -544,27 +527,23 @@ function describeEdit(before: UndoEntry, after: PipelineState): string {
   const unlinked = before.edges.filter((edge) => !afterEdgeIds.has(edge.id));
   if (linked.length === 1 && unlinked.length === 0) {
     const edge = linked[0];
-    const from = after.nodes.find((node) => node.id === edge.from)?.title ?? 'a node';
-    const to = after.nodes.find((node) => node.id === edge.to)?.title ?? 'a node';
+    const from = after.nodes.find((node) => node.id === edge.from)?.title ?? 'a card';
+    const to = after.nodes.find((node) => node.id === edge.to)?.title ?? 'a card';
     return `Linked ${from} to ${to}`;
   }
   if (unlinked.length >= 1 && linked.length === 0) return unlinked.length === 1 ? 'Removed a link' : `Removed ${unlinked.length} links`;
 
+  const groupEdit = describeGroupEdit(before.nodes, after.nodes, lastFitRecord());
+  if (groupEdit) return groupEdit;
+
   for (const node of after.nodes) {
     const prev = before.nodes.find((item) => item.id === node.id);
     if (!prev) continue;
-    if (prev.clusterId !== node.clusterId) {
-      if (!node.clusterId) return `Ungrouped ${prev.clusterTitle || 'a group'}`;
-      const count = after.nodes.filter((item) => item.clusterId === node.clusterId).length;
-      return `Grouped ${count} node${count === 1 ? '' : 's'} as ${node.clusterTitle || 'a group'}`;
-    }
-    if (prev.clusterTitle !== node.clusterTitle) return `Renamed group ${prev.clusterTitle || ''} to ${node.clusterTitle || ''}`.replace(/\s+/g, ' ').trim();
     if (prev.title !== node.title) return `Renamed ${prev.title}`;
     if (prev.width !== node.width || prev.height !== node.height) return `Resized ${node.title}`;
     if (prev.x !== node.x || prev.y !== node.y || prev.slot !== node.slot) return `Moved ${node.title}`;
     if (prev.params !== node.params) return `Edited ${node.title}`;
     if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) return `Updated ${node.title}`;
-    if (prev.clusterCollapsed !== node.clusterCollapsed) return node.clusterCollapsed ? 'Closed a workflow' : 'Opened a workflow';
   }
   if (before.scenes !== after.scenes) return 'Updated the film strip';
   if (before.collapsedStages !== after.collapsedStages) return 'Folded a stage';
@@ -732,8 +711,9 @@ export const usePipelineStore = create<PipelineState>()(
                 // An empty cache is this browser's placeholder, not the draft.
                 // The other launch may have saved the picture to disk.
                 if (localNodes.length > 0) {
+                  const graph = loadedGraph(localNodes, data.edges);
                   set({
-                    nodes: localNodes.map(normalizeLoadedNode), edges: data.edges ?? [],
+                    nodes: graph.nodes, edges: graph.edges,
                     viewport: data.viewport ?? EMPTY_VIEWPORT,
                     collapsedStages: data.collapsedStages ?? [],
                     openStages: data.openStages ?? [],
@@ -754,8 +734,9 @@ export const usePipelineStore = create<PipelineState>()(
             const data = await res.json();
             const p = data?.pipeline;
             if (p && get().currentProjectId === projectId) {
+              const graph = loadedGraph(p.nodes ?? [], p.edges);
               set({
-                nodes: (p.nodes ?? []).map(normalizeLoadedNode), edges: p.edges ?? [],
+                nodes: graph.nodes, edges: graph.edges,
                 viewport: p.viewport ?? EMPTY_VIEWPORT,
                 collapsedStages: p.collapsedStages ?? [],
                 openStages: p.openStages ?? [],
@@ -1433,31 +1414,6 @@ export const usePipelineStore = create<PipelineState>()(
       setVariantText: (nodeId, variantId, text) =>
         get().updateVariant(nodeId, variantId, { text }),
 
-      setNodeScriptText: (nodeId, text) => {
-        const node = get().nodes.find((n) => n.id === nodeId);
-        if (!node) return;
-        const current = activeVariant(node);
-        if (current) {
-          get().updateVariant(nodeId, current.id, { text });
-        } else {
-          get().addVariant(nodeId, { label: 'Manual draft', text });
-        }
-      },
-
-      disconnectScriptParent: (childNodeId, parentNodeId) => {
-        const state = get();
-        const remainingEdges = state.edges.filter(
-          (e) => !(e.to === childNodeId && e.from === parentNodeId),
-        );
-        const child = state.nodes.find((n) => n.id === childNodeId);
-        const current = child ? activeVariant(child) : undefined;
-        set({ edges: remainingEdges });
-        if (child && current && typeof current.text === 'string') {
-          const nextText = removeScriptTag(current.text, parentNodeId);
-          get().updateVariant(childNodeId, current.id, { text: nextText });
-        }
-      },
-
       retouchVariant: async (nodeId, variantId, opLabel, instruction, apiKey) => {
         const node = get().nodes.find((n) => n.id === nodeId);
         const variant = node?.variants.find((v) => v.id === variantId);
@@ -1626,6 +1582,16 @@ export const usePipelineStore = create<PipelineState>()(
           set({ pendingEdge: null });
           return true;
         }
+        // R12 fix: a wire that would close a loop is refused here, for every wiring path (drag, click, keyboard, chooser).
+        if (wouldCloseLoop(filtered, fromId, toId)) {
+          set({ pendingEdge: null });
+          const titleOf = (id: string) => { const n = nodes.find((node) => node.id === id); return n ? displayTitle(n) : 'This card'; };
+          const refusal = loopRefusal(titleOf(fromId), titleOf(toId));
+          const toasts = useToastStore.getState();
+          toasts.toasts.filter((t) => t.title === refusal.title && t.message === refusal.message).forEach((t) => toasts.removeToast(t.id));
+          toasts.addToast({ type: 'warning', title: refusal.title, message: refusal.message, duration: 6000 });
+          return false;
+        }
         const edge: PipelineEdge = {
           id: uuidv4(),
           from: fromId,
@@ -1636,15 +1602,6 @@ export const usePipelineStore = create<PipelineState>()(
         };
         const nextEdges = [...filtered, edge];
         set({ edges: nextEdges, pendingEdge: null });
-        const targetNode = get().nodes.find((n) => n.id === toId);
-        if (targetNode?.type === 'script-gen') {
-          const parentIds = scriptParentIdsOf(toId, get().nodes, nextEdges);
-          if (parentIds.length > 0) {
-            const currentText = activeVariant(targetNode)?.text ?? '';
-            const synced = syncScriptTagsWithParents(currentText, parentIds);
-            if (synced !== currentText) get().setNodeScriptText(toId, synced);
-          }
-        }
         return true;
       },
 
@@ -1758,36 +1715,12 @@ export const usePipelineStore = create<PipelineState>()(
           pendingEdge: null,
           collapsedStages: state.collapsedStages.filter((stage) => stage !== node.stage),
         });
-        const targetNode = get().nodes.find((n) => n.id === toId);
-        if (targetNode?.type === 'script-gen') {
-          const parentIds = scriptParentIdsOf(toId, get().nodes, nextEdges);
-          if (parentIds.length > 0) {
-            const currentText = activeVariant(targetNode)?.text ?? '';
-            const synced = syncScriptTagsWithParents(currentText, parentIds);
-            if (synced !== currentText) get().setNodeScriptText(toId, synced);
-          }
-        }
         return id;
       },
 
       cancelEdge: () => set({ pendingEdge: null }),
 
-      removeEdge: (id) => {
-        const edge = get().edges.find((e) => e.id === id);
-        const nextEdges = get().edges.filter((e) => e.id !== id);
-        set({ edges: nextEdges });
-        if (edge) {
-          const targetNode = get().nodes.find((n) => n.id === edge.to);
-          if (targetNode?.type === 'script-gen') {
-            const current = activeVariant(targetNode);
-            if (current && typeof current.text === 'string') {
-              const parentIds = scriptParentIdsOf(edge.to, get().nodes, nextEdges);
-              const synced = syncScriptTagsWithParents(current.text, parentIds);
-              if (synced !== current.text) get().updateVariant(edge.to, current.id, { text: synced });
-            }
-          }
-        }
-      },
+      removeEdge: (id) => set({ edges: get().edges.filter((e) => e.id !== id) }),
 
       select: (id) => set({ selectedId: id }),
       setInspectorTab: (inspectorTab) => set({ inspectorTab }),
@@ -1940,9 +1873,12 @@ export const usePipelineStore = create<PipelineState>()(
             // (Generate stamps its own batch keys per saved item — lib/pipeline/runners/generate.ts.)
             const after = get().nodes.find((n) => n.id === id);
             if (runKey && after && after.type !== 'generate' && after.status === 'done' && !after.error && after.variants.length) {
+              // R12 L3: an AI writing Prompt rewrites its own text — stamp what it reads AFTER the run, or it would
+              // never be up to date (Run pipeline would write it again every time).
+              const stamp = isAiWritingPrompt(after) ? nodeFingerprint(after, get().nodes, get().edges) : runKey;
               set((st) => ({ nodes: st.nodes.map((n) => (n.id !== id ? n : {
                 ...n,
-                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), [RUN_KEY_META]: runKey } }, ...n.variants.slice(1)],
+                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), [RUN_KEY_META]: stamp } }, ...n.variants.slice(1)],
               })) }));
             }
           }
@@ -1956,7 +1892,8 @@ export const usePipelineStore = create<PipelineState>()(
         if (!def) return;
 
         // W10: hand-authored nodes (Prompt, Sketch, Annotate) are never run — no version, no runner, no cost.
-        if (def.execution === 'author') {
+        // R12 L3: a Prompt in an AI writing mode runs (paid text call) once its runner is registered.
+        if (def.execution === 'author' && !(isAiWritingPrompt(node) && runnerFor(node.type))) {
           if (node.status !== 'idle' || node.error) {
             set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, status: 'idle', error: undefined, progress: undefined } : n)) }));
           }
@@ -2019,7 +1956,8 @@ export const usePipelineStore = create<PipelineState>()(
                 variant: v,
                 variants: carriesAll && !pick?.[src.id] ? src.variants : v ? [v] : [],
               });
-              if (v?.text) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + v.text;
+              const wired = wireText(src, v, state.nodes, state.edges);
+              if (wired) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + wired;
               // W10: a node with several picture outputs (Sketch `composite`) sends the one this wire leaves from.
               const portSrc = portPicture(v, e.fromPort);
               const picture = await pictureForGenerator(v && portSrc !== v.image ? { ...v, image: portSrc, layers: undefined } : v);
@@ -2070,6 +2008,10 @@ export const usePipelineStore = create<PipelineState>()(
             });
             mark({ status: 'done', progress: undefined, error: warning });
           } catch (err) {
+            // R12 LK1/LK9: any runner's model failure (NB3 cards, AI writing Prompts…) turns the card into Fix model,
+            // and the key remembers the models it could not reach.
+            const failure = modelFailureOf(err);
+            if (failure) noteModelFailure(id, failure, apiKey);
             mark({ status: 'error', progress: undefined, error: err instanceof Error ? err.message : String(err) });
           } finally {
             set((s) => ({ runningNodeIds: s.runningNodeIds.filter((r) => r !== id) }));
@@ -2279,9 +2221,8 @@ export const usePipelineStore = create<PipelineState>()(
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
             const v = pickFrom(src, pick);
-            const resolvedText = src.type === 'script-gen'
-              ? resolveExpandedScriptText(src, state.nodes)
-              : (v?.text ?? '');
+            // R12 fix L2: a Prompt sends its words with @tags expanded and {variables} filled, never raw tokens.
+            const resolvedText = wireText(src, v, state.nodes, state.edges);
             if (resolvedText) {
               upstreamText[e.toPort] = (upstreamText[e.toPort] ? upstreamText[e.toPort] + '\n' : '') + resolvedText;
             }
@@ -2300,32 +2241,7 @@ export const usePipelineStore = create<PipelineState>()(
             if (directives) maskDirectives.push(directives);
           }
 
-          let prompt: string;
-          if (node.type === 'script-gen') {
-            const parentIds = scriptParentIdsOf(id, state.nodes, state.edges);
-            const currentRawText = syncScriptTagsWithParents(activeVariant(node)?.text ?? '', parentIds);
-            const linkedParents = parentIds.map((pid) => {
-              const p = state.nodes.find((n) => n.id === pid);
-              return {
-                title: p?.title ?? 'Script',
-                text: p ? resolveExpandedScriptText(p, state.nodes) : '',
-              };
-            });
-            const expandedCurrentText = expandScriptReferences(currentRawText, (refId) => {
-              const src = state.nodes.find((n) => n.id === refId);
-              if (!src) return undefined;
-              return { title: src.title, text: resolveExpandedScriptText(src, state.nodes) };
-            });
-            prompt = buildScriptGenerationPrompt({
-              params: node.params,
-              currentRawText,
-              expandedCurrentText,
-              upstreamLogline: upstreamText.logline,
-              linkedParents,
-            });
-          } else {
-            prompt = buildPrompt(def, node.params, upstreamText);
-          }
+          let prompt = buildPrompt(def, node.params, upstreamText);
           if (def.execution === 'banana-image' && pictureRefs.length > 0) {
             // Same order and cap as `images` below, so "1)" names the first attached picture.
             const line = describeReferencePictures(pictureRefs.slice(0, 6));
@@ -2381,14 +2297,16 @@ export const usePipelineStore = create<PipelineState>()(
         const project = useUserStore.getState().currentProject?.name;
         const stageOrder = (n: PipelineNode) => STAGES[n.stage]?.order ?? 0;
         // Price the WHOLE run first (J-critic D2): every paid node's plan, batch-multiplied; done + unchanged skipped.
-        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder });
+        // R12 FIX: blocked cards (loop, model out of reach, set up first) are listed in the quote and never sent.
+        const modelBlock = (n: PipelineNode) => (modelBlocked(n, apiKey) ? 'model unavailable to your key' : undefined);
+        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock });
         if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         set({ isRunning: true });
         try {
           // Topological layers (ties: stage order, slot); each layer's independent nodes run concurrently.
           for (const layer of quote.order) {
             if (!get().isRunning) break;
-            const todo = layer.filter((id) => quote.nodes[id]?.action === 'run');
+            const todo = layer.filter((id) => quote.nodes[id]?.action === 'run' && !quote.nodes[id]?.blocker);
             await Promise.all(todo.map(async (id) => {
               const q = quote.nodes[id];
               const now = get();
@@ -2421,14 +2339,11 @@ export const usePipelineStore = create<PipelineState>()(
 
       undo: () => {
         const current = undoEntryOf(get());
+        // An edit still inside its grouping window gets its History line first, so Undo marks a real line
+        // and a later Redo has that line to re-apply.
         if (undoGroup) {
-          const baseline = undoGroup.baseline;
-          const label = describeEdit(baseline, get());
           clearTimeout(undoGroup.timer);
-          undoGroup = null;
-          redoStack.push({ entry: current, label });
-          applyUndo(baseline);
-          return;
+          commitUndoGroup();
         }
         const entry = undoStack.pop();
         if (!entry) return;
@@ -2445,7 +2360,8 @@ export const usePipelineStore = create<PipelineState>()(
         undoStack.push(undoEntryOf(get()));
         undoLabels.push(next.label);
         if (undoStack.length > UNDO_LIMIT) { undoStack.shift(); undoLabels.shift(); }
-        useLogStore.getState().log('workshop_edit', `Redid: ${next.label}`, undefined, true);
+        // The History list mirrors the stacks: Redo re-applies the original line instead of adding one.
+        useLogStore.getState().markLatestRestored();
         applyUndo(next.entry);
       },
 
@@ -2455,7 +2371,12 @@ export const usePipelineStore = create<PipelineState>()(
         const mood = add('moodboard-gen');
         const dna = add('style-dna');
         const log = add('logline-gen');
-        const script = add('script-gen');
+        // R12: the screenplay is a Prompt card in "New draft" AI writing mode (it runs as a paid text card).
+        const script = add('prompt');
+        if (script) {
+          set((s) => ({ nodes: s.nodes.map((n) => (n.id === script.id
+            ? { ...n, title: 'Script', params: { ...n.params, generationMode: 'generate' } } : n)) }));
+        }
         const pcraft = add('prompt-craft');
         const sketch = add('sketch-gen');
         const breakdown = add('script-breakdown');
@@ -2480,19 +2401,19 @@ export const usePipelineStore = create<PipelineState>()(
           }));
         };
         link(mood, 'images', dna, 'refs', 'image-set');
-        link(log, 'logline', script, 'logline', 'text');
-        link(script, 'script', breakdown, 'script', 'script');
-        link(script, 'script', char, 'script', 'script');
+        link(log, 'logline', script, 'context', 'text');
+        link(script, 'text', breakdown, 'script', 'text');
+        link(script, 'text', char, 'script', 'text');
         link(char, 'character', sheet, 'character', 'character');
         link(dna, 'style', sheet, 'style', 'style');
-        link(script, 'script', shots, 'script', 'script');
+        link(script, 'text', shots, 'script', 'text');
         link(shots, 'shotlist', board, 'shotlist', 'shotlist');
         link(char, 'character', board, 'characters', 'character');
         link(loc, 'location', board, 'location', 'location');
         link(dna, 'style', board, 'style', 'style');
         // Prompt Lab path: moodboard + script → crafted prompts
         link(mood, 'images', pcraft, 'moodboard', 'image-set');
-        link(script, 'script', pcraft, 'script', 'script');
+        link(script, 'text', pcraft, 'script', 'text');
         // Sketch-guided path: prompts → rough sketch → key visual
         link(pcraft, 'prompts', sketch, 'prompt', 'text');
         link(dna, 'style', sketch, 'style', 'style');
@@ -2503,7 +2424,7 @@ export const usePipelineStore = create<PipelineState>()(
         link(dna, 'style', key, 'style', 'style');
         link(key, 'image', edit, 'image', 'image');
         link(edit, 'image', anim, 'image', 'image');
-        link(script, 'script', tts, 'script', 'script');
+        link(script, 'text', tts, 'script', 'text');
         link(char, 'character', tts, 'character', 'character');
         link(tts, 'audio', mix, 'dialogue', 'audio');
         link(music, 'audio', mix, 'music', 'audio');
@@ -2746,4 +2667,12 @@ usePipelineStore.subscribe((state, prev) => {
   }
   if (prev.isLoadingProject) return;
   if (graphEdited(prev, state)) rememberUndo(prev);
+});
+
+// R12 lane PROMPT: Write Script cards become Prompt cards and every Prompt's @tags follow its wires, after any edit
+// (load, sync, blueprint insert, wire) — same tick, so one undo step with the edit (lib/pipeline/promptTagsSync.ts).
+installPromptGraphSync(usePipelineStore, {
+  positionOf: nodePosition,
+  notify: (title, detail) => useToastStore.getState().info(title, detail),
+  warn: (message) => console.warn(message),
 });

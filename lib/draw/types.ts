@@ -171,11 +171,24 @@ interface LayerBase {
   updatedAt: number;
 }
 
+/** Editable vector overlay kept on a raster layer so rect/ellipse/arrow stay reshapeable. */
+export type VectorShapeForm = 'rectangle' | 'ellipse' | 'arrow';
+export interface VectorShape {
+  form: VectorShapeForm;
+  /** Bounding box in document px. For arrow: (x,y) = start, (x+w,y+h) = end. */
+  box: Rect;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+}
+
 export interface RasterLayer extends LayerBase {
   kind: 'raster';
   /** Offset of the layer surface in the document (surfaces may be smaller than the doc). */
   x: number; y: number;
   width: number; height: number;
+  /** Optional: live shape that owns this layer's pixels (re-drawn on edit). */
+  vector?: VectorShape;
 }
 
 export interface TextLayer extends LayerBase {

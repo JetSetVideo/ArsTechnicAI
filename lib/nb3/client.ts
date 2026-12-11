@@ -6,6 +6,7 @@
 import type { AssetLayer } from '@/types/pipeline';
 import type { Nb3Op } from './ops';
 import type { Nb3Result } from './server';
+import { apiErrorFrom } from '@/lib/pipeline/modelError';
 
 /** Hard masks: base must be ≥ 512 px on each side and within the 2K patch budget (2048×2048 px). */
 export const MASK_MIN_SIDE = 512;
@@ -154,6 +155,7 @@ export async function callNb3(body: { apiKey: string; op: Nb3Request; image?: st
     body: JSON.stringify(body),
   });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data?.error || `Nano Banana 3 failed (${resp.status})`);
+  // R12 LK1: `code: 'model-unavailable'` becomes a ModelUnavailableError (runNode records it → card "Fix model").
+  if (!resp.ok) throw apiErrorFrom('Nano Banana 3', resp.status, data);
   return data as Nb3Result;
 }

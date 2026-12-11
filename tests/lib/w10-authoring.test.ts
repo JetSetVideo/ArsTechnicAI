@@ -148,12 +148,15 @@ describe('Prompt node — one working version, variable ports, never runs', () =
     expect(useToastStore.getState().toasts.some((t) => /1 link removed/.test(JSON.stringify(t)))).toBe(true);
   });
 
-  it('context wires add paragraphs; Run / Run all never create a version or call fetch', async () => {
+  it('a card wired into "Prompt" becomes an @tag inlined at its place (R12); Run / Run all never create a version or call fetch', async () => {
     const ctx = textNode('Night, rain');
     const p = add('prompt');
     writePrompt(p.id, { text: 'Mara at the window' });
     expect(wire(ctx, 'text', p.id, 'context')).toBe(true);
-    expect(wiredPromptVars(nodeOf(p.id), st().nodes, st().edges).context).toEqual(['Night, rain']);
+    const w = wiredPromptVars(nodeOf(p.id), st().nodes, st().edges);
+    expect(w.context).toEqual([]);
+    expect(w.tags).toEqual({ [ctx]: 'Night, rain' });
+    expect(expandPrompt(promptPayload(nodeOf(p.id)), w)[0].text).toBe('Mara at the window\nNight, rain');
     const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);
     await st().runNode(p.id, 'k');
     expect(nodeOf(p.id).variants).toHaveLength(1);

@@ -11,6 +11,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import { validateOp, type Nb3Op } from '@/lib/nb3/ops';
 import { Nb3Error, fromDataUrl, runNb3 } from '@/lib/nb3/server';
+import { nb3ErrorResponse } from '@/lib/nb3/errorShape';
 
 export const config = { api: { bodyParser: { sizeLimit: '60mb' }, responseLimit: '2mb' } };
 
@@ -44,7 +45,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const result = await runNb3(v.op, apiKey);
     return res.status(200).json(result);
   } catch (err) {
-    if (err instanceof Nb3Error) return res.status(err.status).json({ error: err.message });
+    // R12 LK1: a key that cannot reach Nano Banana 3 answers the structured R4 shape (card → "Fix model").
+    if (err instanceof Nb3Error) {
+      const shaped = nb3ErrorResponse(err.status, err.message);
+      return res.status(shaped.status).json(shaped.body);
+    }
     const message = String(err instanceof Error ? err.message : err).split(apiKey).join('***');
     return res.status(500).json({ error: message });
   }

@@ -14,8 +14,11 @@ interface Options {
   setViewport: (viewport: PipelineViewport) => void;
   pickedRef: React.MutableRefObject<string[]>;
   setPicked: (ids: string[]) => void;
-  /** any pointerdown on empty canvas closes the link wheel */
-  closeLinkWheel: () => void;
+  /**
+   * Every press on empty canvas goes to the wire gestures first (lib/pipeline/wireGesture.ts emptyCanvasPress):
+   * true = it opened or closed the link wheel, so no marquee starts.
+   */
+  onEmptyPress: (event: { button: number; clientX: number; clientY: number }, panning: boolean) => boolean;
   /** a marquee starts: drop the plate/lane selection (and the picks unless additive) */
   onMarqueeStart: (additive: boolean) => void;
   /** pointermove while a wire is pending */
@@ -34,9 +37,10 @@ function rectOf(drag: Marquee): Rect {
 
 /**
  * Empty-canvas pointer gestures: middle-button / Space-drag pan, and the marquee
- * (rubber-band) selection with a live preview. Split out of WorkshopFlow, behaviour unchanged.
+ * (rubber-band) selection with a live preview. A press while a wire is pending belongs to the
+ * wire (R12 W1: it opens the link wheel), never to the marquee.
  */
-export function useMarquee({ canvasRef, spaceRef, toScene, setViewport, pickedRef, setPicked, closeLinkWheel, onMarqueeStart, onWireMove, wirePending }: Options) {
+export function useMarquee({ canvasRef, spaceRef, toScene, setViewport, pickedRef, setPicked, onEmptyPress, onMarqueeStart, onWireMove, wirePending }: Options) {
   const marqueeRef = useRef<Marquee | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [selecting, setSelecting] = useState(false);
@@ -79,12 +83,13 @@ export function useMarquee({ canvasRef, spaceRef, toScene, setViewport, pickedRe
     const capture = () => {
       try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     };
-    if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
+    const panning = e.button === 1 || (e.button === 0 && spaceRef.current);
+    if (onEmptyPress(e, panning)) return;
+    if (panning) {
       setIsPanning(true);
       capture();
       return;
     }
-    closeLinkWheel();
     if (e.button !== 0 || wirePending) return;
     const additive = e.shiftKey || e.metaKey;
     const scene = toScene(e.clientX, e.clientY);
@@ -96,7 +101,7 @@ export function useMarquee({ canvasRef, spaceRef, toScene, setViewport, pickedRe
     setSelecting(true);
     onMarqueeStart(additive);
     capture();
-  }, [spaceRef, wirePending, toScene, pickedRef, closeLinkWheel, onMarqueeStart]);
+  }, [spaceRef, wirePending, toScene, pickedRef, onEmptyPress, onMarqueeStart]);
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     if (isPanning) {

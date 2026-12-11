@@ -3,7 +3,6 @@ import { TopBar } from './TopBar';
 import { ExplorerPanel } from './ExplorerPanel';
 import { WorkshopFlow } from '../workshop/WorkshopFlow';
 import { SettingsModal } from './SettingsModal';
-import { ActionLog } from './ActionLog';
 import { PanelErrorBoundary } from '../ui/PanelErrorBoundary';
 import { useLogStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
@@ -225,8 +224,6 @@ export const AppShell: React.FC = () => {
           </PanelErrorBoundary>
         </div>
       </div>
-
-      <ActionLog />
 
       <SettingsModal isOpen={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} defaultTab={settingsInitialTab as 'publishing' | undefined} />
 

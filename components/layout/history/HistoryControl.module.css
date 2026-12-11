@@ -1,0 +1,53 @@
+/* Workshop toolbar History control + its popover (HistoryControl.tsx). */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Icon and count read as one control; the count sits inline, not as a floating dot. */
+.toggle { gap: 0.3rem; }
+.toggle[aria-expanded='true'] {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.badge {
+  min-width: 1.1rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* Portaled to <body>; HistoryControl sets top/left from the control's rect, clamped inside the window. Opaque
+   like the add-node menu; above the workshop and the Explorer, below modal dialogs (Settings 1000). */
+.popover {
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw - 16px));
+  max-height: min(70vh, 540px);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgb(34, 34, 40);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  animation: historyPopoverIn 0.14s ease-out;
+}
+
+@keyframes historyPopoverIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover { animation: none; }
+}

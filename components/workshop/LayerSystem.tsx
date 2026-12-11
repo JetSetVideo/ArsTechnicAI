@@ -14,7 +14,6 @@ import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useParentScripts } from './useParentScripts';
-import { ScriptTagEditor } from './ScriptTagEditor';
 import styles from './WorkshopFlow.module.css';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -43,9 +42,27 @@ export function layerKindIcon(layer: AssetLayer, size = 12): React.ReactNode {
 
 export const LayerOverlay: React.FC<{ variant: NodeVariant; showMasks?: boolean }> = ({ variant, showMasks = true }) => {
   const layers = variant.layers ?? [];
+  // Layers are in picture coordinates: lay them out in the box the sibling <img> actually draws
+  // (contain/cover with its own aspect ratio), not on the frame — or a portrait gets stretched over a landscape card.
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [pic, setPic] = useState<{ r: number; fit: string } | null>(null);
+  useEffect(() => {
+    const img = ref.current?.parentElement?.querySelector(':scope > img') as HTMLImageElement | null;
+    if (!img) return;
+    const read = () => { if (img.naturalWidth && img.naturalHeight) setPic({ r: img.naturalWidth / img.naturalHeight, fit: getComputedStyle(img).objectFit || 'fill' }); };
+    read(); img.addEventListener('load', read);
+    return () => img.removeEventListener('load', read);
+  }, [variant.image, layers.length]);
   if (!layers.length) return null;
+  const inner: React.CSSProperties | undefined = pic && (pic.fit === 'contain' || pic.fit === 'cover') ? {
+    position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+    width: `${pic.fit === 'contain' ? 'min' : 'max'}(100cqw, ${100 * pic.r}cqh)`,
+    height: `${pic.fit === 'contain' ? 'min' : 'max'}(100cqh, ${100 / pic.r}cqw)`,
+    containerType: 'size',
+  } : undefined;
   return (
-    <div className={styles.layerOverlay} aria-hidden>
+    <div ref={ref} className={styles.layerOverlay} aria-hidden>
+     <div style={inner ?? { position: 'absolute', inset: 0, containerType: 'size' }}>
       {layers.map((l) => {
         if (!layerShown(l, layers) || l.kind === 'group') return null;
         if (l.kind === 'draw') {
@@ -124,6 +141,7 @@ export const LayerOverlay: React.FC<{ variant: NodeVariant; showMasks?: boolean 
         }
         return null;
       })}
+     </div>
     </div>
   );
 };
@@ -193,7 +211,9 @@ export const LayersPanelBody: React.FC<{
   compact?: boolean;
   /** The full editor draws on its own canvas, so the list stays groups and layers. */
   hidePaint?: boolean;
-}> = ({ node, variant, selectedLayerId, onSelectLayer, compact, hidePaint }) => {
+  /** Paint kinds (text, shape, ink, picture) and AI regions are made in the Drawing Studio: route them there. */
+  onPaint?: () => void;
+}> = ({ node, variant, selectedLayerId, onSelectLayer, compact, hidePaint, onPaint }) => {
   const { addLayer, updateLayer, flattenVariant, setVariantLayers } = usePipelineStore.getState();
   const layers = variant.layers ?? [];
   const selected = layers.find((l) => l.id === selectedLayerId) ?? null;
@@ -270,6 +290,7 @@ export const LayersPanelBody: React.FC<{
           if (edit((current) => ungroup(current, groupId))) selectIds(children, children[0] ?? null);
         }}
         onAdd={(kind, partial) => {
+          if (onPaint && kind !== 'group' && kind !== 'adjustment') { onPaint(); return; }
           if (kind === 'image') { fileRef.current?.click(); return; }
           const layer = addLayer(node.id, variant.id, kind, partial);
           // A new layer lands just above the selected one, in the same group.
@@ -432,8 +453,8 @@ function useImageSize(src?: string): { w: number; h: number } | null {
 const WIDTH_PRESETS = [0, 512, 768, 1024, 1536, 2048];
 
 export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVariant }> = ({ node, variant }) => {
-  const { updateVariant, transformVariant, duplicateVariant, setVariantText, disconnectScriptParent, addSceneFromNode } = usePipelineStore.getState();
-  const { parents, expandedText } = useParentScripts(node.id);
+  const { updateVariant, transformVariant, duplicateVariant, setVariantText, addSceneFromNode } = usePipelineStore.getState();
+  const { expandedText } = useParentScripts(node.id);
   const def = PIPELINE_NODE_DEFS[node.type];
   const textOnly = isTextOnlyNode(def && { ...def, outputs: nodePorts(node).outputs });
   const prompt = (variant.paramsSnapshot?.__prompt as string) ?? '';
@@ -442,7 +463,7 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
   const cardSize = nodeSize(node);
   const ownWords = variant.text !== undefined ? countWords(variant.text) : null;
   const totalWords =
-    node.type === 'script-gen'
+    node.type === 'prompt'
       ? countWords(expandedText)
       : ownWords;
   const parentWords = totalWords !== null && ownWords !== null ? Math.max(0, totalWords - ownWords) : 0;
@@ -623,24 +644,13 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
       {variant.text !== undefined && variant.text !== null && (
         <div className={styles.field} style={{ marginTop: 8 }}>
           <label className={styles.fieldLabel}>Content (editable)</label>
-          {node.type === 'script-gen' ? (
-            <ScriptTagEditor
-              value={variant.text}
-              parents={parents}
-              variant="inspector"
-              ariaLabel={`Content editor for ${node.title}`}
-              onChange={(next) => setVariantText(node.id, variant.id, next)}
-              onDisconnectParent={(parentId) => disconnectScriptParent(node.id, parentId)}
-            />
-          ) : (
-            <textarea
-              className={`${styles.textarea} ${styles.contentEditor}`}
-              aria-label={`Content of ${variant.label}`}
-              value={variant.text}
-              onChange={(e) => setVariantText(node.id, variant.id, e.target.value)}
-              spellCheck={false}
-            />
-          )}
+          <textarea
+            className={`${styles.textarea} ${styles.contentEditor}`}
+            aria-label={`Content of ${variant.label}`}
+            value={variant.text}
+            onChange={(e) => setVariantText(node.id, variant.id, e.target.value)}
+            spellCheck={false}
+          />
         </div>
       )}
     </div>

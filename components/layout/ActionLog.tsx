@@ -1,306 +1,343 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle, ChevronDown, ChevronUp, Clock, FolderPlus, History, Image, ListX, Move, PencilLine, Redo2, RotateCcw,
+  Search, Settings, Sparkles, Trash2, Undo2, X, XCircle,
+} from 'lucide-react';
 import { listTrash, purgeFromTrash, restoreFromTrash, TRASH_CHANGED, type TrashRecord } from '@/lib/storage/trashClient';
-import { History, ChevronDown, ChevronUp, Trash2, X, RotateCcw, CheckCircle, XCircle, Clock, Sparkles, FolderPlus, Image, Move, Settings, Search, Undo2 } from 'lucide-react';
-import { usePipelineStore } from '@/stores/pipelineStore';
-import { Button } from '../ui/Button';
 import { useLogStore } from '@/stores';
-import styles from './ActionLog.module.css';
+import { usePipelineStore } from '@/stores/pipelineStore';
+import { formatShortcut } from '@/lib/shortcuts';
 import type { ActionLogEntry } from '@/types';
+import {
+  absoluteTime, ariaKeyShortcuts, categoryOf, emptyStateCopy, entryDetails, filterEntries, groupByTime, isUndone,
+  isWorkshopEdit, relativeTime, stepsToUndoPhrase, HISTORY_FILTER_LABEL, REDO_SHORTCUT, type HistoryFilter,
+} from './history/historyModel';
+import styles from './ActionLog.module.css';
 
-const formatTimestamp = (ts: number) => {
-  const date = new Date(ts);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffSec = Math.floor(diffMs / 1000);
-  const diffMin = Math.floor(diffSec / 60);
-  const diffHour = Math.floor(diffMin / 60);
+/** Relative times ("5 min ago") refresh at this pace while the popover is open. */
+const CLOCK_TICK_MS = 30_000;
+const HISTORY_FILTERS: HistoryFilter[] = ['all', 'edits', 'activity'];
+const CLEAR_LIST_CONFIRM = 'Clear this project\'s history list?\n\n'
+  + 'Only the list is emptied: canvas edits stay as they are, Undo and Redo keep working, '
+  + 'and other projects\' lists are kept.';
 
-  // Show relative time for recent actions
-  if (diffSec < 60) return `${diffSec}s ago`;
-  if (diffMin < 60) return `${diffMin}m ago`;
-  if (diffHour < 24) return `${diffHour}h ago`;
-  
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+const ENTRY_ICON: Partial<Record<ActionLogEntry['type'], React.ReactNode>> = {
+  workshop_edit: <PencilLine size={12} />,
+  generation_start: <Clock size={12} />,
+  generation_complete: <CheckCircle size={12} />,
+  generation_fail: <XCircle size={12} />,
+  file_import: <FolderPlus size={12} />,
+  file_export: <Image size={12} />,
+  canvas_add: <Image size={12} />,
+  canvas_remove: <Trash2 size={12} />,
+  canvas_move: <Move size={12} />,
+  canvas_resize: <Move size={12} />,
+  settings_change: <Settings size={12} />,
+  search: <Search size={12} />,
+  prompt_save: <Sparkles size={12} />,
 };
 
-const getActionConfig = (type: ActionLogEntry['type']): { icon: React.ReactNode; color: string; label: string } => {
-  switch (type) {
-    case 'generation_start':
-      return { icon: <Clock size={12} />, color: 'var(--accent-tertiary)', label: 'GEN' };
-    case 'generation_complete':
-      return { icon: <CheckCircle size={12} />, color: 'var(--success-solid)', label: 'GEN' };
-    case 'generation_fail':
-      return { icon: <XCircle size={12} />, color: 'var(--error-solid)', label: 'ERR' };
-    case 'file_import':
-      return { icon: <FolderPlus size={12} />, color: 'var(--info-solid)', label: 'IMP' };
-    case 'file_export':
-      return { icon: <Image size={12} />, color: 'var(--info-solid)', label: 'EXP' };
-    case 'canvas_add':
-      return { icon: <Image size={12} />, color: 'var(--accent-primary)', label: 'ADD' };
-    case 'canvas_remove':
-      return { icon: <Trash2 size={12} />, color: 'var(--error-solid)', label: 'DEL' };
-    case 'canvas_move':
-    case 'canvas_resize':
-      return { icon: <Move size={12} />, color: 'var(--text-secondary)', label: 'MOV' };
-    case 'settings_change':
-      return { icon: <Settings size={12} />, color: 'var(--accent-secondary)', label: 'SET' };
-    case 'search':
-      return { icon: <Search size={12} />, color: 'var(--text-secondary)', label: 'Search' };
-    case 'workshop_edit':
-      return { icon: <Undo2 size={12} />, color: 'var(--accent-primary)', label: 'Edit' };
-    case 'prompt_save':
-      return { icon: <Sparkles size={12} />, color: 'var(--accent-primary)', label: 'PRM' };
-    default:
-      return { icon: <History size={12} />, color: 'var(--text-muted)', label: 'LOG' };
-  }
-};
-
-// Format data parameters in a compact way
-const formatParams = (data?: Record<string, unknown>): string[] => {
-  if (!data) return [];
-  
-  const params: string[] = [];
-  
-  for (const [key, value] of Object.entries(data)) {
-    if (value === undefined || value === null) continue;
-    
-    let displayValue: string;
-    
-    if (typeof value === 'string') {
-      // Truncate long strings
-      displayValue = value.length > 30 ? `${value.slice(0, 27)}...` : value;
-    } else if (typeof value === 'number') {
-      displayValue = value.toString();
-    } else if (Array.isArray(value)) {
-      displayValue = `[${value.length}]`;
-    } else if (typeof value === 'object') {
-      displayValue = '{...}';
-    } else {
-      displayValue = String(value);
-    }
-    
-    // Format key: camelCase to readable
-    const readableKey = key.replace(/([A-Z])/g, ' $1').toLowerCase().trim();
-    params.push(`${readableKey}: ${displayValue}`);
-  }
-  
-  return params.slice(0, 4); // Max 4 params
-};
-
-interface ActionEntryProps {
-  entry: ActionLogEntry;
+function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
 }
 
-const ActionEntry: React.FC<ActionEntryProps & { canReturn?: boolean }> = ({ entry, canReturn }) => {
-  const config = getActionConfig(entry.type);
-  const returned = entry.data?.undone === true;
+/** The current project's entries (raw + digests), newest first, re-read whenever the log changes. */
+export function useProjectHistory(): ActionLogEntry[] {
+  // Subscribing to the raw entries re-renders on every new/compressed line; the project slice is derived from them.
+  useLogStore((state) => state.entries);
+  return useLogStore.getState().getEntriesForCurrentProject();
+}
 
-  if (entry.isDigest) {
-    const samples = (entry.data?.samples as { description: string }[] | undefined) ?? [];
-    return (
-      <div className={`${styles.entry} ${styles.digestEntry}`} title={samples.map((s) => s.description).join('\n')}>
-        <div className={styles.entryHeader}>
-          <span className={styles.entryBadge} style={{ background: 'var(--text-muted)' }}>
-            {config.icon}
-            <span>{entry.digestCount}×</span>
-          </span>
-          <span className={styles.entryTime}>{formatTimestamp(entry.timestamp)}</span>
+/** Category word on a line: workshop edits need none (the sentence says it) unless undone. */
+function categoryWord(entry: ActionLogEntry): string | null {
+  const category = categoryOf(entry.type);
+  if (entry.isDigest) return `${entry.digestCount ?? 0}× ${category.label}`;
+  if (isUndone(entry)) return 'Undone';
+  return isWorkshopEdit(entry) ? null : category.label;
+}
+
+function HistoryEntry({ entry, now, isNextUndo }: { entry: ActionLogEntry; now: number; isNextUndo: boolean }) {
+  const category = categoryOf(entry.type);
+  const word = categoryWord(entry);
+  const details = entry.isDigest || entry.type === 'search' ? [] : entryDetails(entry.data);
+  const digestSamples = (entry.data?.samples as { description: string }[] | undefined) ?? [];
+  return (
+    <li
+      className={styles.entry}
+      data-history-entry={entry.id}
+      data-tone={category.tone}
+      data-undone={isUndone(entry) || undefined}
+      data-digest={entry.isDigest || undefined}
+      title={entry.isDigest ? digestSamples.map((sample) => sample.description).join('\n') : undefined}
+    >
+      <span className={styles.entryIcon} aria-hidden="true">{ENTRY_ICON[entry.type] ?? <History size={12} />}</span>
+      <div className={styles.entryBody}>
+        <div className={styles.entryMeta}>
+          {word && <span className={styles.entryCategory}>{word}</span>}
+          {isNextUndo && <span className={styles.nextUndo}>Next undo</span>}
+          <time className={styles.entryTime} dateTime={new Date(entry.timestamp).toISOString()} title={absoluteTime(entry.timestamp)}>
+            {relativeTime(entry.timestamp, now)}
+          </time>
         </div>
         <div className={styles.entryDescription}>{entry.description}</div>
-      </div>
-    );
-  }
-
-  const params = entry.type === 'search' ? [] : formatParams(entry.data);
-
-  return (
-    <div className={`${styles.entry} ${returned ? styles.returned : ''}`}>
-      <div className={styles.entryHeader}>
-        <span className={styles.entryBadge} style={{ background: config.color }}>
-          {config.icon}
-          <span>{returned ? 'Returned' : config.label}</span>
-        </span>
-        <span className={styles.entryTime}>{formatTimestamp(entry.timestamp)}</span>
-        {canReturn && (
-          <button
-            type="button"
-            className={styles.returnBtn}
-            title="Return this edit"
-            onClick={() => usePipelineStore.getState().undo()}
-          >
-            <Undo2 size={12} />
-          </button>
+        {details.length > 0 && (
+          <div className={styles.entryDetails}>
+            {details.map((detail) => <span key={detail} className={styles.detail}>{detail}</span>)}
+          </div>
         )}
       </div>
-      <div className={styles.entryDescription}>{entry.description}</div>
-      {params.length > 0 && (
-        <div className={styles.entryParams}>
-          {params.map((param, idx) => (
-            <span key={idx} className={styles.param}>{param}</span>
-          ))}
-        </div>
-      )}
-    </div>
+    </li>
   );
-};
+}
 
-
-/** History → Trash: files deleted from the Explorer, restorable until deleted for good. */
-const TrashSection: React.FC = () => {
+/** Deleted files: the app-wide Trash (files deleted from the Explorer in any project), restorable until deleted for good. */
+function TrashSection({ now }: { now: number }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<TrashRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const itemCount = items?.length ?? 0;
 
   const refresh = useCallback(() => {
-    listTrash().then((list) => { setItems(list); setError(null); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    listTrash()
+      .then((list) => { setItems(list); setError(null); })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)));
   }, []);
+
+  const runTrashAction = async (id: string, action: (id: string) => Promise<unknown>) => {
+    setBusyId(id);
+    try {
+      await action(id);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusyId(null);
+      refresh();
+    }
+  };
+
   useEffect(() => {
     refresh();
     window.addEventListener(TRASH_CHANGED, refresh);
     return () => window.removeEventListener(TRASH_CHANGED, refresh);
   }, [refresh]);
 
-  const act = async (id: string, fn: (id: string) => Promise<unknown>) => {
-    setBusy(id);
-    try { await fn(id); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); refresh(); }
+  return (
+    <section className={styles.trash} data-trash-section aria-label="Deleted files">
+      <button
+        className={styles.disclosure}
+        onClick={() => setOpen((value) => !value)}
+        type="button"
+        aria-expanded={open}
+        title="Files deleted from the Explorer, in every project (the Trash). Restore them or delete them for good."
+      >
+        {open ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+        <Trash2 size={12} aria-hidden="true" /> Deleted files ({itemCount})
+        <span className={styles.disclosureScope}>all projects</span>
+      </button>
+      {open && error && <p className={styles.notice} role="alert">{error}</p>}
+      {open && !error && itemCount === 0 && <p className={styles.notice}>No deleted files. Files deleted from the Explorer wait here until deleted for good.</p>}
+      {open && itemCount > 0 && (
+        <ul className={styles.list}>
+          {items?.map((item) => (
+            <li key={item.id} className={styles.entry} data-tone="error" data-trash-item={item.id}>
+              <span className={styles.entryIcon} aria-hidden="true"><Trash2 size={12} /></span>
+              <div className={styles.entryBody}>
+                <div className={styles.entryMeta}>
+                  <span className={styles.entryCategory}>In Trash</span>
+                  <time className={styles.entryTime} dateTime={new Date(item.trashedAt).toISOString()} title={absoluteTime(item.trashedAt)}>
+                    {relativeTime(item.trashedAt, now)}
+                  </time>
+                </div>
+                <div className={styles.entryDescription} title={`${item.folderPath}/${item.name}`}>{item.name}</div>
+                <div className={styles.trashActions}>
+                  <button
+                    type="button"
+                    className={styles.textBtn}
+                    disabled={busyId === item.id}
+                    title={`Put back in ${item.folderPath}`}
+                    aria-label={`Restore ${item.name}`}
+                    data-trash-restore={item.id}
+                    onClick={() => void runTrashAction(item.id, restoreFromTrash)}
+                  >
+                    <RotateCcw size={11} /> Restore
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.textBtn}
+                    disabled={busyId === item.id}
+                    title="Delete for good"
+                    aria-label={`Delete ${item.name} for good`}
+                    data-trash-purge={item.id}
+                    onClick={() => {
+                      if (window.confirm(`Delete "${item.name}" for good? This cannot be undone.`)) void runTrashAction(item.id, purgeFromTrash);
+                    }}
+                  >
+                    <X size={11} /> Delete for good
+                  </button>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+interface ActionLogProps {
+  /** Id of the popover heading (the toolbar control's popover is labelled by it). */
+  headingId: string;
+  /** Undo shortcut from Settings ('mod+z'), printed in the Undo tooltip. */
+  undoShortcut: string;
+  onClose: () => void;
+}
+
+/**
+ * Action history panel: Undo / Redo / Clear list / Close in the header, the project's entries grouped by time
+ * with a filter (All · Edits · Other activity), and the deleted files (Trash). Hosted by the toolbar's History
+ * control. The list mirrors the undo stack: Undo strikes a line through, Redo re-applies the same line.
+ * Undo, Redo and Clear use `aria-disabled` (never `disabled`), so keyboard focus stays on them when they run out.
+ */
+export function ActionLog({ headingId, undoShortcut, onClose }: ActionLogProps) {
+  const [filter, setFilter] = useState<HistoryFilter>('all');
+  const [now, setNow] = useState(() => Date.now());
+  const [announcement, setAnnouncement] = useState('');
+  const projectEntries = useProjectHistory();
+  const clearProjectHistory = useLogStore((state) => state.clearProjectHistory);
+  const undoDepth = usePipelineStore((state) => state.undoDepth);
+  const redoDepth = usePipelineStore((state) => state.redoDepth);
+  const undoLabel = usePipelineStore((state) => state.undoLabel);
+  const redoLabel = usePipelineStore((state) => state.redoLabel);
+
+  const mac = isMacPlatform();
+  const undoKeys = formatShortcut(undoShortcut);
+  const redoKeys = formatShortcut(REDO_SHORTCUT);
+  const canUndo = undoDepth > 0;
+  const canRedo = redoDepth > 0;
+  const canClear = projectEntries.length > 0;
+  const undoName = undoLabel ? `Undo: ${undoLabel}` : 'Undo';
+  const redoName = redoLabel ? `Redo: ${redoLabel}` : 'Redo';
+  const nextUndoId = canUndo ? projectEntries.find((entry) => isWorkshopEdit(entry) && !isUndone(entry))?.id : undefined;
+  const filterCounts: Record<HistoryFilter, number> = {
+    all: projectEntries.length,
+    edits: filterEntries(projectEntries, 'edits').length,
+    activity: filterEntries(projectEntries, 'activity').length,
+  };
+  const sections = groupByTime(filterEntries(projectEntries, filter), now);
+  const emptyCopy = emptyStateCopy(filter, undoDepth);
+
+  const undoStep = () => {
+    if (!canUndo) return;
+    usePipelineStore.getState().undo();
+    setAnnouncement(`Undid: ${undoLabel ?? 'the last edit'}`);
+  };
+  const redoStep = () => {
+    if (!canRedo) return;
+    usePipelineStore.getState().redo();
+    setAnnouncement(`Redid: ${redoLabel ?? 'the last undone edit'}`);
+  };
+  const clearHistoryList = () => {
+    if (!canClear || !window.confirm(CLEAR_LIST_CONFIRM)) return;
+    clearProjectHistory();
+    setAnnouncement('History list cleared. Undo and Redo keep working.');
   };
 
-  const count = items?.length ?? 0;
-  return (
-    <div data-trash-section>
-      <button className={styles.expandButton} onClick={() => setOpen((v) => !v)} type="button" aria-expanded={open}>
-        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        <Trash2 size={12} /> Trash ({count})
-      </button>
-      {open && error && <div className={styles.empty}><span>{error}</span></div>}
-      {open && !error && count === 0 && <div className={styles.empty}><span>The Trash is empty.</span></div>}
-      {open && items?.map((item) => (
-        <div key={item.id} className={styles.entry} data-trash-item={item.id}>
-          <div className={styles.entryHeader}>
-            <span className={styles.entryBadge} style={{ background: 'var(--error-solid)' }}>BIN</span>
-            <span className={styles.entryTime}>{formatTimestamp(item.trashedAt)}</span>
-            <button
-              type="button"
-              className={styles.returnBtn}
-              disabled={busy === item.id}
-              title={`Put back in ${item.folderPath}`}
-              aria-label={`Restore ${item.name}`}
-              data-trash-restore={item.id}
-              onClick={() => void act(item.id, restoreFromTrash)}
-            >
-              <RotateCcw size={11} /> Restore
-            </button>
-            <button
-              type="button"
-              className={styles.returnBtn}
-              disabled={busy === item.id}
-              title="Delete for good"
-              aria-label={`Delete ${item.name} for good`}
-              data-trash-purge={item.id}
-              onClick={() => { if (window.confirm(`Delete "${item.name}" for good? This cannot be undone.`)) void act(item.id, purgeFromTrash); }}
-            >
-              <X size={11} />
-            </button>
-          </div>
-          <div className={styles.entryDescription} title={`${item.folderPath}/${item.name}`}>{item.name}</div>
-        </div>
-      ))}
-    </div>
-  );
-};
-
-export const ActionLog: React.FC = () => {
-  const { clearLog, getEntriesForCurrentProject } = useLogStore();
-  // Subscribe to the raw entries so this re-renders when new/compressed
-  // entries land, then derive the current project's slice from them.
-  useLogStore((s) => s.entries);
-  const [isOpen, setIsOpen] = useState(false);
-  const [showOther, setShowOther] = useState(false);
-  usePipelineStore((s) => s.undoDepth);
-
-  const projectEntries = getEntriesForCurrentProject();
-  const edits = projectEntries.filter((entry) => entry.type === 'workshop_edit');
-  const other = projectEntries.filter((entry) => entry.type !== 'workshop_edit');
-  const returnable = edits.filter((entry) => entry.data?.undone !== true);
-  const headId = returnable[0]?.id;
-
-  if (!isOpen) {
-    return (
-      <button
-        className={styles.toggleButton}
-        onClick={() => setIsOpen(true)}
-        title="History"
-        type="button"
-      >
-        <History size={16} />
-        {returnable.length > 0 && (
-          <span className={styles.badge}>{returnable.length}</span>
-        )}
-      </button>
-    );
-  }
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => { setNow(Date.now()); }, [projectEntries.length]);
 
   return (
-    <div className={styles.actionLog}>
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
-          <History size={14} />
-          <span>History</span>
-          <span className={styles.count}>{returnable.length}</span>
-        </div>
-        <div className={styles.headerRight}>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={clearLog}
-            title="Clear log"
+    <div className={styles.panel} data-history-panel>
+      <header className={styles.header}>
+        <h2 id={headingId} className={styles.title}>
+          <History size={14} aria-hidden="true" />
+          History
+          {canUndo && <span className={styles.count} data-history-depth>{undoDepth} to undo</span>}
+        </h2>
+        <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-disabled={!canUndo}
+            onClick={undoStep}
+            title={canUndo ? `${undoName} (${undoKeys})` : `Nothing to undo (${undoKeys})`}
+            aria-label={canUndo ? undoName : 'Undo: nothing to undo'}
+            aria-keyshortcuts={ariaKeyShortcuts(undoShortcut, mac)}
+            data-undo
           >
-            <Trash2 size={12} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setIsOpen(false)}
-            title="Close"
+            <Undo2 size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-disabled={!canRedo}
+            onClick={redoStep}
+            title={canRedo ? `${redoName} (${redoKeys})` : `Nothing to redo (${redoKeys})`}
+            aria-label={canRedo ? redoName : 'Redo: nothing to redo'}
+            aria-keyshortcuts={ariaKeyShortcuts(REDO_SHORTCUT, mac)}
+            data-redo
           >
-            <X size={14} />
-          </Button>
+            <Redo2 size={14} aria-hidden="true" />
+          </button>
+          <span className={styles.headerDivider} aria-hidden="true" />
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-disabled={!canClear}
+            onClick={clearHistoryList}
+            title={canClear
+              ? 'Clear list: empties this project\'s history list; canvas edits, Undo and Redo are kept'
+              : 'Clear list: the list is already empty'}
+            aria-label="Clear this project's history list"
+            data-history-clear
+          >
+            <ListX size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className={styles.iconBtn} onClick={onClose} title="Close history (Esc)" aria-label="Close history" aria-keyshortcuts="Escape">
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
+      </header>
+
+      <div className={styles.filters} role="group" aria-label="Show">
+        {HISTORY_FILTERS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className={styles.filter}
+            aria-pressed={filter === option}
+            onClick={() => setFilter(option)}
+            data-history-filter={option}
+          >
+            {HISTORY_FILTER_LABEL[option]} <span className={styles.filterCount}>{filterCounts[option]}</span>
+          </button>
+        ))}
       </div>
 
-      <div className={styles.entries}>
-        {edits.length === 0 && other.length === 0 ? (
-          <div className={styles.empty}>
-            <History size={24} />
-            <p>Nothing to return</p>
-            <span>Workshop edits land here, in the same order as Undo.</span>
+      <div className={styles.scroll}>
+        {sections.length === 0 ? (
+          <div className={styles.empty} data-history-empty>
+            <History size={22} aria-hidden="true" />
+            <p>{emptyCopy.title}</p>
+            <span>{emptyCopy.hint}</span>
           </div>
-        ) : (
-          <>
-            {edits.map((entry) => (
-              <ActionEntry key={entry.id} entry={entry} canReturn={entry.id === headId} />
-            ))}
-            {other.length > 0 && (
-              <button
-                className={styles.expandButton}
-                onClick={() => setShowOther((open) => !open)}
-                type="button"
-              >
-                {showOther ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                Other activity ({other.length})
-              </button>
-            )}
-            {showOther && other.slice(0, 12).map((entry) => (
-              <ActionEntry key={entry.id} entry={entry} />
-            ))}
-          </>
-        )}
-        <TrashSection />
+        ) : sections.map((section) => (
+          <section key={section.bucket} className={styles.section} aria-label={section.label}>
+            <h3 className={styles.sectionTitle}>{section.label}</h3>
+            <ul className={styles.list}>
+              {section.entries.map((entry) => (
+                <HistoryEntry key={entry.id} entry={entry} now={now} isNextUndo={entry.id === nextUndoId} />
+              ))}
+            </ul>
+          </section>
+        ))}
+        <TrashSection now={now} />
       </div>
+      <p className={styles.visuallyHidden} role="status" aria-live="polite" data-history-status>{announcement}</p>
     </div>
   );
-};
+}

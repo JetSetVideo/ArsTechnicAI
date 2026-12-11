@@ -1,13 +1,15 @@
 /**
- * Pure domain logic for the Write Script (`script-gen`) node:
+ * Pure domain logic for Prompt composition (R12: the former Write Script `script-gen` card is the Prompt card's
+ * AI writing mode):
  * - Canonical `@Tag` token parsing, serialization, syncing, removal, and cycle-safe expansion
- *   for multi-script parent → child composition.
+ *   for multi-prompt parent → child composition (`expandTagsTree` keeps who wrote which part, for Unroll).
  * - Live script metrics (words, expanded words, scenes, pages, screen time).
  * - Clear generation expectations (word count, pages, model, language, format, mode).
  * - Text-only node detection so Retouch tabs are never shown for text nodes.
  */
 import type { PipelineNodeDef } from '@/types/pipeline';
 import { BANANA_TEXT_MODELS } from './bananaModels';
+import { apiErrorFrom, modelFailureOf, ModelUnavailableError } from './modelError';
 
 export const SCRIPT_REF_REGEX = /@\{script:([a-zA-Z0-9_-]+)\}/g;
 
@@ -22,6 +24,8 @@ export interface ParentScriptInfo {
   text: string;
   wordCount: number;
   preview: string;
+  /** R12 P3: the source card's colour (stage), for its chip. */
+  color?: string;
 }
 
 export interface ScriptMetrics {
@@ -102,32 +106,79 @@ export function serializeScriptSegments(segments: ScriptSegment[]): string {
 }
 
 /**
+ * Join the text on both sides of a removed tag with ONE separator: the line break or space the tag was inserted
+ * with goes with it (R12 fix PWR-12: deleting a tagged card left a stray leading newline). Nothing at the edges.
+ */
+function joinAround(before: string, after: string): string {
+  const left = before.replace(/[ \t]*$/, '');
+  const right = after.replace(/^[ \t]*/, '');
+  const leftBreak = /\n$/.test(left);
+  const rightBreak = /^\n/.test(right);
+  if (!left.trim()) return right.replace(/^\s+/, '');
+  // Only space between this tag and the next piece: keep ONE separator (trailing ones are trimmed at the end).
+  if (!right.trim()) return `${left.replace(/\s+$/, '')}${/\n/.test(before + after) ? '\n' : ' '}`;
+  if (leftBreak && rightBreak) return `${left.replace(/\n+$/, '')}\n${right.replace(/^\n+/, '')}`;
+  if (leftBreak || rightBreak) return `${left}${right}`;
+  const glue = /^[,.;:!?)]/.test(right) || /\($/.test(left) ? '' : ' ';
+  return `${left}${glue}${right}`;
+}
+
+/** Drop the tags `drop(id)` says, joining their neighbours cleanly (see joinAround). */
+export function dropScriptTags(raw: string, drop: (nodeId: string) => boolean): string {
+  let out = '';
+  let dropped = false;
+  for (const seg of parseScriptSegments(raw)) {
+    if (seg.kind === 'ref' && drop(seg.nodeId)) { dropped = true; continue; }
+    const piece = seg.kind === 'ref' ? makeScriptTagToken(seg.nodeId) : seg.value;
+    out = dropped ? joinAround(out, piece) : out + piece;
+    dropped = false;
+  }
+  if (dropped) out = out.replace(/\s+$/, '');
+  return out;
+}
+
+export interface TagSyncOptions {
+  /** Tags kept although not wired (R12 fix: tags to cards that no longer exist stay as "missing card" chips). */
+  keep?: (nodeId: string) => boolean;
+  /** Title of a wired card: a literal `@Title` the user typed becomes its tag instead of appending one (NB-05). */
+  titleOf?: (nodeId: string) => string | undefined;
+}
+
+/** Index of a literal `@Title` (case-insensitive, whole word, outside tokens) in `raw`, or -1. */
+function literalTitleAt(raw: string, title: string): number {
+  if (!title.trim()) return -1;
+  const escaped = title.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(^|[^\\w{])@${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
+  const m = re.exec(raw);
+  return m ? m.index + m[1].length : -1;
+}
+
+/**
  * Syncs `@{script:<id>}` tags inside `raw` with the currently connected `parentIds`:
  * - Keeps existing tags in the exact positions the user dragged/placed them.
- * - Drops tags whose incoming edge was removed.
- * - Appends any newly wired parent IDs cleanly on a new line at the bottom.
+ * - Drops tags whose incoming edge was removed (unless `keep` says otherwise), with their separator.
+ * - A newly wired card whose title the user typed as `@Title` takes that place; others are appended on a new line.
  */
-export function syncScriptTagsWithParents(raw: string, parentIds: string[]): string {
+export function syncScriptTagsWithParents(raw: string, parentIds: string[], opts: TagSyncOptions = {}): string {
   const allowed = new Set(parentIds);
   const present = new Set<string>();
-  const kept: ScriptSegment[] = [];
+  const text = typeof raw === 'string' ? raw : '';
+  const seen = new Set<string>();
+  let result = dropScriptTags(text, (id) => {
+    const duplicate = seen.has(id);
+    seen.add(id);
+    if (duplicate) return true;
+    if (allowed.has(id) || opts.keep?.(id)) { present.add(id); return false; }
+    return true;
+  }).replace(/\n{3,}/g, '\n\n');
 
-  for (const seg of parseScriptSegments(raw)) {
-    if (seg.kind === 'ref') {
-      if (allowed.has(seg.nodeId) && !present.has(seg.nodeId)) {
-        present.add(seg.nodeId);
-        kept.push(seg);
-      }
-    } else {
-      kept.push(seg);
-    }
-  }
-
-  let result = serializeScriptSegments(kept).replace(/\n{3,}/g, '\n\n');
-  const missing = parentIds.filter((id) => !present.has(id));
-  for (const id of missing) {
+  for (const id of parentIds.filter((p) => !present.has(p))) {
     const token = makeScriptTagToken(id);
-    if (!result.trim()) {
+    const title = opts.titleOf?.(id);
+    const at = title ? literalTitleAt(result, title) : -1;
+    if (at >= 0) {
+      result = `${result.slice(0, at)}${token}${result.slice(at + 1 + title!.trim().length)}`;
+    } else if (!result.trim()) {
       result = token;
     } else {
       result = `${result.replace(/\s+$/, '')}\n${token}`;
@@ -136,12 +187,36 @@ export function syncScriptTagsWithParents(raw: string, parentIds: string[]): str
   return result;
 }
 
-/** Removes a single `@{script:<parentNodeId>}` token cleanly from `raw`. */
+/**
+ * NB-05: the `@query` being typed right before the caret (letters, digits, spaces inside a title are not allowed —
+ * the picker filters on the first word), or null when the caret is not after an `@` that starts a word.
+ */
+export function atQueryBefore(textBeforeCaret: string): string | null {
+  const m = /(^|[\s(“"«'])@([\p{L}\p{N}_'’&-]{0,30})$/u.exec(textBeforeCaret ?? '');
+  return m ? m[2] : null;
+}
+
+/**
+ * A16: move a tag one word left (-1) or right (+1) — the keyboard alternative to dragging a chip. The tag swaps
+ * places with the neighbouring word (or tag), so the spaces and line breaks between them stay where they were.
+ * Same string back at either end or when the tag is not in the text.
+ */
+export function moveScriptTag(raw: string, nodeId: string, dir: -1 | 1): string {
+  const token = makeScriptTagToken(nodeId);
+  const pieces: string[] = (typeof raw === 'string' ? raw : '').match(/@\{script:[a-zA-Z0-9_-]+\}|\s+|[^\s@]+|@/g) ?? [];
+  const at = pieces.indexOf(token);
+  if (at < 0) return raw;
+  let to = at + dir;
+  while (to >= 0 && to < pieces.length && /^\s+$/.test(pieces[to])) to += dir;
+  if (to < 0 || to >= pieces.length) return raw;
+  const next = [...pieces];
+  [next[at], next[to]] = [next[to], next[at]];
+  return next.join('');
+}
+
+/** Removes a single `@{script:<parentNodeId>}` token cleanly from `raw` (its separator goes with it). */
 export function removeScriptTag(raw: string, parentNodeId: string): string {
-  const segments = parseScriptSegments(raw).filter(
-    (seg) => !(seg.kind === 'ref' && seg.nodeId === parentNodeId),
-  );
-  return serializeScriptSegments(segments)
+  return dropScriptTags(raw, (id) => id === parentNodeId)
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -201,6 +276,85 @@ export function expandScriptReferences(
     .join('')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+// ── R12 P4: nested @tag expansion as a tree (Unroll) ─────────────────────────
+
+/** Shown where a tag would loop back into a card already being expanded. */
+export const TAG_CYCLE_MARK = '↻ cycle stopped';
+
+/** Expansion stops this deep even without a cycle (a long chain stays readable and bounded). */
+export const TAG_MAX_DEPTH = 12;
+
+export interface TagSource {
+  title: string;
+  /** Raw text of the source card (may hold its own @tags). */
+  text: string;
+}
+
+export type TagTreeStatus = 'ok' | 'empty' | 'missing' | 'cycle' | 'too-deep';
+
+export type TagTreePart =
+  | { kind: 'text'; value: string }
+  | {
+    kind: 'tag';
+    nodeId: string;
+    /** Source card title ('' when the card is missing). */
+    title: string;
+    /** 1 = a tag in the root text, 2 = a tag inside that card's text, … */
+    depth: number;
+    status: TagTreeStatus;
+    /** The source card's text, itself expanded (empty unless status is 'ok'). */
+    parts: TagTreePart[];
+  };
+
+/**
+ * Expands every `@{script:<id>}` in `raw` recursively into a tree that remembers which card each part came from.
+ * `rootId` (the card that owns `raw`) counts as already open, so a card tagging itself is a cycle.
+ * A cycle (A → B → A) stops with status 'cycle'; an unknown id is 'missing'; a card with no words is 'empty'.
+ */
+export function expandTagsTree(
+  raw: string,
+  resolve: (nodeId: string) => TagSource | undefined,
+  rootId?: string,
+): TagTreePart[] {
+  const walk = (text: string, open: string[], depth: number): TagTreePart[] => parseScriptSegments(text).map((seg) => {
+    if (seg.kind === 'text') return seg;
+    const source = resolve(seg.nodeId);
+    const base = { kind: 'tag' as const, nodeId: seg.nodeId, title: source?.title ?? '', depth };
+    if (!source) return { ...base, status: 'missing' as const, parts: [] };
+    if (open.includes(seg.nodeId)) return { ...base, status: 'cycle' as const, parts: [] };
+    if (depth > TAG_MAX_DEPTH) return { ...base, status: 'too-deep' as const, parts: [] };
+    if (!source.text.trim()) return { ...base, status: 'empty' as const, parts: [] };
+    return { ...base, status: 'ok' as const, parts: walk(source.text, [...open, seg.nodeId], depth + 1) };
+  });
+  return walk(typeof raw === 'string' ? raw : '', rootId ? [rootId] : [], 1);
+}
+
+/** The final text of an expanded tree (what the model receives): tags become their cards' words, nothing else. */
+export function tagTreeText(parts: TagTreePart[]): string {
+  const flat = (list: TagTreePart[]): string => list
+    .map((p) => (p.kind === 'text' ? p.value : p.status === 'ok' ? flat(p.parts).trim() : ''))
+    .join('');
+  return flat(parts).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Deepest tag level in a tree (0 = no tag). */
+export function tagTreeDepth(parts: TagTreePart[]): number {
+  let max = 0;
+  for (const p of parts) if (p.kind === 'tag') max = Math.max(max, p.depth, tagTreeDepth(p.parts));
+  return max;
+}
+
+/** Every problem tag in a tree, depth-first (missing cards, cycles, empty cards). */
+export function tagTreeProblems(parts: TagTreePart[]): Extract<TagTreePart, { kind: 'tag' }>[] {
+  const out: Extract<TagTreePart, { kind: 'tag' }>[] = [];
+  for (const p of parts) {
+    if (p.kind !== 'tag') continue;
+    if (p.status !== 'ok') out.push(p);
+    out.push(...tagTreeProblems(p.parts));
+  }
+  return out;
 }
 
 export function countScriptMetrics(raw: string, expanded: string, format: ScriptFormatId = 'fountain'): ScriptMetrics {
@@ -324,4 +478,39 @@ export function buildScriptGenerationPrompt(opts: {
 
   lines.push('\nReturn only the formatted script text with no meta commentary.');
   return lines.join('\n');
+}
+
+/**
+ * R12 P1: one AI writing call for a Prompt card in a writing mode (New draft · Weave @tags · Continue · Refine).
+ * Made ONLY from the Prompt panel's Write button; never writes anything — the panel shows the answer and the user
+ * accepts it as a new version. Tests inject `fetchImpl`.
+ */
+/** R12 LK6: every failure says the prompt is unchanged; a model failure stays structured (→ the Fix model note). */
+export function unchangedError(err: Error): Error {
+  const failure = modelFailureOf(err);
+  const message = `${err.message} — your prompt is unchanged.`;
+  return failure ? new ModelUnavailableError({ ...failure, message }) : new Error(message);
+}
+
+export async function requestScriptDraft(
+  body: { prompt: string; model?: string; temperature?: number },
+  apiKey: string | undefined,
+  fetchImpl: typeof fetch = (...a) => fetch(...a),
+): Promise<{ text: string; model?: string }> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl('/api/pipeline/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'text', prompt: body.prompt, model: body.model, temperature: body.temperature ?? 0.9, ...(apiKey ? { apiKey } : {}) }),
+    });
+  } catch {
+    throw new Error('Could not reach the AI — your prompt is unchanged.');
+  }
+  const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string; model?: string };
+  // R12 LK6: a model the key cannot reach comes back structured (ModelUnavailableError → the Fix model note).
+  if (!resp.ok) throw unchangedError(apiErrorFrom('/api/pipeline/generate', resp.status, { ...data, error: data.error || `The AI did not answer (${resp.status})` }));
+  const text = data.text?.trim();
+  if (!text) throw new Error('The AI sent back nothing — your prompt is unchanged.');
+  return { text, model: data.model };
 }

@@ -15,7 +15,7 @@ export const generateNodeDefs: NodeDefBuilder = (kit) => ({
     tags: ['generate', 'create', 'make', 'ai', 'picture', 'image', 'text', 'describe', 'caption', 'alt text',
       'product copy', 'batch', 'restore', 'render', 'nano banana'],
     inputs: [
-      { id: 'prompt', label: 'Prompts', type: 'text', optional: true, multi: true },
+      { id: 'prompt', label: 'Prompt', type: 'text', optional: true, multi: true },
       { id: 'pictures', label: 'Pictures', type: 'image-set', optional: true, multi: true },
       { id: 'sketch', label: 'Sketch', type: 'image', optional: true, multi: true },
       { id: 'annotated', label: 'Picture + notes', type: 'image', optional: true },
@@ -52,6 +52,11 @@ export const generateNodeDefs: NodeDefBuilder = (kit) => ({
       { id: 'sketchStrength', label: 'Follow the sketch', widget: 'slider', section: 'Picture', default: 0.7, min: 0, max: 1, step: 0.05,
         help: 'How closely the picture follows the wired sketch (composition and poses, never its lines as ink).' },
       // Text mode
+      // R12 LK4: the text model is a choice too (a key may reach 3.7 but not 3.8) — Fix model switches it.
+      { id: 'textModel', label: 'Model', widget: 'select', section: 'Text', default: 'gemini-3.8-flash',
+        options: kit.opts(['gemini-3.8-flash', 'Gemini 3.8 Flash · reads pictures and documents'], ['gemini-3.7-flash', 'Gemini 3.7 Flash'],
+          ['gemini-3.6-flash', 'Gemini 3.6 Flash'], ['gemini-3.5-flash', 'Gemini 3.5 Flash']),
+        visibleWhen: { param: 'mode', in: ['text'] } },
       { id: 'textPreset', label: 'Task', widget: 'select', section: 'Text', default: 'describe',
         options: kit.opts(['describe', 'Describe'], ['label', 'Read the label'], ['defects', 'List defects'], ['alt', 'Alt text (≤125)'],
           ['product', 'Product copy'], ['shot', 'Shot description'], ['dialogue', 'Dialogue variants'], ['free', 'Free instruction']),

@@ -16,6 +16,8 @@
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { CHARACTER_TYPE, characterFill } from '@/lib/pipeline/characterRefs';
+import { dropScriptTags, SCRIPT_REF_REGEX, tagTreeText } from '@/lib/pipeline/scriptComposition';
+import { expandText, isWrittenOutput, TAG_INPUT_PORT, TAG_OWNER_TYPES, taggedIds, tagSourceText } from '@/lib/pipeline/promptTags';
 // W10 fix (lane reuse): the Character runner registers itself here (every runner/plan path imports this module)
 // until lib/pipeline/runners/index.ts lists it — proposals-reuse.md.
 import '@/lib/pipeline/runners/character';
@@ -161,33 +163,62 @@ export function promptPayload(node: PipelineNode, variant?: NodeVariant): Prompt
   return { text, negative, lists, variables: portVariables(text, negative, lists) };
 }
 
+/** Values wired into a Prompt: variables, untagged context paragraphs, and the expanded text of each @tag. */
+export interface WiredPromptVars {
+  values: Record<string, string>;
+  context: string[];
+  /** R12 P4: `@{script:<id>}` → that card's words, nested tags expanded (cycles / missing cards give ''). */
+  tags?: Record<string, string>;
+}
+
 /**
  * Text wired INTO a Prompt node: `var:<name>` ports → values (several wires on one port join with ", "),
- * `context` port → extra paragraphs. Reads each source's front version text; a Character (W10 fix) gives its
- * name + look (`characterFill`: "Nia (short black hair; wearing a red scarf)") even before it has a version.
+ * `context` port → the @tag texts (R12: a wired card is tagged in the text and inlined there) or, when its tag was
+ * removed from the text, an extra paragraph. Reads each source's front version text; a Character (W10 fix) gives
+ * its name + look (`characterFill`: "Nia (short black hair; wearing a red scarf)") even before it has a version.
  */
 export function wiredPromptVars(
   node: PipelineNode,
   nodes: PipelineNode[],
   edges: PipelineEdge[],
-): { values: Record<string, string>; context: string[] } {
+): WiredPromptVars {
   const values: Record<string, string> = {};
   const context: string[] = [];
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  const ownText = tagSourceText(node);
+  const tagged = new Set(taggedIds(ownText));
+  // R12 L3: an AI-written output already holds the tagged cards' words (they were its brief's inputs).
+  const writtenOutput = isWrittenOutput(frontVariant(node));
   for (const e of edges) {
     if (e.to !== node.id) continue;
     const src = byId.get(e.from);
     if (!src) continue;
-    const text = (src.type === CHARACTER_TYPE ? characterFill(src) : (frontVariant(src)?.text ?? '')).trim();
+    if (e.toPort === TAG_INPUT_PORT && (tagged.has(src.id) || writtenOutput)) continue;
+    const raw = src.type === CHARACTER_TYPE ? characterFill(src) : (frontVariant(src)?.text ?? '');
+    const text = (raw.includes('@{script:') ? expandText(raw, nodes, src.id).text : raw).trim();
     if (!text) continue;
     if (e.toPort.startsWith(VAR_PORT_PREFIX)) {
       const name = e.toPort.slice(VAR_PORT_PREFIX.length);
       values[name] = values[name] ? `${values[name]}, ${text}` : text;
-    } else if (e.toPort === 'context') {
+    } else if (e.toPort === TAG_INPUT_PORT) {
       context.push(text);
     }
   }
-  return { values, context };
+  const tags: Record<string, string> = {};
+  if (tagged.size) {
+    for (const part of expandText(ownText, nodes, node.id).parts) {
+      if (part.kind === 'tag' && !(part.nodeId in tags)) tags[part.nodeId] = part.status === 'ok' ? tagTreeText(part.parts) : '';
+    }
+  }
+  return { values, context, tags };
+}
+
+/** Replace every @tag with its expanded words; unknown / empty tags go with their separator (no stray " ."). */
+export function replaceTags(text: string, tags: Record<string, string> | undefined): string {
+  if (!text || !text.includes('@{script:')) return text ?? '';
+  return dropScriptTags(text, (id) => !tags?.[id]?.trim())
+    .replace(SCRIPT_REF_REGEX, (_whole, id: string) => tags?.[id] ?? '')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export interface PromptRun {
@@ -203,7 +234,7 @@ export interface PromptRun {
 /** One run per list combination (lists the text does not use never multiply). */
 export function expandPrompt(
   payload: PromptPayload,
-  wired?: { values: Record<string, string>; context: string[] },
+  wired?: WiredPromptVars,
   opts: { cap?: number } = {},
 ): PromptRun[] {
   const combos = listCombos(payload.lists, usedListNames(payload), opts.cap ?? LIST_RUN_CAP);
@@ -211,12 +242,27 @@ export function expandPrompt(
   const ctx = (wired?.context ?? []).filter(Boolean);
   return combos.map((combo) => {
     const values = { ...base, ...combo };
-    const main = fillTemplate(payload.text, values);
+    const main = fillTemplate(replaceTags(payload.text, wired?.tags), values);
     const neg = fillTemplate(payload.negative, values);
     const text = ctx.length ? [main.text.trim(), ...ctx].filter(Boolean).join('\n\n') : main.text;
     const missing = [...main.missing, ...neg.missing.filter((m) => !main.missing.includes(m))];
     return { text, negative: neg.text, values, missing };
   });
+}
+
+/**
+ * R12 fix L2: the text a wire carries to ANY card (Shot List, Key Visual, Dialogue, NB3 nodes…). A Prompt sends
+ * its words with @tags expanded (missing cards skipped), wired `{variables}` filled and untagged context added —
+ * never a raw `@{script:<id>}` token. List variables stay as written (only Generate makes one run per value).
+ * Other cards send their version's text as is.
+ */
+export function wireText(src: PipelineNode, variant: NodeVariant | undefined, nodes: PipelineNode[], edges: PipelineEdge[]): string {
+  if (!TAG_OWNER_TYPES.has(src.type)) return variant?.text ?? '';
+  const payload = promptPayload(src, variant);
+  if (!payload.text.trim()) return '';
+  const wired = wiredPromptVars(src, nodes, edges);
+  const main = fillTemplate(replaceTags(payload.text, wired.tags), wired.values).text.trim();
+  return [main, ...wired.context].filter(Boolean).join('\n\n');
 }
 
 /** Short card/panel line: "3 runs · bg × 3" / "12 runs · bg × 3 · light × 4" / "" with no list. */

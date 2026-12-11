@@ -17,6 +17,7 @@ import {
   type WheelSlice,
 } from '@/lib/pipeline/wheelSlices';
 import styles from './WorkshopFlow.module.css';
+import wheelKeys from './flow/WireGesture.module.css';
 
 interface Props {
   slices: WheelSlice[];
@@ -26,6 +27,8 @@ interface Props {
   space?: MenuSpace;
   onPick: (sliceId: string, optionId: string) => void;
   onCancel: () => void;
+  /** The centre button (default: an "×" that closes). The link wheel makes it "Delete wire" (R12 W1). */
+  centre?: { label: string; icon: React.ReactNode; className?: string; onPress: () => void };
 }
 
 interface FanRow {
@@ -43,7 +46,7 @@ interface FanRow {
 /** Pointer must rest this long on a wedge before its submenu opens (no flicker while crossing wedges). */
 const OPEN_DWELL_MS = 80;
 
-export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE, space, onPick, onCancel }) => {
+export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE, space, onPick, onCancel, centre }) => {
   const { ring, overflow } = packWheelSlices(slices);
   const shown: WheelSlice[] = overflow.length === 0 ? ring : [
     ...ring,
@@ -53,6 +56,8 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
   const [drillId, setDrillId] = useState<string | null>(null);
   const [focusIndex, setFocusIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
+  /** R12 fix A7: set by a keyboard move; the effect below puts DOM focus on the wedge / row it names. */
+  const keyFocusRef = useRef(false);
   const closeTimer = useRef<number | null>(null);
   const dwellTimer = useRef<number | null>(null);
   const holdOpen = () => {
@@ -126,8 +131,34 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
   };
   const kidSliceId = parentRow?.sliceId ?? '';
 
+  // R12 fix A7: keyboard moves put real DOM focus on the active wedge or row (screen readers hear it, the ring shows).
+  useEffect(() => {
+    if (!keyFocusRef.current) return;
+    keyFocusRef.current = false;
+    const root = rootRef.current;
+    if (!root) return;
+    const rows = [...root.querySelectorAll<HTMLElement>(drillId ? '[data-fan-item][data-child]' : '[data-fan-item]:not([data-child])')];
+    const target = focusIndex >= 0 ? rows[focusIndex] : openId ? root.querySelector<HTMLElement>(`[data-wedge="${CSS.escape(openId)}"]`) : null;
+    target?.focus({ preventScroll: true });
+  }, [openId, drillId, focusIndex]);
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     const key = event.key;
+    // R12 fix A2: Enter / Space on a focused button (Delete wire, a wedge, a row) is that button's own click.
+    const onButton = event.target !== rootRef.current && (event.target as HTMLElement).tagName === 'BUTTON';
+    if ((key === 'Enter' || key === ' ') && onButton) return;
+    if (key === 'Tab') {
+      // Tab / Shift+Tab cycle the wedges and the centre and never leave the wheel (Esc does); an open fan closes.
+      event.preventDefault();
+      const stops = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-wedge], [data-wheel-centre], [data-wheel-close]') ?? [])];
+      if (stops.length === 0) return;
+      const here = stops.indexOf(event.target as HTMLElement);
+      const from = here >= 0 ? here : openIndex >= 0 ? openIndex : (event.shiftKey ? 0 : -1);
+      const next = (from + (event.shiftKey ? -1 : 1) + stops.length) % stops.length;
+      if (openSlice) open(null);
+      stops[next].focus({ preventScroll: true });
+      return;
+    }
     if (key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -141,11 +172,13 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
       event.preventDefault();
       const step = key === 'ArrowRight' ? 1 : -1;
       const from = openIndex >= 0 ? openIndex : (step > 0 ? -1 : 0);
+      keyFocusRef.current = true;
       open(shown[(from + step + count) % count].id);
       return;
     }
     if (key === 'ArrowDown' || key === 'ArrowUp') {
       event.preventDefault();
+      keyFocusRef.current = true;
       if (!openSlice) { open(shown[0].id); return; }
       const rows = drillId ? kids.length : fan.length;
       if (rows === 0) return;
@@ -164,6 +197,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
       const row = fan[focusIndex] ?? (fan.length === 1 ? fan[0] : undefined);
       if (!row) return;
       if (row.children.length > 0) {
+        keyFocusRef.current = true;
         setDrillId(row.id);
         setFocusIndex(0);
         return;
@@ -178,7 +212,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
       data-wheel
       data-wheel-size={size}
       data-has-open={openSlice && fan.length > 0 ? 'true' : undefined}
-      className={styles.wheel}
+      className={`${styles.wheel} ${wheelKeys.wheelKeys}`}
       style={style}
       tabIndex={-1}
       role="menu"
@@ -203,6 +237,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
             className={styles.wedge}
             data-wedge={slice.id}
             data-open={isOpen ? 'true' : undefined}
+            role="menuitem"
             aria-haspopup="menu"
             aria-expanded={isOpen}
             style={{
@@ -211,6 +246,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
               ['--stage-color' as string]: slice.color,
             }}
             title={slice.label}
+            onFocus={() => { if (openId && openId !== slice.id) open(null); }}
             onPointerEnter={() => {
               holdOpen();
               cancelDwell();
@@ -239,9 +275,24 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
           </button>
         );
       })}
-      <button type="button" className={styles.wheelCancel} onClick={onCancel} aria-label="Close">
-        <X size={16} />
-      </button>
+      {centre ? (
+        <button
+          type="button"
+          className={`${styles.wheelCancel} ${centre.className ?? ''}`}
+          role="menuitem"
+          onFocus={() => { if (openId) open(null); }}
+          onClick={centre.onPress}
+          title={centre.label}
+          data-wheel-centre
+        >
+          {centre.icon}
+          <span>{centre.label}</span>
+        </button>
+      ) : (
+        <button type="button" role="menuitem" className={styles.wheelCancel} onClick={onCancel} aria-label="Close" data-wheel-close>
+          <X size={16} />
+        </button>
+      )}
       {openSlice && fan.length > 0 && (
         <>
           <div
@@ -293,7 +344,11 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
                   holdOpen();
                   setDrillId(drills ? row.id : null);
                 }}
-                onClick={() => pickRow(row)}
+                onClick={(event) => {
+                  // A keyboard click (detail 0) on a family row moves focus into its first child.
+                  if (drills && event.detail === 0) { keyFocusRef.current = true; setFocusIndex(0); }
+                  pickRow(row);
+                }}
               >
                 <span className={styles.fanIcon}>{nodeIcon(row.icon, 13)}</span>
                 <span className={styles.fanText}>

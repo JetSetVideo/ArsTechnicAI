@@ -396,12 +396,15 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     ],
   },
 
+  // R12 P1: Write Script is the Prompt card's AI writing mode. Old cards are converted on load
+  // (lib/pipeline/promptTagsMigration.ts); this def only keeps an unconverted graph readable.
   'script-gen': {
     type: 'script-gen', stage: 'script',
-    title: 'Write Script', subtitle: 'Screenplay & multi-script editor', icon: 'pen-line',
+    title: 'Prompt', subtitle: 'Converted to a Prompt card on load', icon: 'pen-line',
     execution: 'banana-text',
+    legacy: true,
     inputs: [
-      { id: 'scripts', label: 'Scripts', type: 'script', optional: true, multi: true },
+      { id: 'scripts', label: 'Prompt', type: 'script', optional: true, multi: true },
       { id: 'logline', label: 'Logline', type: 'text', optional: true },
       { id: 'moodboard', label: 'Moodboard', type: 'image-set', optional: true },
     ],

@@ -50,55 +50,79 @@
   opacity: 1;
 }
 
-/* ── Filters ──────────────────────────────────────── */
+/* ── Filters (round 10): one row — type chips ▸ kind sub-chips · layout switch · Import ─────── */
 .filters {
   display: flex;
-  gap: var(--space-2);
-  flex-wrap: wrap;
   align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
-.filterButton {
+.typeChips {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: var(--font-xs);
-  cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-.filterButton[aria-pressed="true"] {
-  background: var(--accent-primary-alpha);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
+/* Chips are gn-chip (look + states from styles/gn-states.css); these rules only tune spacing and the count. */
+.filterButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.filterButton[aria-pressed="true"] .filterCount,
+.kindChip[aria-pressed="true"] .filterCount { opacity: 0.9; }
+
+.kindChips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 4px;
+  border-left: 1px solid var(--border-color);
+  margin-left: 2px;
+}
+
+.kindBranch {
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 0 2px 0 4px;
+}
+
+.kindChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  letter-spacing: 0.03em;
 }
 
 .filtersTrailing {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   margin-left: auto;
+  flex-shrink: 0;
+}
+
+.viewSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .importToolbarBtn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
-  background: rgba(0, 212, 170, 0.12);
-  border: 1px solid rgba(0, 212, 170, 0.35);
-  border-radius: var(--radius-md);
-  color: var(--accent-primary);
-  font-size: var(--font-xs);
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  white-space: nowrap;
 }
 
 .importToolbarBtn:disabled {
@@ -108,42 +132,11 @@
 
 .filterCount {
   font-size: 10px;
-  opacity: 0.5;
+  opacity: 0.6;
   font-weight: 600;
   min-width: 14px;
   text-align: center;
-}
-
-.filterSelectLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: var(--font-xs);
-  background: var(--bg-tertiary);
-}
-
-.filterSelect {
-  border: none;
-  outline: 2px solid transparent;
-  color: var(--text-primary);
-  background: transparent;
-  font-size: var(--font-xs);
-  padding: var(--space-1) 0;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .filterButton:hover {
-    border-color: var(--accent-primary);
-    color: var(--text-primary);
-  }
-  .importToolbarBtn:hover:not(:disabled) {
-    background: rgba(0, 212, 170, 0.2);
-    border-color: var(--accent-primary);
-  }
+  font-variant-numeric: tabular-nums;
 }
 
 .templateLeaderboard {
@@ -267,25 +260,22 @@
   transition: background-color 120ms ease;
 }
 
-.groupChev,
 .groupIcon {
   display: inline-flex;
   align-items: center;
   color: var(--text-muted);
   flex-shrink: 0;
-}
-
-.groupSection[data-kind="project"] .groupIcon {
-  color: var(--accent-primary);
+  transition: color 140ms ease, transform 140ms ease;
 }
 
 .groupTitle {
   font-size: var(--font-sm);
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: font-size 140ms ease, color 140ms ease;
 }
 
 .groupPath {
@@ -294,12 +284,35 @@
   color: var(--text-muted);
   padding: 1px 6px;
   border-radius: 4px;
+  border: 1px solid transparent;
   background: rgba(255, 255, 255, 0.04);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
   flex-shrink: 1;
+  transition: font-size 140ms ease, color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+/* Open (and hover / keyboard focus): bigger, highlighted title + path, accent folder. */
+.groupSection[data-open="true"] .groupIcon,
+.groupToggle:hover .groupIcon,
+.groupToggle:focus-visible .groupIcon { color: var(--accent-primary); }
+
+.groupSection[data-open="true"] .groupTitle,
+.groupToggle:hover .groupTitle,
+.groupToggle:focus-visible .groupTitle {
+  font-size: var(--font-md, 15px);
+  color: var(--text-primary);
+}
+
+.groupSection[data-open="true"] .groupPath,
+.groupToggle:hover .groupPath,
+.groupToggle:focus-visible .groupPath {
+  font-size: 12px;
+  color: var(--accent-primary);
+  background: rgba(0, 212, 170, 0.1);
+  border-color: rgba(0, 212, 170, 0.32);
 }
 
 .groupCount {
@@ -458,6 +471,24 @@
   transform: translateY(-2px);
 }
 
+.assetCard[data-family-root="true"] {
+  border-color: #f5c542;
+  box-shadow: 0 0 0 1px #f5c542;
+}
+
+.assetCard[data-flash="true"] {
+  animation: assetFlash 1.2s ease-out;
+}
+
+@keyframes assetFlash {
+  0%, 30% { box-shadow: 0 0 0 3px #f5c542, 0 0 24px rgba(245, 197, 66, 0.5); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assetCard[data-flash="true"] { animation: none; box-shadow: 0 0 0 3px #f5c542; }
+}
+
 .assetCard[data-selected="true"] {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 1px var(--accent-primary);
@@ -467,18 +498,25 @@
 .assetThumbnail {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  background: var(--bg-tertiary);
+  aspect-ratio: 4 / 3;
+  /* Neutral backdrop: the picture keeps its real proportions (contain), letterboxed, never cropped to a band. */
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.035) 0% 25%, transparent 0% 50%) 50% / 16px 16px,
+    #0c0c12;
   overflow: hidden;
   flex-shrink: 0;
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
 }
 
+/* A missing file: hide the broken-image glyph and its alt text, the backdrop stays. */
+.assetThumbnail img[data-broken="true"] { visibility: hidden; }
+
 .assetThumbnail img {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center;
 }
 
@@ -535,6 +573,38 @@
   gap: 4px;
 }
 
+.typeKind {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.kindSeg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.kindSeg::before {
+  content: '▸';
+  opacity: 0.6;
+}
+
+.typeKind .typeBadge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0;
+}
+
 .fileKindBadge,
 .typeBadge {
   padding: 2px 7px;
@@ -568,6 +638,10 @@
 }
 
 .moreButton:hover { background: rgba(0, 0, 0, 0.82); }
+
+.moreButton[data-family-button]:not([data-has-family]) { opacity: 0.55; }
+.moreButton[data-family-button][data-has-family] { color: #f5c542; }
+.moreButton[data-family-button][aria-pressed="true"] { background: #f5c542; color: #111; opacity: 1; }
 
 .cardMenu {
   position: absolute;
@@ -655,6 +729,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  background: transparent;
   padding: var(--space-2) var(--space-3) var(--space-3);
   flex: 1;
 }
@@ -688,6 +763,55 @@
   font-size: 10px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.sizeChip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 1px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sizeUnit { font-size: 9px; font-weight: 500; color: var(--text-muted); margin-left: 1px; }
+.sizeSep { color: var(--text-muted); padding: 0 2px; }
+.sizeUnknown { font-weight: 400; color: var(--text-muted); }
+
+.modelChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--model-color, #9ca3af) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--model-color, #9ca3af) 14%, transparent);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.modelDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--model-color, #9ca3af);
+  flex-shrink: 0;
+}
+
+.editedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px dashed rgba(255, 95, 200, 0.6);
+  border-radius: var(--radius-sm);
+  color: #ff9fdc;
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .sourceChip {
@@ -904,6 +1028,9 @@
   .assetCard {
     min-height: 240px;
   }
+
+  .filters { flex-wrap: wrap; }
+  .filtersTrailing { margin-left: 0; }
 }
 
 @media (max-width: 480px) {

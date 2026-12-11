@@ -15,6 +15,20 @@ export const BANANA_TEXT_MODELS = [
   'gemini-3.5-flash',
 ] as const;
 
+/** R12 LK4: display names of the text models a card can pick (Generate text mode, Prompt AI writing). */
+export const BANANA_TEXT_MODEL_NAMES: Record<(typeof BANANA_TEXT_MODELS)[number], string> = {
+  'gemini-3.8-flash': 'Gemini 3.8 Flash',
+  'gemini-3.7-flash': 'Gemini 3.7 Flash',
+  'gemini-3.6-flash': 'Gemini 3.6 Flash',
+  'gemini-3.5-flash': 'Gemini 3.5 Flash',
+};
+
+/** The text model a card's params pick (`key` = its param id); unknown or missing → the newest one. */
+export function textModelOf(params: Record<string, unknown> | undefined, key = 'textModel'): string {
+  const v = params?.[key];
+  return typeof v === 'string' && (BANANA_TEXT_MODELS as readonly string[]).includes(v) ? v : BANANA_TEXT_MODELS[0];
+}
+
 // ── Image output shape (W7 D12/D13) ─────────────────────────────────────────
 
 /** The aspect ratios Gemini image models accept in `imageConfig.aspectRatio`. */

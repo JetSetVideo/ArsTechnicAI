@@ -36,6 +36,7 @@ not a plan, not an intention.
 | U12 | Panning or zooming during a node drag pulls the node off the cursor and can settle it in the wrong lane (pre-existing; undo restores) | changes the graph by accident | — | node drag session in `WorkshopFlow.tsx` | open — ergonomist + breaker | R6.5 breaker #3 |
 | U13 | Touch pinch first deselects the node (closes the inspector); zoom changes not announced to screen readers; ⌘/Shift pressed during momentum turns a pan into a zoom; layer editor has no zoom | tablet, screen-reader and trackpad polish | — | `WorkshopFlow.tsx`, `useCanvasGestures.ts`, `LayerEditorModal.tsx` | open | R6.5 |
 | U14 | The editor blocks pinch page-zoom; on an iPad with no keyboard nothing is left to enlarge panel text (WCAG 1.4.4) | accessibility vs. the requested behaviour | — | `usePreventPageZoom` | open — **decision for the user** | R6.5 accessibilist F4 |
+| U15 | Explorer file tree: no Shift-range or Cmd/Ctrl multi-select on pictures (only singular `selectedPath`) | user cannot multi-select like LayerTree / AssetsGrid | LayerTree + AssetsGrid patterns (no donor) | `ExplorerPanel.tsx` (panel-local; keep store singular) | built — panel-local Shift/⌘·Ctrl; drag+delete use the set; store stays singular | R8.0–R8.1 |
 
 ## The graph
 
@@ -97,3 +98,53 @@ not a plan, not an intention.
 | W7-6 | Animatic player, board all shots, implicit face from a Character | director flow | — | storyboard nodes | deferred | PROPOSALS-director P3-P5 |
 | W7-7 | Audio nodes return text but promise audio; Sequence ignores wired clips | dead promises | — | audio/assembly nodes | deferred | PROPOSALS-graph |
 | W7-8 | Keyboard path to node cards and ports | accessibility | — | canvas | open | PROPOSALS-critic |
+
+## D — One Drawing Studio (2026-12-10)
+
+Host = full `DrawingStudio` / `StudioEngine`. `SketchEditor` stays a thin shell. `LayerEditorModal` keeps AssetLayer workshop chrome (masks, collage, Apply) but loses crude ink/rect/ellipse/arrow/color strip as a parallel editor. Prefer Phase A first; Phase B only if A gates green in-session.
+
+| # | Row | Why | Donor / source | Destination target | State | Evidence |
+|---|-----|-----|----------------|--------------------|-------|----------|
+| D1 | Retire LayerEditorModal crude draw tools; one ink host = DrawingStudio | User: never two drawing toolbars; Atelier is the host | advocate intake 2026-12-10; surveyor 3 surfaces | `LayerEditorModal.tsx`, `WorkshopFlow.module.css` editor tools; open path already exists | **built · round 9** | strip ink/shapes/color; masks+collage+studio CTA remain |
+| D2 | Esc drops tool / selection / popovers before closing the studio | User habit; today Esc closes after text-edit only | — | `DrawingStudio.tsx`, `lib/draw/ui/shortcuts.ts` | **built · round 9** | Esc ladder in DrawingStudio + LayerEditor |
+| D3 | Interactive text: side/corner resize, double-click corner fit, hold+drag move; zoom-correct size (adaptive resolution) | Text must stay editable and size-true on the picture | `lib/draw/text/**`, Viewport text box | `Viewport.tsx`, `StudioEngine` text APIs, `lib/draw/text/render.ts` | **built · round 9** | handles + fitTextBox; doc-space font (zoom-correct) |
+| D4 | Better colour selector (not bare `input type=color` as primary) | User hate; ColorPanel still leads with native color | ColorPanel swatches | `ColorPanel.tsx`, ToolRail color well | **built · round 9** | HSV stage + hue; native demoted |
+| D5 | One shape tool (rect/ellipse/arrow); double-click form menu; corner-editable; Shift = square/circle | Merge three LayerEditor shape buttons; studio rect/ellipse today are **selection** marquees — keep those distinct | LayerEditor shapes | `ToolRail`, `engine` ToolId, Viewport shape layers | **built · round 9** | `shape` tool + marquee; vector on RasterLayer |
+| D6 | Double-click brush tool → custom brush board (size/form/opacity) | User habit; BrushPanel/BrushLibrary already exist | BrushPanel, BrushLibrary | `ToolRail.tsx`, `DrawingStudio.tsx` | **built · round 9** | dbl-click brush → brush tab |
+| D7 | Cut parts → separate layers (surface cut tool / discoverable UX) | Engine `cutOrCopy` + SelectionBar exist; user wants cut as a tool path | `engine.cutOrCopy`, `doc/selection` | ToolRail / SelectionBar / shortcuts | **built · round 9** (existing SelectionBar cut) | ⇧⌘J / SelectionBar |
+| D8 | Import pictures as layers; layer opacity; Figma 4 boolean ops on 2 layers | Opacity + `importImageAsLayer` exist; boolean ops do not | LayerPanel opacity; doc import | `LayerPanel`, engine boolean combine | **built · round 9** | import btn + union/subtract/intersect/exclude |
+| D9 | Bridge AssetLayer masks / collage / Apply into studio or thin chrome — do not delete without bridge | Workshop semantics must survive D1 | LayerEditor mask/include/exclude, collage, Apply→version | LayerEditor chrome ± studio features | **built · round 9** | masks+collage+Apply kept |
+| D10 | SketchEditor stays thin; sketch save / reload / underlay unbroken | Sketch node author path | SketchEditor → DrawingStudio | `SketchEditor.tsx`, sketch persist | open — breaker + evidence every phase | — |
+
+## W11 — Workshop Generate: prompt chain clarity (2026-12-11)
+
+~~Planned only.~~ **Superseded 2026-12-11:** the §5 questions were answered by the user's R12 request (`docs/r12/SPEC.md`); W11-1…9 and W11-11 were built by R12 (gates: tsc 417, vitest tests/lib 86 files / 1404 tests — `docs/r12/RESULTS.md`). W11-10 and W11-12 stay open. Vocabulary + acceptance: `docs/w11-generate-clarity/BRIEF.md`. Original note (historical): blocked on user answers in BRIEF §5 (script vs Prompt, documents merge, port face, toolbar run selection, canvas click while wiring). Do not mark built until `PROGRAM.md` gates quoted.
+
+| # | Row | Why | Donor / source | Destination target | State | Evidence |
+|---|-----|-----|----------------|--------------------|-------|----------|
+| W11-1 | Composed prompt truth: wired Prompts + `instruction` + optional script-tag unroll match runner payload | Preview and price must equal what is sent; today `@{script:…}` not expanded in `generatePlan` | — | `lib/pipeline/generatePlan.ts`, shared helper with `scriptComposition` / `resolveExpandedScriptText` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` P3/P4: tags expanded through `wiredPromptVars(...).tags` + `replaceTags` in generatePlan; `wireText()` for every downstream card (fix-prompt L2: 4 captured bodies, 0 raw `@{script:}`) |
+| W11-2 | Interactive Generate prompt entry: @tags (nested), inline “exact prompt run 1 of N” + pictures | User hate: raw UUID tokens; buried `<details>` | `ScriptTagEditor.tsx` patterns | `GeneratePanel.tsx` (`instruction` / inputs) | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` P3/P5/P6: chips + Unroll + exact prompt inside `GenerateInputList` (`li[data-gen-input]`) |
+| W11-3 | Inspector layout: Save to folder + Run first / Run all under prompt + warnings | Spend only after seeing blockers | W10 layout | `GeneratePanel.tsx` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` R3: Save to in the sticky run block of `GenerateRunState.tsx` (SF-6, 820×640) |
+| W11-4 | Run readiness honesty: `hasKey`, model unavailable — panel, **GenerateCardNote**, toolbar agree | Card note omits `hasKey`; toolbar “placeholders” vs plan block | — | `GeneratePanel.tsx`, `PipelineNodeCard.tsx`, `CanvasToolbar.tsx` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` R1/R2: one `deriveRunState` (lib/pipeline/runState.ts) feeds card, inspector and toolbar; `model-unavailable` from both routes |
+| W11-5 | Toolbar run selection-aware quote vs full pipeline | User asked to merge mental model with card Set up | — | `CanvasToolbar.tsx`, `lib/pipeline/runQuote.ts`, `pipelineStore.runAll` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` R2: `RunTargetButton.tsx` + `quoteRun({ only })`; refusal dialog "Run the other N cards" (LK3) |
+| W11-6 | Fewer Generate port circles on card (group / defer to inspector) | Nine inputs clutter the chain story | — | `lib/pipeline/nodes/generate.ts`, `PipelineNodeCard`, `nodeSizing` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` A1/A2: adaptive ports (`adaptivePorts.ts`, add slot `+input`, chooser), card height follows wired rows |
+| W11-7 | Dangling wire: canvas click cancel and/or wheel; Add node while pending completes wire | Today left-click empty canvas does not cancel | donor wire UX intent | `useMarquee.ts`, `useWireDrag.ts`, `WorkshopFlow.tsx`, `spawnLinkedNode` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` W1–W4: left/right click on empty canvas → link wheel with Delete wire, Esc cancels, Add node while pending links the new card (one undo step) |
+| W11-8 | Prompt vs Script user-facing rename scope (wheel, labels, docs) | “Script” overload vs screenplay nodes | — | `catalog.ts`, wheel, `nodeDisplay.ts`, scribe | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md` P1/P2: Write Script merged into Prompt (AI writing modes); port labels "Prompt"; GLOSSARY §7 |
+| W11-9 | Align list-variable batch math with Prompt `expandPrompt` where wired | Run count / $ can diverge today | — | `generatePlan.ts`, `promptVars.ts` | done (R12) | R12 2026-12-11 — `docs/r12/RESULTS.md`: preview, price and runner share one `generatePlan`, which reads wired Prompt values, lists and tags through `wiredPromptVars` + `fillTemplate` (promptVars.ts); unfilled `{var}` blocks the run (fix-prompt L10) |
+| W11-10 | Picture stack regression guard on any Generate port work | Standing: scrub + This one / All N | — | `VersionScrubber`, `outputAll`, `generatePlan` batch | open — evidence each round | LEDGER W11 standing |
+| W11-11 | Docs: `docs/w10-generate/CONTRACT.md`, README, Design, Structure match built Generate + W11 | Stub-runner text misleads agents | — | `docs/w10-generate/*`, top-level MD | done (R12) for CONTRACT + README + ARCHITECTURE; Design.md / Structure.md not updated | R12 2026-12-11 — `docs/r12/RESULTS.md`; README "Prompts, runs and wires (R12)", ARCHITECTURE §6.3, CONTRACT §8 amended by scribe |
+| W11-12 | W10 “Open (W11)” media/features (video, compare, sub-folders, colourise, …) | Separate from prompt-chain theme unless user folds in | `docs/w10-generate/RESULTS.md` | various | open — **not in W11-1..11 scope** | W10 judges |
+
+## R12 — open items after the FIX wave (2026-12-11)
+
+Source: `docs/r12/RESULTS.md` §3.
+
+| # | Row | Why | Donor / source | Destination target | State | Evidence |
+|---|-----|-----|----------------|--------------------|-------|----------|
+| R12-1 | A19: INPUTS section toggle gets `aria-controls` → input list `ul` | List is named, the toggle does not say what it controls | test-a11y A19 | `nodePanels/GeneratePanel.tsx` (Section) | open — partly built | fix-prompt.md A19 |
+| R12-2 | Retire `script-gen` size rules in nodeSizing | Legacy def kept only for loading old drafts | — | `nodeSizing.ts`, fn-refine-blind / nodeSizing tests | accepted gap — tests pin them | fix-prompt.md C1 |
+| R12-3 | Live proof of NB3 404 → `model-unavailable` | Only proven with Google mocked | — | `pages/api/nb3/run.ts`, `lib/nb3/errorShape.ts` | open — needs a paid check on the user's yes | r12-nb3-route-error.test.ts |
+| R12-4 | Failed-model memory survives a reload | `noteModelFailure` per key is in memory; reload forgets `tried` | — | `lib/pipeline/runState.ts` | open (session-only by design today) | fix-run.md caveats |
+| R12-5 | Card Run on a pre-R12 loop agrees with the toolbar quote | Card Run still runs a card behind an old loop; toolbar blocks it | test-power PWR-1 | `CardRunButton.tsx`, `orderForRun` | open | fix-run.md LK2 note |
+| R12-6 | Card-face run button for a writing-mode Prompt | Only Run pipeline / selection run it | — | Prompt card face, `CardRunButton.tsx` | open | fix-prompt.md, fix-run.md |
+| R12-7 | Unaddressed R12 test P2s (NB-01, 08–10, 12, 13, 18–20; A10, A18; SF-7; PWR-8, PWR-13) | Reported, not in any FIX report | `~/.hermes/cache/scratch/r12/test-*.md` | various | open | RESULTS.md §3 |

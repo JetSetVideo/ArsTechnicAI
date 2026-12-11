@@ -93,10 +93,10 @@ registerRunner(type, fn, { ownsBatch?: boolean }); runnerOptions(type)
 | type | file / owner | exec | inputs | outputs | params skeleton |
 |---|---|---|---|---|---|
 | `import` | nodes/import.ts · import | `import` | — | `out` (data; `typeFrom kind`: picture→image, pictures→image-set, video→video, audio→audio, document→text, 3d→3d; labels Picture/Pictures/Video/Audio/Text/3D model) | `kind`, `note` |
-| `prompt` | nodes/prompt.ts · authoring | `author` | `context` text multi opt · `var:<name>` text opt (paramPorts `variables`) | `text` text | `text`, `negative`, `variables` string[], `lists` {name: string[]} |
+| `prompt` | nodes/prompt.ts · authoring | `author` (R12: paid + runnable in an AI writing mode, §8) | `context` text multi opt (label **Prompt**, R12) · `var:<name>` text opt (paramPorts `variables`) | `text` text | `text`, `negative`, `variables` string[], `lists` {name: string[]}; R12: `generationMode`, `model`, brief fields (§8) |
 | `sketch` | nodes/sketch.ts · authoring | `author` | `under` image opt | `sketch` image · `composite` image | `role` guide\|ink (guide), `ratio` (underlay + ratios), `underlayOpacity` 0.5 |
 | `annotate` | nodes/annotate.ts · authoring | `author` | `image` image | `image` image | `defaultKind` change\|keep\|move, `defaultStrength` 1 |
-| `generate` | nodes/generate.ts · generate | `banana-image` (+ runner ownsBatch) | `prompt` text multi · `pictures` image-set multi · `sketch` image multi · `annotated` image · `characters` character multi · `location` · `style` · `palette` · `documents` text multi (all optional) | `out` (image; `typeFrom mode`: image→image, text→text) | `mode`, `model` nb2\|nb3, `aspectRatio`, `imageSize`, `variantCount`, `seed`, `seedLock`, `sketchStrength`, `textPreset`, `textFormat`, `jsonFields`, `instruction`, `roles` {sourceNodeId: role}, `nameTemplate` `{project}_{node}_{n}`, `saveTo` project\|same\|subfolder\|folder, `folder`, `subfolder`, `format` webp\|png\|jpg, `confirmAbove` 1 |
+| `generate` | nodes/generate.ts · generate | `banana-image` (+ runner ownsBatch) | `prompt` text multi (label **Prompt**; adaptive, §8) · `pictures` image-set multi · `sketch` image multi · `annotated` image · `characters` character multi · `location` · `style` · `palette` · `documents` text multi (all optional) | `out` (image; `typeFrom mode`: image→image, text→text) | `mode`, `model` nb2\|nb3, `aspectRatio`, `imageSize`, `variantCount`, `seed`, `seedLock`, `sketchStrength`, `textPreset`, `textFormat`, `jsonFields`, `instruction`, `roles` {sourceNodeId: role}, `nameTemplate` `{project}_{node}_{n}`, `saveTo` project\|same\|subfolder\|folder, `folder`, `subfolder`, `format` webp\|png\|jpg, `confirmAbove` 1 |
 
 Output payload conventions (what downstream / Generate reads):
 - **Import**: versions as today (`image` file URL + `meta.path/name/width/height`); non-picture kinds put text in
@@ -111,11 +111,13 @@ Output payload conventions (what downstream / Generate reads):
   'mask' with `prompt` + `region`. Never flatten notes into pixels.
 - **Generate**: runner `lib/pipeline/runners/generate.ts` (`registerRunner('generate', fn, { ownsBatch: true })`),
   panel `GeneratePanel` registered `ownsRun: true` (card button = "Set up"). Stub runner throws "Generate is not
-  ready in this build yet — nothing was sent or spent."
+  ready in this build yet — nothing was sent or spent." *Superseded: the runner is built (W10) and the card button is
+  the R12 run-state button — see §8.*
 
 Panels (stubs, `components/workshop/nodePanels/`): `ImportNodePanel` (import), `PromptPanel`, `SketchPanel`,
 `AnnotatePanel` (authoring), `GeneratePanel` (generate, `ownsRun`). None uses `replaceForm` yet — set it in your file.
 `lib/pipeline/runners/prompt.ts` is an empty module (Improve-with-AI lives behind a panel button, never runNode).
+*Superseded R12: it registers `registerRunner('prompt')` for AI writing modes — see §8.*
 
 ## 6. Catalog / display changes (done)
 - Add node order: Visuals opens with Import, Prompt, Sketch, Annotate, Generate (`W10_VISUAL_NODES` in catalog.ts).
@@ -127,6 +129,7 @@ Panels (stubs, `components/workshop/nodePanels/`): `ImportNodePanel` (import), `
 - Spec-only: `stabilize`, `frame-interpolate`, `transcode`, `animatic` (`specOnly`, subtitle "· plan only").
 - Card: `author` nodes and `import` show "Open" (opens the inspector, never runs). Default card height grows with
   the port count (`portFloor` in nodeSizing.ts) so Generate's 9 inputs / Prompt variables stay on the card.
+  *R12: Generate is adaptive — height follows the visible rows (§8).*
 
 ## 7. Not done by core (owners)
 - Canvas drop + shared picker still create `image-import` (other agent's files) → `for-other-agent.md`.
@@ -134,3 +137,46 @@ Panels (stubs, `components/workshop/nodePanels/`): `ImportNodePanel` (import), `
 - Run all still runs Generate (paid) without the panel's confirm dialog — lane generate: guard in the runner
   (e.g. refuse when the estimate exceeds `confirmAbove` and the run did not come from the panel).
 - Starters → `import` (lane workflows, blueprintBridge); `groupToBlueprint` must emit `groups` + `groupId`.
+
+## 8. R12 amendments (built 2026-12-11 — `docs/r12/SPEC.md`, status in `docs/r12/RESULTS.md`)
+
+Rules §0 still hold: ports are read through `nodePorts.ts` (grep gate green) and no `'any'` port was added — the add slot
+below is a drawing row, not a port type.
+
+**Generate inputs**
+- The `prompt` input is labelled **Prompt** (multi). The retired input labels "Scripts" / "Prompts" are gone from Generate and Prompt inputs (Prompt Lab (AI) keeps its own `prompts` output, label "Prompts").
+- **Adaptive ports** (`lib/pipeline/adaptivePorts.ts`): a type with ≥ `ADAPTIVE_MIN_OPTIONAL` (4) optional inputs —
+  Generate — draws required + wired inputs and ONE add slot `ADD_SLOT_PORT_ID = '+input'`. A wire on the add slot (or
+  the card body) goes to the first compatible free port (`routeWire`, `portsCompatible`); several fits → chooser
+  (`components/workshop/prompt/addSlot.tsx`, pictures first). While a wire is pending, compatible hidden ports are drawn.
+  Port ids and types are unchanged; unused ports stay valid targets. Card height = `inputRowCount` (live edges via
+  `setAdaptiveEdgeSource`, registered by `components/workshop/geometry.ts`; without it — vitest — every port is drawn).
+- Wired Prompt text reaches Generate expanded: `wiredPromptVars(...).tags` + `replaceTags` in `generatePlan`; every other
+  card gets it through `promptVars.ts` `wireText()`. Raw `@{script:<id>}` never reaches a request body. Tags to deleted
+  cards are skipped and warned (`plan` warning); an unfilled `{variable}` is a plan blocker.
+- The inspector Inputs list (`GenerateInputList.tsx`, `li[data-gen-input]`) lists wired inputs from `nodeInputs` order,
+  `plan.emptyInputs` = wired-but-empty wire ids; the exact prompt per run sits in the Prompt entry.
+- Text mode has a model param `textModel` (Gemini 3.8 / 3.7 / 3.6 / 3.5 Flash, default `gemini-3.8-flash`).
+
+**Prompt card (R12)**
+- `script-gen` (Write Script) is `legacy`; it converts to `prompt` on load / blueprint / seed / sync
+  (`promptTagsMigration.ts`, `promptTagsSync.ts`). `params.generationMode`: `hand` (default) or an AI writing mode
+  (New draft · Weave @tags · Continue · Refine). A Prompt in a writing mode is paid and runnable
+  (`isAiWritingPrompt` / `cardRuns` in runQuote.ts; runner `registerRunner('prompt', run, { blocker })` in
+  runners/prompt.ts); its answer is an OUTPUT version (`meta.aiOutput`), the brief stays in `params.text`.
+
+**Error shape** (both paid routes)
+```ts
+// HTTP 502 from /api/pipeline/generate and /api/nb3/run when the key cannot call the model
+{ error: string,                 // human sentence, kept for old clients: "Model unavailable (…). Use a Google AI Studio key that can call …"
+  code: 'model-unavailable',
+  tried: string[],               // model ids tried, de-duplicated
+  suggestion: string }           // what to do next
+```
+- `/api/nb3/run` maps Google 404 / 400 "not supported" / 403 model-permission to this shape (`lib/nb3/errorShape.ts`);
+  401 (bad key) and 429 (quota) keep their status with `{ error }` only. On `/api/pipeline/generate`, a failure where no
+  model answered (network) is 502 `{ error }` without `code`.
+- Clients read it with `apiErrorFrom(url, status, body)` (`lib/pipeline/modelError.ts`) → `ModelUnavailableError`;
+  the store calls `noteModelFailure(nodeId, failure, apiKey)` and the card's run state becomes `failed:model`
+  ("Fix model"). Never parse the `error` sentence.
+- Proven with Google mocked (`tests/lib/r12-nb3-route-error.test.ts`, `r12-generate-error.test.ts`); no live 404.

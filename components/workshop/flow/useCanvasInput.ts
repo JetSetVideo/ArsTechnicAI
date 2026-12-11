@@ -143,9 +143,14 @@ export function useCanvasDrop(toScene: (clientX: number, clientY: number) => { x
     const json = e.dataTransfer.getData('application/json');
     if (json) {
       try {
-        const asset = JSON.parse(json) as { name?: string; dataUrl?: string; thumbnail?: string; path?: string; type?: string };
-        const src = asset.dataUrl || asset.thumbnail || (asset.path?.startsWith('/') ? asset.path : '');
-        if (src) sources.push({ src, name: asset.name ?? 'Explorer asset', kind: 'explorer' });
+        const parsed = JSON.parse(json) as
+          | { name?: string; dataUrl?: string; thumbnail?: string; path?: string; type?: string }
+          | { name?: string; dataUrl?: string; thumbnail?: string; path?: string; type?: string }[];
+        const assets = Array.isArray(parsed) ? parsed : [parsed];
+        for (const asset of assets) {
+          const src = asset.dataUrl || asset.thumbnail || (asset.path?.startsWith('/') ? asset.path : '');
+          if (src) sources.push({ src, name: asset.name ?? 'Explorer asset', kind: 'explorer' });
+        }
       } catch { /* not an asset payload */ }
     }
     // Read all dropped files concurrently (each FileReader read is already async).

@@ -5,21 +5,15 @@ import {
 } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
-import {
-  SCRIPT_TEXT_MODEL_OPTIONS,
-  countWords,
-  estimateTargetWords,
-  makeScriptTagToken,
-  isTextOnlyNode,
-  type ScriptFormatId,
-} from '@/lib/pipeline/scriptComposition';
+import { knownStage } from '@/lib/pipeline/stageGuard';
+import { countWords, isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 import { usePipelineStore, type InspectorTabId } from '@/stores/pipelineStore';
 import { nodeIcon } from './PipelineNodeCard';
 import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from './LayerSystem';
 import { useParentScripts } from './useParentScripts';
 import { EditPanel } from './edit/EditPanel';
 import { nodePanelFor } from './nodePanels';
-import { ScriptNodeInspector } from './ScriptNodeInspector';
+import { untagCard } from './prompt/promptEdit';
 import styles from './WorkshopFlow.module.css';
 import { ExpandPlacementField, ExpandSourcesField } from './expand/ExpandFields';
 import expandStyles from './expand/ExpandFields.module.css';
@@ -273,7 +267,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
     setParam, select, renameNode, runNode, removeNode, addVariant,
     openEditor, selectVariant, pinVariant, duplicateVariant, removeVariant,
     setVariantText, saveTemplate, applyTemplate, resetNodeSize, resetNodePosition,
-    disconnectScriptParent,
   } = usePipelineStore.getState();
   const { parents: parentScripts } = useParentScripts(node.id);
   const [templateName, setTemplateName] = useState('');
@@ -282,7 +275,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const optionsRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const nodeTemplates = paramTemplates.filter((t) => t.nodeType === node.type);
-  const stage = STAGES[node.stage];
+  const stage = STAGES[knownStage(node.stage, node.type)];
   const isRunning = node.status === 'running';
   const [studioOpen, setStudioOpen] = useState(false);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
@@ -298,7 +291,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const pictureNode = hasPictureOutput(resolvedPorts);
   const tabs = inspectorTabsFor(resolvedPorts, { importNode });
   const tab = effectiveTab(tabs, storedTab);
-  const isScriptNode = node.type === 'script-gen';
   // W7: node types with their own panel (components/workshop/nodePanels).
   const customPanel = nodePanelFor(node.type);
   const tabId = (id: string) => `insp-tab-${node.id}-${id}`;
@@ -356,18 +348,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const triggerFitToContent = () => {
     window.dispatchEvent(new CustomEvent('ars:fit-node-content', { detail: { nodeId: node.id } }));
     setOptionsOpen(false);
-  };
-
-  const insertParentTag = (parentId: string) => {
-    const token = makeScriptTagToken(parentId);
-    if (variant) {
-      const current = variant.text ?? '';
-      if (current.includes(token)) return;
-      const sep = current.length === 0 || /\s$/.test(current) ? '' : ' ';
-      setVariantText(node.id, variant.id, `${current}${sep}${token} `);
-    } else {
-      addVariant(node.id, { label: 'Manual draft', text: `${token} `, meta: { manual: true } });
-    }
   };
 
   const handleImportFile = useCallback((dataUrl: string, name: string) => {
@@ -676,6 +656,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                     variant={variant}
                     selectedLayerId={selectedLayerId}
                     onSelectLayer={setSelectedLayerId}
+                    onPaint={() => openEditor(node.id)}
                   />
                 </>
               ) : (
@@ -720,8 +701,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
               </div>
               <div className={styles.linkedAssetList}>
                 {parentScripts.map((parent) => {
-                  const token = makeScriptTagToken(parent.nodeId);
-                  const isInserted = Boolean(variant?.text?.includes(token));
                   return (
                     <div key={parent.nodeId} className={styles.linkedAssetRow}>
                       <span className={styles.linkedAssetIcon}><FileText size={12} /></span>
@@ -734,16 +713,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                           {parent.preview || 'Empty draft'}
                         </div>
                       </div>
-                      {isScriptNode && !isInserted && (
-                        <button
-                          type="button"
-                          className={styles.variantBtn}
-                          title={`Insert @${parent.title} into active draft`}
-                          onClick={() => insertParentTag(parent.nodeId)}
-                        >
-                          <Plus size={11} />
-                        </button>
-                      )}
                       <button
                         type="button"
                         className={styles.variantBtn}
@@ -756,7 +725,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                         type="button"
                         className={styles.variantBtn}
                         title={`Unlink @${parent.title}`}
-                        onClick={() => disconnectScriptParent(node.id, parent.nodeId)}
+                        onClick={() => untagCard(node.id, parent.nodeId)}
                       >
                         <X size={11} />
                       </button>
@@ -786,19 +755,13 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         </div>
       )}
 
-      {tab === 'params' && isScriptNode && (
-        <div className={styles.inspectorBody} {...panelProps('params')}>
-          <ScriptNodeInspector node={node} apiKey={apiKey} />
-        </div>
-      )}
-
-      {tab === 'params' && !importNode && !isScriptNode && customPanel && (
+      {tab === 'params' && !importNode && customPanel && (
         <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel?.replaceForm ? panelProps('params') : {})}>
           <customPanel.Panel node={node} apiKey={apiKey} />
         </div>
       )}
 
-      {tab === 'params' && !importNode && !isScriptNode && !customPanel?.replaceForm && (
+      {tab === 'params' && !importNode && !customPanel?.replaceForm && (
       <div className={styles.inspectorBody} {...panelProps('params')}>
         <div className={styles.nodeSubtitle} style={{ whiteSpace: 'normal' }}>
           {`${stage.title} · ${def.subtitle}`}
@@ -948,20 +911,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         onClick={() => void runNode(node.id, apiKey)}
       >
         {isRunning ? <Loader2 size={14} className={styles.spin} /> : <Play size={14} />}
-        {isScriptNode ? (() => {
-          const fmt = (typeof node.params.format === 'string' ? node.params.format : 'fountain') as ScriptFormatId;
-          const mins = Math.max(1, Number(node.params.length ?? 2) || 2);
-          const words = Number(node.params.targetWords) > 0 ? Number(node.params.targetWords) : estimateTargetWords(mins, fmt).words;
-          const modelId = typeof node.params.model === 'string' ? node.params.model : SCRIPT_TEXT_MODEL_OPTIONS[0].value;
-          const modelLabel = SCRIPT_TEXT_MODEL_OPTIONS.find((m) => m.value === modelId)?.label ?? modelId;
-          const hasAiVariant = node.variants.some((v) => !v.meta?.manual);
-          const nextVer = node.variants.length + 1;
-          return hasAiVariant
-            ? `Regenerate ~${words}w · ${modelLabel} (v${nextVer})`
-            : node.variants.length > 0
-              ? `Generate v${nextVer} (~${words}w) · ${modelLabel}`
-              : `Generate ~${words}w · ${modelLabel}`;
-        })() : def.execution.startsWith('banana')
+        {def.execution.startsWith('banana')
           ? (node.variants.length > 0 ? 'Regenerate (stacks a new alternative)' : 'Generate')
           : 'Apply'}
       </button>

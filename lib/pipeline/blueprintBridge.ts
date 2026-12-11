@@ -64,7 +64,7 @@ export interface BlueprintSpec {
   name: string;
   description: string;
   category: BlueprintCategory;
-  nodes: { key: string; type: string; parameters?: Record<string, unknown> }[];
+  nodes: { key: string; type: string; title?: string; parameters?: Record<string, unknown> }[];
   links: { from: string; fromPort: string; to: string; toPort: string }[];
   card: WorkflowCard;
 }
@@ -111,21 +111,21 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'story',
       summary: 'A short scene: the lines, a still of the moment, and a motion direction.',
-      honesty: 'Logline, Script, and Key Visual generate. Animate Image asks the image model for a moved still — it does not encode a video. Dialogue writes a performance script for speech; it does not synthesize a voice.',
+      honesty: 'Logline, Script (a Prompt card in New draft mode) and Key Visual call the model. Animate Image asks the image model for a moved still — it does not encode a video. Dialogue writes a performance script for speech; it does not synthesize a voice.',
       image: '/workflow-cards/spoken-scene.jpg',
     },
     nodes: [
       { key: 'log', type: 'logline-gen' },
-      { key: 'script', type: 'script-gen' },
+      { key: 'script', type: 'prompt', title: 'Script', parameters: { generationMode: 'generate' } },
       { key: 'key', type: 'keyframe-gen', parameters: { subject: 'Two people across a kitchen table, one of them about to speak' } },
       { key: 'anim', type: 'image-to-video', parameters: { motionPrompt: 'A small breath, a glance, steam rising from a cup. Camera holds.' } },
       { key: 'voice', type: 'dialogue-tts' },
     ],
     links: [
-      { from: 'log', fromPort: 'logline', to: 'script', toPort: 'logline' },
-      { from: 'script', fromPort: 'script', to: 'key', toPort: 'prompt' },
+      { from: 'log', fromPort: 'logline', to: 'script', toPort: 'context' },
+      { from: 'script', fromPort: 'text', to: 'key', toPort: 'prompt' },
       { from: 'key', fromPort: 'image', to: 'anim', toPort: 'image' },
-      { from: 'script', fromPort: 'script', to: 'voice', toPort: 'script' },
+      { from: 'script', fromPort: 'text', to: 'voice', toPort: 'script' },
     ],
   },
   {
@@ -136,18 +136,18 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
     card: {
       group: 'story',
       summary: 'From a one-line idea to a shot list and a drawn board frame.',
-      honesty: 'All four nodes call the model. The logline is passed into the script, the script into the shot list, and the shot list into the board frame.',
+      honesty: 'All four cards call the model (Script is a Prompt card in New draft mode). The logline is passed into the script, the script into the shot list, and the shot list into the board frame.',
       image: '/workflow-cards/storyboard.jpg',
     },
     nodes: [
       { key: 'log', type: 'logline-gen' },
-      { key: 'script', type: 'script-gen' },
+      { key: 'script', type: 'prompt', title: 'Script', parameters: { generationMode: 'generate' } },
       { key: 'shots', type: 'shotlist-gen' },
       { key: 'board', type: 'storyboard-frame', parameters: { boardStyle: 'pencil', action: 'The opening image of the scene' } },
     ],
     links: [
-      { from: 'log', fromPort: 'logline', to: 'script', toPort: 'logline' },
-      { from: 'script', fromPort: 'script', to: 'shots', toPort: 'script' },
+      { from: 'log', fromPort: 'logline', to: 'script', toPort: 'context' },
+      { from: 'script', fromPort: 'text', to: 'shots', toPort: 'script' },
       { from: 'shots', fromPort: 'shotlist', to: 'board', toPort: 'shotlist' },
     ],
   },
@@ -731,6 +731,7 @@ export function specToBlueprint(spec: BlueprintSpec): Blueprint {
   const nodes: BlueprintNode[] = spec.nodes.map((node) => ({
     id: node.key,
     moduleId: node.type,
+    ...(node.title ? { title: node.title } : {}),
     x: 0,
     y: 0,
     parameters: node.parameters ?? {},

@@ -13,9 +13,10 @@ export const TOOLS: ToolDef[] = [
   { id: 'fill', key: 'G', labelKey: 'tool.fill' },
   { id: 'eyedropper', key: 'I', labelKey: 'tool.eyedropper' },
   { id: 'move', key: 'V', labelKey: 'tool.move' },
-  { id: 'rect', key: 'M', labelKey: 'tool.rect' },
-  { id: 'ellipse', key: 'O', labelKey: 'tool.ellipse' },
+  { id: 'marquee', key: 'M', labelKey: 'tool.marquee' },
   { id: 'lasso', key: 'L', labelKey: 'tool.lasso' },
+  { id: 'cut', key: 'C', labelKey: 'tool.cut' },
+  { id: 'shape', key: 'U', labelKey: 'tool.shape' },
   { id: 'text', key: 'T', labelKey: 'tool.text' },
   { id: 'hand', key: 'H', labelKey: 'tool.hand' },
 ];

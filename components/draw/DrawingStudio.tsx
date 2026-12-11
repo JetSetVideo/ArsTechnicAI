@@ -9,7 +9,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import { Undo2, Redo2, X, Check, Languages, MoreHorizontal, PanelBottomOpen, ChevronDown } from 'lucide-react';
 import type { DrawDoc, GenTarget } from '@/lib/draw/types';
-import { StudioEngine } from '@/lib/draw/ui/engine';
+import { StudioEngine, type StudioInit } from '@/lib/draw/ui/engine';
 import { moduleStatus, mods } from '@/lib/draw/ui/modules';
 import { commandFor, isTypingTarget } from '@/lib/draw/ui/shortcuts';
 import { StudioContext, makeT, useStudio } from '@/lib/draw/ui/useStudio';
@@ -22,20 +22,23 @@ import { LayerPanel } from './LayerPanel';
 import { TextPanel } from './TextPanel';
 import { AiPanel, type AiRequestPreset } from './AiPanel';
 import { ColorPanel } from './ColorPanel';
+import { WorkshopBridgeContext, type WorkshopBridge } from './workshopBridge';
 import styles from './DrawingStudio.module.css';
 
 export interface DrawingStudioProps {
   open: boolean;
-  initial?: { docId?: string; backgroundImage?: string; width?: number; height?: number; name?: string; source?: DrawDoc['source'] };
+  initial?: StudioInit;
   onClose(): void;
   onApply?(out: { png: string; doc: DrawDoc }): void;   // "Apply" (workshop) / "Add to results" (home)
   applyLabel?: string;
   /** Optional (not in the frozen contract): open Settings at a tab. The studio also dispatches `ars:open-settings`. */
   onOpenSettings?(tab: 'models'): void;
+  /** Workshop host only: AI regions (masks) shown on the picture + their side tab. */
+  workshop?: WorkshopBridge;
 }
 
 type Tab = 'brush' | 'library' | 'color' | 'text' | 'ai';
-const TABS: Tab[] = ['brush', 'library', 'color', 'text', 'ai'];
+const BASE_TABS: Tab[] = ['brush', 'library', 'color', 'text', 'ai'];
 
 const LOCALE_KEY = 'ars-draw-locale';
 const PHONE_MQ = '(max-width: 720px)';
@@ -62,7 +65,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = (props) => {
   return createPortal(<StudioShell {...props} />, document.body);
 };
 
-const StudioShell: React.FC<DrawingStudioProps> = ({ initial, open: _open, ...host }) => {
+const StudioShell: React.FC<DrawingStudioProps> = ({ initial, open: _open, workshop, ...host }) => {
   const engineRef = useRef<StudioEngine | null>(null);
   if (!engineRef.current) engineRef.current = new StudioEngine();
   const engine = engineRef.current;
@@ -83,7 +86,9 @@ const StudioShell: React.FC<DrawingStudioProps> = ({ initial, open: _open, ...ho
   return (
     <StudioContext.Provider value={ctx}>
       <HostContext.Provider value={hostValue}>
-        <StudioFrame />
+        <WorkshopBridgeContext.Provider value={workshop ?? null}>
+          <StudioFrame />
+        </WorkshopBridgeContext.Provider>
       </HostContext.Provider>
     </StudioContext.Provider>
   );
@@ -92,6 +97,8 @@ const StudioShell: React.FC<DrawingStudioProps> = ({ initial, open: _open, ...ho
 const StudioFrame: React.FC = () => {
   const { onClose, onApply, applyLabel, onOpenSettings, onLocale } = useContext(HostContext)!;
   const { engine, locale, t } = useStudio();
+  const bridge = useContext(WorkshopBridgeContext);
+  const TABS = BASE_TABS;
   const rootRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('brush');
@@ -134,13 +141,19 @@ const StudioFrame: React.FC = () => {
   }, [onOpenSettings]);
   const promptFor = useCallback((mode: GenTarget['mode'], layerId?: string) => { setTab('ai'); setSheetOpen(true); setAiPreset({ mode, layerId, nonce: Date.now() }); }, []);
   const showColor = useCallback(() => { setTab('color'); setSheetOpen(true); }, []);
+  const showBrushBoard = useCallback(() => { setTab('brush'); setSheetOpen(true); }, []);
   const promptLayer = useCallback((id: string) => promptFor('replace-layer', id), [promptFor]);
   const promptSelection = useCallback(() => promptFor('selection-fill'), [promptFor]);
+  // Workshop AI regions live at the top of the AI tab (where they are used).
+  const showRegions = useCallback(() => { setTab('ai'); setSheetOpen(true); }, []);
+  // A region picked on the picture opens its tab (prompt field next to it).
+  const activeRegion = bridge?.activeRegionId ?? null;
+  useEffect(() => { if (activeRegion) setTab('ai'); }, [activeRegion]);
 
   const apply = async () => {
     if (!onApply || !engine.doc) return;
     setApplying(true);
-    try { const png = await engine.exportPng(); if (png && engine.doc) onApply({ png, doc: engine.doc }); }
+    try { const png = await engine.exportPng(); await engine.saveNow(); if (png && engine.doc) onApply({ png, doc: engine.doc }); }
     finally { setApplying(false); }
   };
 
@@ -158,9 +171,12 @@ const StudioFrame: React.FC = () => {
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      // Esc ladder: popover → end text edit → clear selection / drop tool → close sheet → close studio
       if (confirmClose) { setConfirmClose(false); return; }
       if (moreOpen) { setMoreOpen(false); (rootRef.current?.querySelector('[data-testid="more"]') as HTMLElement | null)?.focus(); return; }
       if (engine.editingTextId) { engine.endTextEdit(); return; }
+      if (bridge?.activeRegionId) { bridge.selectRegion(null); return; }
+      if (engine.dropToolOrSelection()) return;
       if (phone && sheetOpen) { setSheetOpen(false); return; }
       requestClose(); return;
     }
@@ -197,7 +213,8 @@ const StudioFrame: React.FC = () => {
   const undoLabel = labels.undo[0];
   const redoLabel = labels.redo[0];
   const saveText = engine.saveState === 'saving' ? t('studio.saving') : engine.saveState === 'saved' ? t('studio.saved', { time: new Date(engine.savedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) }) : engine.saveState === 'error' ? t('studio.saveFailed') : t('studio.notSaved');
-  const applyText = applyLabel ?? t('studio.addToResults');
+  const applyText = applyLabel ? (applyLabel.startsWith('studio.') ? t(applyLabel) : applyLabel) : t('studio.addToResults');
+  engine.cutLabel = t('cut.layerName');
   const docLabel = engine.doc ? `${engine.doc.name} · ${engine.doc.width}×${engine.doc.height}` : '';
   const undoText = undoLabel ? t('studio.undoLabel', { label: undoLabel }) : t('studio.nothingUndo');
   const redoText = redoLabel ? t('studio.redoLabel', { label: redoLabel }) : t('studio.nothingRedo');
@@ -247,14 +264,14 @@ const StudioFrame: React.FC = () => {
           )}
         </header>
 
-        <ToolRail onColor={showColor} />
+        <ToolRail onColor={showColor} onBrushBoard={showBrushBoard} />
 
         {!engine.ready ? (
           <div className={styles.viewportWrap}><p className={`${styles.notice} ${styles.noticePad}`} role="status">{t('studio.loading')}</p></div>
         ) : engine.error ? (
           <div className={styles.viewportWrap}><p className={`${styles.notice} ${styles.noticeError} ${styles.noticePad}`} role="alert">{t('layers.missing')}</p></div>
         ) : (
-          <Viewport onPromptSelection={promptSelection} />
+          <Viewport onPromptSelection={promptSelection} onRegion={showRegions} />
         )}
 
         <aside id="draw-side" className={styles.side} aria-label={t('studio.panels')} data-open={phone ? String(sheetOpen) : undefined}
@@ -267,13 +284,13 @@ const StudioFrame: React.FC = () => {
             <div className={styles.tabs} role="tablist" aria-label={t('studio.panels')} data-size="md">
               {TABS.map((k) => (
                 <button key={k} type="button" role="tab" id={`draw-tab-${k}`} aria-controls={`draw-panel-${k}`} aria-selected={tab === k} tabIndex={tab === k ? 0 : -1}
-                  className={`gn-tab ${styles.tab}`} onClick={() => setTab(k)} data-tab={k} title={t(k === 'color' ? 'tab.color' : `tab.${k}`)}
+                  className={`gn-tab ${styles.tab}`} onClick={() => setTab(k)} data-tab={k} title={t(`tab.${k}`)}
                   onKeyDown={(e) => {
                     const i = TABS.indexOf(k);
                     const n = e.key === 'ArrowRight' ? TABS[(i + 1) % TABS.length] : e.key === 'ArrowLeft' ? TABS[(i - 1 + TABS.length) % TABS.length] : null;
                     if (n) { e.preventDefault(); setTab(n); requestAnimationFrame(() => document.getElementById(`draw-tab-${n}`)?.focus()); }
                   }}>
-                  {t(k === 'color' ? 'tab.color' : `tab.${k}`)}
+                  {t(`tab.${k}`)}
                 </button>
               ))}
             </div>
@@ -282,6 +299,7 @@ const StudioFrame: React.FC = () => {
               {tab === 'library' && <BrushLibrary />}
               {tab === 'color' && <ColorPanel />}
               {tab === 'text' && <TextPanel />}
+              {tab === 'ai' && bridge?.panel}
               {tab === 'ai' && <AiPanel preset={aiPreset} onOpenSettings={openSettings} />}
             </div>
           </section>

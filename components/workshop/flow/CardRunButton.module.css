@@ -1,0 +1,21 @@
+/* R12 lane RUN — card run-state button + provider/model chip (CardRunButton.tsx). */
+.btn { flex: none; white-space: nowrap; }
+.done { background: rgba(255, 255, 255, 0.07); border-color: color-mix(in srgb, var(--stage-color) 45%, transparent); color: #e8e8f2; }
+.busy { background: rgba(255, 255, 255, 0.07); color: #c9c9de; }
+.warn { background: rgba(255, 212, 121, 0.12); border-color: rgba(255, 212, 121, 0.5); color: #ffd479; }
+.warn:hover { background: rgba(255, 212, 121, 0.24); color: #fff2cf; }
+.bad { background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+.bad:hover { background: rgba(248, 113, 113, 0.3); color: #fff; }
+.btn[data-run-state="failed:model"] { background: rgba(251, 146, 60, 0.18); border-color: rgba(251, 146, 60, 0.7); color: #fed7aa; }
+.btn[data-run-state="failed:model"]:hover { background: rgba(251, 146, 60, 0.32); color: #fff; }
+
+.model {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden;
+  font-size: 0.6rem; color: rgba(232, 232, 238, 0.72); white-space: nowrap;
+}
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+.modelName { overflow: hidden; text-overflow: ellipsis; }
+.usd { flex: none; color: rgba(232, 232, 238, 0.55); }
+.usd::before { content: '·'; margin-right: 4px; }
+/* LK5: the newest version was answered by a fallback model (the server tried the next one). */
+.fallback .modelName { color: #fde68a; }

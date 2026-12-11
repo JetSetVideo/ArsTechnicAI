@@ -1,10 +1,12 @@
-// Prompt node panel ('prompt') — W10 lane `authoring`. Replaces the generic form.
-// Main text · Avoid · {variables} (each without a list = a text input port `var:<name>` on the card) · list
+// Prompt node panel ('prompt') — W10 lane `authoring`, R12 lane PROMPT. Replaces the generic form.
+// Main text (@tag chips + Unroll, R12 P3/P4) · Avoid · {variables} (each without a list = a text input port `var:<name>` on the card) · list
 // variables `bg = white | marble | oak` (Generate makes one run per value) · saved snippets · a live preview of
 // the first/last run · "Improve with AI" ONLY on request, shown as a word diff to Accept (new version, lineage)
-// or Reject. Contract: artifacts/w10-generate/CONTRACT.md §Prompt — ONE working version updated in place.
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Sparkles, X, Plus, BookmarkPlus } from 'lucide-react';
+// or Reject · AI writing (R12 P1, the former Write Script card): New draft · Weave @tags · Continue · Refine, ONE text
+// call on request, accepted as a new version. Contract: artifacts/w10-generate/CONTRACT.md §Prompt — ONE working
+// version updated in place.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Sparkles, X, Plus, BookmarkPlus, ListTree, PenLine } from 'lucide-react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import {
@@ -12,10 +14,20 @@ import {
   promptVersionFromParams, usedListNames, wiredPromptVars, type PromptPayload,
 } from '@/lib/pipeline/promptVars';
 import { improvePrompt, wordDiff, type ImproveResult } from '@/lib/pipeline/runners/prompt';
-import { PROMPT_HELP } from '@/lib/pipeline/nodes/prompt';
+import { PROMPT_BRIEF_FIELDS, PROMPT_HELP, PROMPT_WRITING_MODES } from '@/lib/pipeline/nodes/prompt';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { buildScriptGenerationPrompt, estimateTargetWords, requestScriptDraft, type ScriptFormatId } from '@/lib/pipeline/scriptComposition';
+import { isWrittenOutput, TAG_INPUT_PORT } from '@/lib/pipeline/promptTags';
+import { ScriptTagEditor } from '../ScriptTagEditor';
+import { useParentScripts, useTagPicker } from '../useParentScripts';
+import { PromptUnrolled } from '../prompt/PromptText';
+import { untagCard, writePrompt } from '../prompt/promptEdit';
+import ps from '../prompt/PromptComposition.module.css';
 import wf from '../WorkshopFlow.module.css';
 import styles from './AuthoringPanels.module.css';
 import { registerCardNote, registerNodePanel, type NodePanelProps } from './registry';
+import { AiModelFixNote, useModelFixFocus } from './GenerateRunState';
+import { modelFailureOf } from '@/lib/pipeline/runState';
 // W10 fix (lane reuse): the Character panel/card registers itself here until nodePanels/index.ts lists it.
 import './CharacterPanel';
 
@@ -34,31 +46,8 @@ function sameLists(a: Record<string, string[]>, b: Record<string, string[]>): bo
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/**
- * Write a Prompt edit: params (text, negative, lists, listsText, variables → ports re-checked, ONE set) and the
- * working version (created on the first edit, then updated in place). Exported for tests.
- */
-export function writePrompt(nodeId: string, patch: { text?: string; negative?: string; listsText?: string }): void {
-  const st = usePipelineStore.getState();
-  const node = st.nodes.find((n) => n.id === nodeId);
-  if (!node) return;
-  const cur = promptPayload(node);
-  const text = patch.text ?? cur.text;
-  const negative = patch.negative ?? cur.negative;
-  const listsText = patch.listsText ?? (typeof node.params.listsText === 'string' ? node.params.listsText : formatLists(cur.lists));
-  const lists = patch.listsText !== undefined ? parseLists(patch.listsText) : cur.lists;
-  const variables = portVariables(text, negative, lists);
-  st.retypeNode(nodeId, { text, negative, lists, listsText, variables });
-  const after = usePipelineStore.getState().nodes.find((n) => n.id === nodeId);
-  if (!after) return;
-  const front = frontOf(after);
-  if (front) {
-    if (front.text === text && front.meta?.negative === negative && sameLists(front.meta?.lists as Record<string, string[]> ?? {}, lists)) return;
-    usePipelineStore.getState().updateVariant(nodeId, front.id, { text, meta: { ...(front.meta ?? {}), negative, lists } });
-  } else if (text.trim() || negative.trim()) {
-    usePipelineStore.getState().addVariant(nodeId, { label: 'Prompt', text, meta: { negative, lists } });
-  }
-}
+/** Exported for tests (the write lives with the other Prompt store writes). */
+export { writePrompt };
 
 /** The working version from params when a Prompt has none (insert / starter). No write when not needed. */
 export function ensurePromptVersion(nodeId: string): void {
@@ -87,6 +76,32 @@ export function acceptImproved(nodeId: string, result: { text: string; negative:
   });
 }
 
+/**
+ * Accept an AI writing answer as a NEW version (meta.from → the version it rewrote). `unwire` = tagged cards whose
+ * words the answer already contains (Weave / New draft / Refine): their wires go, so their tags are not re-added.
+ * Exported for tests.
+ */
+export function acceptWritten(nodeId: string, result: { text: string; model?: string; mode: string; unwire: string[] }): NodeVariant | null {
+  const st = usePipelineStore.getState();
+  const node = st.nodes.find((n) => n.id === nodeId);
+  if (!node) return null;
+  const before = frontOf(node);
+  const cur = promptPayload(node);
+  if (result.unwire.length) {
+    const drop = new Set(result.unwire);
+    usePipelineStore.setState({ edges: st.edges.filter((e) => !(e.to === nodeId && e.toPort === TAG_INPUT_PORT && drop.has(e.from))) });
+  }
+  usePipelineStore.getState().retypeNode(nodeId, { text: result.text, variables: portVariables(result.text, cur.negative, cur.lists) });
+  return usePipelineStore.getState().addVariant(nodeId, {
+    label: PROMPT_WRITING_MODES.find((m) => m.id === result.mode)?.label ?? 'AI writing',
+    text: result.text,
+    meta: {
+      negative: cur.negative, lists: cur.lists, writtenBy: result.model ?? 'ai', writingMode: result.mode,
+      ...(before ? { from: [{ nodeId, variantId: before.id }] } : {}),
+    },
+  });
+}
+
 // ── Snippets (this browser) ───────────────────────────────────────────────────
 const SNIPPETS_KEY = 'ars-prompt-snippets';
 interface Snippet { name: string; text: string }
@@ -104,6 +119,11 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
   const nodes = usePipelineStore((s) => s.nodes);
   const edges = usePipelineStore((s) => s.edges);
   const payload = promptPayload(node);
+  const { parents, rawText, expandedText, missingIds } = useParentScripts(node.id);
+  const tagPicker = useTagPicker(node.id);
+  const output = isWrittenOutput(frontOf(node)) ? frontOf(node) : undefined;
+  const [unrolled, setUnrolled] = useState(false);
+  const hasTags = rawText.includes('@{script:');
   const wired = useMemo(() => wiredPromptVars(node, nodes, edges), [node, nodes, edges]);
   const runs = useMemo(() => expandPrompt(payload, wired), [payload.text, payload.negative, JSON.stringify(payload.lists), wired]); // eslint-disable-line react-hooks/exhaustive-deps
   const usedLists = usedListNames(payload);
@@ -125,12 +145,14 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
   const [aiOpen, setAiOpen] = useState(false);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<Error | null>(null);
   const [proposal, setProposal] = useState<ImproveResult | null>(null);
   const ask = async () => {
     setBusy(true); setAiError(null); setProposal(null);
-    try { setProposal(await improvePrompt({ text: payload.text, negative: payload.negative, hint }, apiKey)); }
-    catch (e) { setAiError(e instanceof Error ? e.message : String(e)); }
+    // R12 LK6: Improve uses the card's AI writing model; a model failure shows the Fix model note.
+    const model = String(node.params.model ?? writingParam('model')?.default ?? '') || undefined;
+    try { setProposal(await improvePrompt({ text: payload.text, negative: payload.negative, hint, model }, apiKey)); }
+    catch (e) { setAiError(e instanceof Error ? e : new Error(String(e))); }
     finally { setBusy(false); }
   };
 
@@ -167,12 +189,41 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
     <div className={styles.panel} data-w10-panel="prompt">
       <p className={styles.help}>{PROMPT_HELP}</p>
 
-      <div className={wf.field}>
-        <label className={wf.fieldLabel} htmlFor={`prompt-text-${node.id}`}>Prompt</label>
-        <textarea id={`prompt-text-${node.id}`} data-prompt-field="text" className={`${wf.textarea} ${styles.promptText}`} rows={5}
-          value={payload.text} placeholder="A {subject} on a {bg} background, soft daylight"
-          onChange={(e) => writePrompt(node.id, { text: e.target.value })} />
+      <div className={wf.field} data-prompt-field="text">
+        <div className={styles.row}>
+          <span className={`${wf.fieldLabel} ${styles.grow}`} id={`prompt-text-${node.id}`}>Prompt</span>
+          {hasTags && (
+            <button type="button" className={ps.unrollToggle} aria-pressed={unrolled} data-unroll-toggle
+              title={unrolled ? 'Back to editing (chips)' : 'Show the full text sent to the model, part by part'}
+              onClick={() => setUnrolled(!unrolled)}>
+              <ListTree size={11} aria-hidden /> {unrolled ? 'Collapse' : 'Unroll'}
+            </button>
+          )}
+        </div>
+        {unrolled && hasTags ? <PromptUnrolled text={rawText} ownerId={node.id} /> : (
+          <ScriptTagEditor value={rawText} parents={parents} missingIds={missingIds} variant="inspector"
+            findTagCandidates={tagPicker.findTagCandidates} onPickTag={tagPicker.onPickTag}
+            ariaLabel={`Prompt text of ${node.title}`}
+            placeholder={'A {subject} on a {bg} background, soft daylight\nType @ to tag another Prompt, or wire one into “Prompt”.'}
+            onChange={(next) => writePrompt(node.id, { text: next })}
+            onDisconnectParent={(parentId) => untagCard(node.id, parentId)} />
+        )}
+        {missingIds.length > 0 && (
+          <p className={`${styles.muted} ${styles.warn}`} data-prompt-missing>
+            {missingIds.length} tag{missingIds.length === 1 ? '' : 's'} to a card that no longer exists — nothing is sent for {missingIds.length === 1 ? 'it' : 'them'}. Remove {missingIds.length === 1 ? 'it' : 'them'} with ×.
+          </p>
+        )}
       </div>
+
+      {output && (
+        <details className={styles.block} data-prompt-output>
+          <summary className={styles.muted}>
+            Sent on: the AI draft “{output.label}” ({String(output.meta?.writtenBy ?? 'AI')}) · {output.text?.trim().split(/\s+/).filter(Boolean).length ?? 0} words.
+            Your words above are its brief — edit them and Run to write a new draft.
+          </summary>
+          <p className={styles.preview}>{output.text}</p>
+        </details>
+      )}
 
       <div className={wf.field}>
         <label className={wf.fieldLabel} htmlFor={`prompt-neg-${node.id}`}>Avoid</label>
@@ -232,7 +283,7 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
             <p className={styles.preview}><span className={styles.runTag}>{last ? 'Run 1' : 'Sent as'}</span>{first.text}</p>
             {last && <p className={styles.preview}><span className={styles.runTag}>Run {runs.length}</span>{last.text}</p>}
             {first.negative.trim() && <p className={`${styles.preview} ${styles.previewNeg}`}><span className={styles.runTag}>Avoid</span>{first.negative}</p>}
-            {first.missing.length > 0 && <p className={`${styles.muted} ${styles.warn}`}>Still empty: {first.missing.map((m) => `{${m}}`).join(', ')} — Generate will ask before it runs.</p>}
+            {first.missing.length > 0 && <p className={`${styles.muted} ${styles.warn}`}>Still empty: {first.missing.map((m) => `{${m}}`).join(', ')} — a Generate fed by this Prompt will not run until they are filled.</p>}
           </>
         ) : <p className={styles.muted}>Nothing written yet.</p>}
       </section>
@@ -258,6 +309,9 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
         </div>
       </section>
 
+      <AiWriting node={node} apiKey={apiKey} text={rawText} expandedText={expandedText}
+        parents={parents.map((p) => ({ id: p.nodeId, title: p.title, text: p.text }))} />
+
       <section className={`${styles.block} ${styles.aiBlock}`} aria-label="Improve with AI">
         {!aiOpen ? (
           <button type="button" className={wf.tbtn} data-improve-open disabled={!payload.text.trim()} onClick={() => setAiOpen(true)}>
@@ -272,7 +326,9 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
               <button type="button" className={wf.tbtn} data-improve-ask disabled={busy} onClick={() => void ask()}>{busy ? 'Asking…' : 'Ask'}</button>
               <button type="button" className={wf.tbtn} aria-label="Close Improve with AI" onClick={() => { setAiOpen(false); setProposal(null); setAiError(null); }}><X size={13} /></button>
             </div>
-            {aiError && <p className={`${styles.muted} ${styles.warn}`} role="alert" data-improve-error>{aiError}</p>}
+            {aiError && (modelFailureOf(aiError)
+              ? <AiModelFixNote node={node} error={aiError} apiKey={apiKey} />
+              : <p className={`${styles.muted} ${styles.warn}`} role="alert" data-improve-error>{aiError.message}</p>)}
             {proposal && (
               <div className={styles.diffBox} data-improve-diff>
                 <p className={styles.diff} aria-label="Changes to the prompt">
@@ -308,6 +364,142 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
   );
 }
 
+// ── AI writing (R12 P1) ───────────────────────────────────────────────────────
+const WRITING_FIELDS = ['model', 'format', 'length', 'language'] as const;
+/** Modes whose answer already contains the tagged cards' words (Accept unwires them). */
+const CONSUMES_TAGS = new Set(['generate', 'merge', 'refine']);
+
+function writingParam(id: string) {
+  return PIPELINE_NODE_DEFS.prompt?.params.find((p) => p.id === id);
+}
+
+const AiWriting: React.FC<{
+  node: PipelineNode;
+  apiKey?: string;
+  text: string;
+  expandedText: string;
+  parents: { id: string; title: string; text: string }[];
+}> = ({ node, apiKey, text, expandedText, parents }) => {
+  const setParam = usePipelineStore((st) => st.setParam);
+  const mode = typeof node.params.generationMode === 'string' ? node.params.generationMode : 'hand';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const [answer, setAnswer] = useState<{ text: string; model?: string; mode: string } | null>(null);
+  // R12 LK6: the card's Fix model focuses the Model field here; a model switch clears the old failure.
+  const sectionRef = useRef<HTMLElement>(null);
+  useModelFixFocus(node.id, sectionRef);
+  useEffect(() => { setError(null); }, [node.params.model]);
+  const format = (typeof node.params.format === 'string' ? node.params.format : 'fountain') as ScriptFormatId;
+  const target = estimateTargetWords(Number(node.params.length ?? 2), format);
+  const needsText = (mode === 'continue' || mode === 'refine') && !expandedText.trim();
+  const needsTags = mode === 'merge' && !parents.length && !expandedText.trim();
+  const unwire = answer && CONSUMES_TAGS.has(answer.mode) ? parents.map((p) => p.id) : [];
+
+  const write = async () => {
+    setBusy(true); setError(null); setAnswer(null);
+    try {
+      const prompt = buildScriptGenerationPrompt({
+        params: { ...node.params, targetWords: target.words },
+        currentRawText: text, expandedCurrentText: expandedText,
+        linkedParents: parents.map((p) => ({ title: p.title, text: p.text })),
+      });
+      const model = String(node.params.model ?? writingParam('model')?.default ?? '') || undefined;
+      const got = await requestScriptDraft({ prompt, model }, apiKey);
+      setAnswer({ ...got, mode });
+    } catch (e) { setError(e instanceof Error ? e : new Error(String(e))); }
+    finally { setBusy(false); }
+  };
+  const accept = () => {
+    if (!answer) return;
+    const next = answer.mode === 'continue' ? `${text.replace(/\s+$/, '')}\n\n${answer.text}` : answer.text;
+    acceptWritten(node.id, { text: next, model: answer.model, mode: answer.mode, unwire });
+    setAnswer(null);
+  };
+
+  return (
+    <section ref={sectionRef} className={`${styles.block} ${ps.writing}`} aria-labelledby={`prompt-writing-${node.id}`} data-prompt-writing={mode}>
+      <h4 className={styles.blockTitle} id={`prompt-writing-${node.id}`}>AI writing</h4>
+      <div className={ps.modeRow} role="radiogroup" aria-label="AI writing mode">
+        {PROMPT_WRITING_MODES.map((m) => (
+          <button key={m.id} type="button" role="radio" aria-checked={mode === m.id} className={ps.modeChip} title={m.desc}
+            data-writing-mode={m.id} onClick={() => { setParam(node.id, 'generationMode', m.id); setAnswer(null); setError(null); }}>
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <p className={styles.muted}>{PROMPT_WRITING_MODES.find((m) => m.id === mode)?.desc}</p>
+      {mode !== 'hand' && (
+        <>
+          <div className={ps.twoCol}>
+            {WRITING_FIELDS.map((id) => {
+              const p = writingParam(id);
+              if (!p) return null;
+              const value = node.params[id] ?? p.default;
+              const fid = `prompt-${id}-${node.id}`;
+              return (
+                <div key={id} className={wf.field}>
+                  <label className={wf.fieldLabel} htmlFor={fid}>{p.label}</label>
+                  {p.widget === 'slider' ? (
+                    <input id={fid} type="number" className={wf.input} min={p.min} max={p.max} step={p.step} value={Number(value ?? 2)}
+                      data-writing-param={id} onChange={(e) => setParam(node.id, id, Number(e.target.value))} />
+                  ) : (
+                    <select id={fid} className={wf.selectInput} value={String(value ?? '')} data-writing-param={id}
+                      onChange={(e) => setParam(node.id, id, e.target.value)}>
+                      {(p.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className={ps.twoCol} data-writing-brief>
+            {PROMPT_BRIEF_FIELDS.map((f) => {
+              const fid = `prompt-brief-${f.id}-${node.id}`;
+              const value = typeof node.params[f.id] === 'string' ? String(node.params[f.id]) : '';
+              return (
+                <div key={f.id} className={`${wf.field} ${f.long ? ps.briefWide : ''}`}>
+                  <label className={wf.fieldLabel} htmlFor={fid}>{f.label}</label>
+                  {f.long ? (
+                    <textarea id={fid} className={wf.textarea} rows={2} value={value} placeholder={f.placeholder} data-writing-brief-field={f.id}
+                      onChange={(e) => setParam(node.id, f.id, e.target.value)} />
+                  ) : (
+                    <input id={fid} className={wf.input} value={value} placeholder={f.placeholder} data-writing-brief-field={f.id}
+                      onChange={(e) => setParam(node.id, f.id, e.target.value)} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className={styles.muted}>About {target.words} words · {parents.length ? `${parents.length} tagged Prompt${parents.length === 1 ? '' : 's'} included` : 'no @tag wired'} · one small text call with your Google key; your words change only if you accept.</p>
+          <div className={styles.row}>
+            <button type="button" className={wf.tbtn} data-writing-run disabled={busy || needsText || needsTags} onClick={() => void write()}
+              title={needsText ? 'Write something first — this mode works on your text' : needsTags ? 'Wire a Prompt into “Prompt” first, or write some text' : undefined}>
+              <PenLine size={13} aria-hidden /> {busy ? 'Writing…' : 'Write with AI'}
+            </button>
+          </div>
+          {error && (modelFailureOf(error)
+            ? <AiModelFixNote node={node} error={error} apiKey={apiKey} />
+            : <p className={`${styles.muted} ${styles.warn}`} role="alert" data-writing-error>{error.message}</p>)}
+          {answer && (
+            <div className={styles.diffBox} data-writing-answer>
+              <p className={styles.preview}>{answer.text}</p>
+              {unwire.length > 0 && <p className={styles.muted}>Accepting unwires {unwire.length} tagged Prompt{unwire.length === 1 ? '' : 's'}: their words are in this text now.</p>}
+              <div className={styles.row}>
+                <button type="button" className={`${wf.tbtn} ${styles.accept}`} data-writing-accept onClick={accept}>
+                  <Check size={13} aria-hidden /> Accept as a new version
+                </button>
+                <button type="button" className={wf.tbtn} data-writing-reject onClick={() => setAnswer(null)}>
+                  <X size={13} aria-hidden /> Reject
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+};
+
 /** Card note: how many runs the lists make, or which variables are still empty. */
 export function PromptCardNote({ node }: { node: PipelineNode }) {
   // W10 fix (lane reuse): a Prompt inserted from a starter / workflow has words in params but no version yet —
@@ -322,11 +514,21 @@ export function PromptCardNote({ node }: { node: PipelineNode }) {
     const empty = payload.variables.filter((v) => !wired.values[v]);
     const summary = listSummary(payload);
     if (empty.length) return `!${empty.map((v) => `{${v}}`).join(' ')} empty${summary ? ` · ${summary}` : ''}`;
+    // R12 L3: the card sends an AI draft written from its brief — say so on the face (the brief is what it shows).
+    const front = frontOf(live);
+    if (isWrittenOutput(front)) {
+      const words = (front?.text ?? '').trim().split(/\s+/).filter(Boolean).length;
+      return `~AI draft · ${words} word${words === 1 ? '' : 's'} sent on${summary ? ` · ${summary}` : ''}`;
+    }
     return summary;
   });
   if (!note) return null;
   const bad = note.startsWith('!');
-  return <div className={`${styles.cardNote} ${bad ? styles.cardNoteWarn : ''}`} data-card-note="prompt" title={bad ? 'Wire text into these variables, or give them a list' : 'Generate makes one run per list value'}>{bad ? note.slice(1) : note}</div>;
+  const draft = note.startsWith('~');
+  const title = bad ? 'Wire text into these variables, or give them a list'
+    : draft ? 'Cards wired from here receive the AI draft written from this brief (Versions shows it). Edit the brief and Run to rewrite it.'
+      : 'Generate makes one run per list value';
+  return <div className={`${styles.cardNote} ${bad ? styles.cardNoteWarn : ''}`} data-card-note="prompt" title={title}>{bad || draft ? note.slice(1) : note}</div>;
 }
 
 registerNodePanel('prompt', { Panel: PromptPanel, replaceForm: true, ownsRun: true });

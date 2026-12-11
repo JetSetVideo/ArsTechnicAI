@@ -1,4 +1,4 @@
-import { useState, useMemo, useDeferredValue, useCallback, useRef, useEffect } from 'react';
+import { useState, useMemo, useDeferredValue, useCallback, useRef, useEffect, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 import {
   Clock,
@@ -22,12 +22,20 @@ import {
   MoreVertical,
   Trash2,
   FolderInput,
-  ChevronDown,
-  ChevronRight,
   ExternalLink,
   Layers,
   LayoutGrid,
+  GitBranch,
+  PenLine,
 } from 'lucide-react';
+import { useHomeStore, patchHome } from '../home/homeStore';
+import { useAssetFacts } from './assets/useAssetFacts';
+import { FamilyPanel } from './assets/FamilyPanel';
+import { summarize, type AssetSummary } from '@/lib/assets/assetFacts';
+import { kindOf, kindsByType } from '@/lib/assets/assetKinds';
+import { compareAssets, matchesFilters, NO_MODEL_FILTER } from '@/lib/assets/assetFilters';
+import { modelBadge } from '@/lib/assets/modelBadge';
+import { deriveLinks, familyTree, linkedIds } from '@/lib/assets/lineage';
 import { useFileStore } from '../../stores/fileStore';
 import { useUserStore } from '../../stores/userStore';
 import { useProjectsStore } from '../../stores/projectsStore';
@@ -100,16 +108,15 @@ const TYPE_COLORS: Record<string, string> = {
   folder: '#6b7280',
 };
 
-/** JPEG, PNG, and so on — the file format, separate from the asset category. */
-function fileKindLabel(asset: { name: string; type: string; thumbnail?: string; metadata?: { mimeType?: string } }): string {
-  const mime = asset.metadata?.mimeType?.split('/')[1];
-  if (mime) return mime.replace('jpeg', 'jpg').toUpperCase();
-  const data = asset.thumbnail?.match(/^data:(?:image|video|audio)\/([a-z0-9+.-]+)/i);
-  if (data) return data[1].replace('jpeg', 'jpg').split('+')[0].toUpperCase();
-  const named = asset.name.match(/\.([a-z0-9]{2,5})(?:\b|$)/i);
-  if (named) return named[1].toUpperCase();
-  return asset.type.toUpperCase();
-}
+const TYPE_FILTERS: { id: AssetType | 'templates'; label: string; icon: ReactNode }[] = [
+  { id: 'image', label: 'Images', icon: <ImageIcon size={13} /> },
+  { id: 'video', label: 'Videos', icon: <Video size={13} /> },
+  { id: 'audio', label: 'Audio', icon: <Music size={13} /> },
+  { id: 'text', label: 'Text', icon: <FileText size={13} /> },
+  { id: 'templates', label: 'Templates', icon: <FileText size={13} /> },
+];
+
+type Summary = AssetSummary & { kind: string };
 
 function parentFolder(path: string): string | null {
   if (!path.startsWith('/')) return null;
@@ -171,8 +178,12 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
   const [groupByProject, setGroupByProject] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [filterType, setFilterType] = useState<AssetType | 'all' | 'templates'>('all');
-  const [sortBy, setSortBy] = useState<'modifiedAt' | 'createdAt' | 'name' | 'size'>('modifiedAt');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  /** Kind inside the chosen type (JPG under Images, MP4 under Videos…). */
+  const [filterKind, setFilterKind] = useState<string | null>(null);
+  const [familyRoot, setFamilyRoot] = useState<string | null>(null);
+  /** Pixel size read from the loaded <img> when nothing recorded it (file URLs only: previews are downscaled). */
+  const [measured, setMeasured] = useState<Map<string, { w: number; h: number }>>(new Map());
+  const homeFilters = useHomeStore((s) => s.activeFilters);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
@@ -253,20 +264,76 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
     });
   }, [isCustomPath, globalPath, listedAssets, projectCards, pathDiscovery?.discoveredProjects, pathDiscovery?.workspaceRoot]);
 
+  // What the app recorded about each asset: model, edit state, real size, file kind (lib/assets/assetFacts).
+  const { facts, loading: factsLoading, headBytes } = useAssetFacts(listedAssets);
+  const summaries = useMemo(() => {
+    const map = new Map<string, Summary>();
+    for (const a of listedAssets) {
+      const s = summarize(a, facts);
+      map.set(a.id, { ...s, kind: kindOf(a, s.originalSrc) });
+    }
+    return map;
+  }, [listedAssets, facts]);
+  const bytesOf = useCallback((a: PlacedAsset) => (
+    summaries.get(a.id)?.bytes || (a.thumbnail ? headBytes.get(a.thumbnail) : 0) || 0
+  ), [summaries, headBytes]);
+
+  // Lineage over the whole library (not only the filtered view), so a parent hidden by a filter still shows.
+  const lineageLinks = useMemo(() => deriveLinks(listedAssets, facts), [listedAssets, facts]);
+  const withFamily = useMemo(() => linkedIds(lineageLinks), [lineageLinks]);
+
+  // Chip-row facets (Model · Edits) for the asset under the current path.
+  useEffect(() => {
+    const models = new Map<string, number>();
+    let noModel = 0;
+    const edit = { edited: 0, original: 0 };
+    for (const a of pathScopedAssets) {
+      const s = summaries.get(a.id);
+      if (!s) continue;
+      if (s.model) models.set(s.model, (models.get(s.model) ?? 0) + 1);
+      else noModel += 1;
+      edit[s.editState] += 1;
+    }
+    patchHome({
+      assetFacets: {
+        models: [...models.entries()]
+          .map(([id, count]) => ({ ...modelBadge(id), count }))
+          .sort((a, b) => a.provider.localeCompare(b.provider) || b.count - a.count || a.label.localeCompare(b.label)),
+        noModel,
+        edit,
+        loading: factsLoading,
+      },
+    });
+  }, [pathScopedAssets, summaries, factsLoading]);
+  // Leaving the Assets tab: the chip row goes back to the Projects facets.
+  useEffect(() => () => patchHome({ assetFacets: null }), []);
+
+  // Chip-row filters first, then the type ▸ kind chips count what is left.
+  const facetScoped = useMemo(() => pathScopedAssets.filter((a) => {
+    const s = summaries.get(a.id);
+    return !s || matchesFilters(a, s, { model: homeFilters.model, edit: homeFilters.edit, source: homeFilters.source, kind: null });
+  }), [pathScopedAssets, summaries, homeFilters.model, homeFilters.edit, homeFilters.source]);
+
   const counts = useMemo(() => {
-    const c = { all: pathScopedAssets.length, image: 0, video: 0, audio: 0, text: 0, templates: 0 };
-    pathScopedAssets.forEach((a) => {
+    const c = { all: facetScoped.length, image: 0, video: 0, audio: 0, text: 0, templates: 0 };
+    facetScoped.forEach((a) => {
       if (a.type in c) c[a.type as keyof typeof c]++;
       if (a.type === 'prompt' && a.metadata?.templateId) c.templates++;
     });
     return c;
-  }, [pathScopedAssets]);
+  }, [facetScoped]);
+
+  const kindTree = useMemo(() => kindsByType(
+    facetScoped.map((a) => ({ type: a.type, kind: summaries.get(a.id)?.kind ?? '' })),
+  ), [facetScoped, summaries]);
+  const activeKinds = filterType !== 'all' && filterType !== 'templates' ? kindTree[filterType] ?? [] : [];
 
   const filteredAssets = useMemo(() => {
-    let result = [...pathScopedAssets];
+    let result = [...facetScoped];
 
     if (filterType !== 'all' && filterType !== 'templates') {
       result = result.filter((a) => a.type === filterType);
+      if (filterKind) result = result.filter((a) => summaries.get(a.id)?.kind === filterKind);
     }
     if (filterType === 'templates') {
       result = result.filter((a) => a.type === 'prompt' && !!a.metadata?.templateId);
@@ -286,27 +353,11 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       );
     }
 
-    result.sort((a, b) => {
-      let comparison = 0;
-      switch (sortBy) {
-        case 'name':
-          comparison = a.name.localeCompare(b.name);
-          break;
-        case 'modifiedAt':
-          comparison = a.modifiedAt - b.modifiedAt;
-          break;
-        case 'createdAt':
-          comparison = a.createdAt - b.createdAt;
-          break;
-        case 'size':
-          comparison = (a.metadata?.fileSize || a.size || 0) - (b.metadata?.fileSize || b.size || 0);
-          break;
-      }
-      return sortOrder === 'asc' ? comparison : -comparison;
-    });
+    // The chip row's Sort is the only sort control of this view.
+    result.sort(compareAssets(homeFilters.assetSort, bytesOf));
 
     return result;
-  }, [pathScopedAssets, filterType, deferredSearchQuery, sortBy, sortOrder]);
+  }, [facetScoped, filterType, filterKind, summaries, deferredSearchQuery, homeFilters.assetSort, bytesOf]);
 
   const groupedAssets: AssetProjectGroup[] = useMemo(() => {
     const activeGlobalRoot = isGlobalOsPath(globalPath) ? globalPath : undefined;
@@ -342,6 +393,42 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       const next = new Set(current);
       if (next.has(groupId)) next.delete(groupId);
       else next.add(groupId);
+      return next;
+    });
+  }, []);
+
+  // ── Family tree (lineage) ─────────────────────────────────────────
+  const assetsById = useMemo(() => new Map(listedAssets.map((a) => [a.id, a])), [listedAssets]);
+  const visibleIds = useMemo(() => new Set(visualAssets.map((a) => a.id)), [visualAssets]);
+  const familyRootAsset = familyRoot ? assetsById.get(familyRoot) : undefined;
+  const family = useMemo(
+    () => (familyRoot ? familyTree(familyRoot, lineageLinks) : null),
+    [familyRoot, lineageLinks],
+  );
+  const closeFamily = useCallback(() => setFamilyRoot(null), []);
+  /** Re-root the tree on `id`, unfold its group and bring its card into view. */
+  const jumpToAsset = useCallback((id: string) => {
+    setFamilyRoot(id);
+    const group = groupedAssets.find((g) => g.assets.some((a) => a.id === id));
+    if (group && collapsedGroups.has(group.id)) {
+      setCollapsedGroups((current) => { const next = new Set(current); next.delete(group.id); return next; });
+    }
+    window.setTimeout(() => {
+      const card = document.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`);
+      if (!card) return;
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      card.dataset.flash = 'true';
+      window.setTimeout(() => { delete card.dataset.flash; }, 1400);
+    }, 60);
+  }, [groupedAssets, collapsedGroups]);
+
+  const noteSize = useCallback((id: string, img: HTMLImageElement) => {
+    if (!img.naturalWidth || !img.currentSrc || img.currentSrc.startsWith('data:')) return;
+    setMeasured((current) => {
+      const prev = current.get(id);
+      if (prev && prev.w === img.naturalWidth && prev.h === img.naturalHeight) return current;
+      const next = new Map(current);
+      next.set(id, { w: img.naturalWidth, h: img.naturalHeight });
       return next;
     });
   }, []);
@@ -576,7 +663,14 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
     const variationCount = meta?.variationIds?.length || 0;
     const unassigned = asset.placeLabel === 'No project';
     const projectIds = meta?.projectIds || [];
-    const fileSize = meta?.fileSize || asset.size || 0;
+    const summary = summaries.get(asset.id);
+    const fileSize = bytesOf(asset);
+    const seen = measured.get(asset.id);
+    const pxW = summary?.width || seen?.w;
+    const pxH = summary?.height || seen?.h;
+    const kind = summary?.kind || '';
+    const model = summary?.model ? modelBadge(summary.model) : null;
+    const hasFamily = withFamily.has(asset.id);
     const folder = parentFolder(asset.path || '');
     const folderReady = Boolean(folder && findNodeByPath(folder));
     const projectNames = [...new Set([
@@ -603,6 +697,8 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
       <div
         key={asset.id}
         className={styles.assetCard}
+        data-asset-id={asset.id}
+        data-family-root={familyRoot === asset.id ? 'true' : undefined}
         data-selected={isSelected ? 'true' : undefined}
         onClick={(event) => toggleSelected(asset.id, index, event.shiftKey)}
       >
@@ -617,7 +713,9 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
         </label>
         <div className={styles.assetThumbnail}>
           {asset.thumbnail ? (
-            <img src={asset.thumbnail} alt={asset.name} loading="lazy" />
+            <img src={asset.thumbnail} alt={asset.name} loading="lazy"
+              onLoad={(event) => { if (!summary?.width) noteSize(asset.id, event.currentTarget); }}
+              onError={(event) => { event.currentTarget.dataset.broken = 'true'; }} />
           ) : (
             <div className={styles.assetPlaceholder}>
               {getIconForType(asset.type)}
@@ -631,8 +729,12 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
           )}
 
           <div className={styles.badgeRow}>
-            <span className={styles.typeBadge} style={{ background: typeColor }}>
-              {isTemplate ? 'TEMPLATE' : asset.type.toUpperCase()}
+            {/* Type ▸ kind: the file kind reads as a child of its type, never as a lone tag. */}
+            <span className={styles.typeKind} title={kind ? `${asset.type} file · ${kind}` : asset.type}>
+              <span className={styles.typeBadge} style={{ background: typeColor }}>
+                {isTemplate ? 'TEMPLATE' : asset.type.toUpperCase()}
+              </span>
+              {kind && !isTemplate && <span className={styles.kindSeg}>{kind}</span>}
             </span>
             <span
               className={styles.sourceChip}
@@ -648,7 +750,21 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
           </div>
 
           <div className={styles.cornerTools}>
-            <span className={styles.fileKindBadge}>{fileKindLabel(asset)}</span>
+            <button
+              type="button"
+              className={styles.moreButton}
+              data-family-button=""
+              data-has-family={hasFamily ? 'true' : undefined}
+              aria-label={`Family tree of ${asset.name}`}
+              aria-pressed={familyRoot === asset.id}
+              title={hasFamily ? 'Family tree: what it was made from and what was made from it' : 'Family tree (no recorded links)'}
+              onClick={(event) => {
+                event.stopPropagation();
+                setFamilyRoot((current) => (current === asset.id ? null : asset.id));
+              }}
+            >
+              <GitBranch size={13} />
+            </button>
             <button
               type="button"
               className={styles.moreButton}
@@ -688,11 +804,24 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
           </h3>
 
           <div className={styles.assetMeta}>
-            {meta?.width && meta?.height ? (
-              <span className={styles.metaChip}>{meta.width}&times;{meta.height}</span>
-            ) : null}
-            {fileSize > 0 && (
-              <span className={styles.metaChip}>{formatFileSize(fileSize)}</span>
+            <span className={styles.sizeChip} data-asset-size=""
+              title={pxW && pxH ? `${pxW} × ${pxH} px${fileSize > 0 ? ` · ${fileSize.toLocaleString()} bytes` : ''}` : 'Size not recorded'}>
+              {pxW && pxH ? <>{pxW}&times;{pxH}<span className={styles.sizeUnit}>px</span></> : null}
+              {pxW && pxH && fileSize > 0 ? <span className={styles.sizeSep} aria-hidden="true">·</span> : null}
+              {fileSize > 0 ? formatFileSize(fileSize) : null}
+              {!(pxW && pxH) && !(fileSize > 0) ? <span className={styles.sizeUnknown}>size —</span> : null}
+            </span>
+            {model && (
+              <span className={styles.modelChip} title={`Generated by ${model.label} (${model.id}) · ${model.provider}`}
+                style={{ ['--model-color' as string]: model.color }}>
+                <span className={styles.modelDot} aria-hidden="true" />
+                {model.label}
+              </span>
+            )}
+            {summary?.editState === 'edited' && (
+              <span className={styles.editedChip} title={`Modified after generation: ${summary.editedBy}`}>
+                <PenLine size={9} /> Edited
+              </span>
             )}
             {variationCount > 1 && (
               <span className={styles.metaChip}>{variationCount} versions</span>
@@ -774,99 +903,88 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
         </div>
       )}
 
-      <div className={styles.filters}>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'all'}
-          onClick={() => setFilterType('all')}
-        >
-          All <span className={styles.filterCount}>{counts.all}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'image'}
-          onClick={() => setFilterType('image')}
-        >
-          <ImageIcon size={14} /> Images <span className={styles.filterCount}>{counts.image}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'video'}
-          onClick={() => setFilterType('video')}
-        >
-          <Video size={14} /> Videos <span className={styles.filterCount}>{counts.video}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'audio'}
-          onClick={() => setFilterType('audio')}
-        >
-          <Music size={14} /> Audio <span className={styles.filterCount}>{counts.audio}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'text'}
-          onClick={() => setFilterType('text')}
-        >
-          <FileText size={14} /> Text <span className={styles.filterCount}>{counts.text}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.filterButton}
-          aria-pressed={filterType === 'templates'}
-          onClick={() => setFilterType('templates')}
-        >
-          <FileText size={14} /> Templates <span className={styles.filterCount}>{counts.templates}</span>
-        </button>
+      {/* One row: type chips (with their kinds as children) · view toggle · Import. Sort lives in the chip row above. */}
+      <div className={styles.filters} role="toolbar" aria-label="Asset type and view" data-size="sm">
+        <div className={styles.typeChips} role="group" aria-label="Asset type">
+          <button
+            type="button"
+            className={`${styles.filterButton} gn-chip`}
+            aria-pressed={filterType === 'all'}
+            onClick={() => { setFilterType('all'); setFilterKind(null); }}
+          >
+            All <span className={styles.filterCount}>{counts.all}</span>
+          </button>
+          {TYPE_FILTERS.filter((t) => counts[t.id as keyof typeof counts] > 0 || filterType === t.id).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`${styles.filterButton} gn-chip`}
+              aria-pressed={filterType === t.id}
+              onClick={() => { setFilterType(t.id); setFilterKind(null); }}
+            >
+              {t.icon} {t.label} <span className={styles.filterCount}>{counts[t.id as keyof typeof counts]}</span>
+            </button>
+          ))}
+          {activeKinds.length > 0 && (
+            <div className={styles.kindChips} role="group" aria-label={`File kinds under ${filterType}`} data-kind-chips="">
+              <span className={styles.kindBranch} aria-hidden="true">▸</span>
+              <button
+                type="button"
+                className={`${styles.kindChip} gn-chip`}
+                data-size="sm"
+                aria-pressed={!filterKind}
+                onClick={() => setFilterKind(null)}
+              >
+                Every kind
+              </button>
+              {activeKinds.map((k) => (
+                <button
+                  key={k.kind}
+                  type="button"
+                  className={`${styles.kindChip} gn-chip`}
+                  data-size="sm"
+                  aria-pressed={filterKind === k.kind}
+                  onClick={() => setFilterKind((cur) => (cur === k.kind ? null : k.kind))}
+                >
+                  {k.kind} <span className={styles.filterCount}>{k.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className={styles.filtersTrailing}>
-          <button
-            type="button"
-            className={styles.filterButton}
-            aria-pressed={groupByProject}
-            onClick={() => setGroupByProject((v) => !v)}
-            title={groupByProject ? 'Organized by project & path (click for flat grid)' : 'Flat grid (click to organize by project & path)'}
-          >
-            {groupByProject ? <Layers size={13} /> : <LayoutGrid size={13} />}
-            <span>{groupByProject ? 'By project & path' : 'Flat view'}</span>
-          </button>
+          <div className={styles.viewSwitch} role="group" aria-label="Layout">
+            <button
+              type="button"
+              className={`${styles.filterButton} gn-chip`}
+              aria-pressed={groupByProject}
+              onClick={() => setGroupByProject(true)}
+              title="Group by project and folder path"
+            >
+              <Layers size={13} /> <span>By project</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.filterButton} gn-chip`}
+              aria-pressed={!groupByProject}
+              onClick={() => setGroupByProject(false)}
+              title="One flat grid"
+            >
+              <LayoutGrid size={13} /> <span>Flat</span>
+            </button>
+          </div>
 
           <button
             type="button"
-            className={styles.importToolbarBtn}
+            className={`${styles.importToolbarBtn} gn-btn`}
+            data-variant="primary"
             onClick={handleImportClick}
             disabled={importing}
           >
             {importing ? <Loader2 size={13} className={styles.spinner} /> : <Plus size={13} />}
             <span>{importing ? 'Importing…' : 'Import Asset'}</span>
           </button>
-
-          <label className={styles.filterSelectLabel}>
-            Sort
-            <select
-              className={styles.filterSelect}
-              value={`${sortBy}:${sortOrder}`}
-              onChange={(e) => {
-                const [newSortBy, newSortOrder] = e.target.value.split(':') as [string, string];
-                setSortBy(newSortBy as typeof sortBy);
-                setSortOrder(newSortOrder as typeof sortOrder);
-              }}
-            >
-              <option value="modifiedAt:desc">Newest</option>
-              <option value="modifiedAt:asc">Oldest</option>
-              <option value="name:asc">Name (A-Z)</option>
-              <option value="name:desc">Name (Z-A)</option>
-              <option value="size:desc">Largest</option>
-              <option value="size:asc">Smallest</option>
-              <option value="createdAt:desc">Created (newest)</option>
-              <option value="createdAt:asc">Created (oldest)</option>
-            </select>
-          </label>
         </div>
       </div>
 
@@ -905,7 +1023,7 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
               : group.displayPath;
 
             return (
-              <section key={group.id} className={styles.groupSection} data-kind={group.kind}>
+              <section key={group.id} className={styles.groupSection} data-kind={group.kind} data-open={isCollapsed ? undefined : 'true'}>
                 <div className={styles.groupHeader}>
                   <button
                     type="button"
@@ -913,15 +1031,9 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
                     aria-expanded={!isCollapsed}
                     onClick={() => toggleGroupCollapsed(group.id)}
                   >
-                    <span className={styles.groupChev} aria-hidden="true">
-                      {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                    </span>
+                    {/* One icon carries the state: open folder = unfolded, closed folder = folded. */}
                     <span className={styles.groupIcon} aria-hidden="true">
-                      {group.kind === 'project'
-                        ? <FolderOpen size={14} />
-                        : group.kind === 'workspace'
-                          ? <HardDrive size={14} />
-                          : <Folder size={14} />}
+                      {isCollapsed ? <Folder size={16} /> : <FolderOpen size={16} />}
                     </span>
                     <span className={styles.groupTitle}>{group.title}</span>
                     <code className={styles.groupPath} title={headerPath}>{headerPath}</code>
@@ -1016,6 +1128,18 @@ export function AssetsGrid({ searchQuery = '' }: AssetsGridProps) {
             </div>
           )}
         </div>
+      )}
+
+      {familyRootAsset && family && (
+        <FamilyPanel
+          root={familyRootAsset}
+          tree={family}
+          assetsById={assetsById}
+          visibleIds={visibleIds}
+          loading={factsLoading}
+          onJump={jumpToAsset}
+          onClose={closeFamily}
+        />
       )}
 
       {filteredAssets.length === 0 && !importing && (

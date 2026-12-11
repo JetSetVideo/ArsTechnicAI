@@ -91,7 +91,7 @@ describe('generatePlan — batch = sets × list values × count', () => {
     const plan = generatePlan(gen({ instruction: 'a hero shot' }), [wire(emptySketch, 'sketch', 'sketch'), wire(emptyPrompt, 'text', 'prompt')]);
     expect(plan.ok).toBe(false);
     expect(plan.blockers.join('\n')).toContain('Sketch: “Pose sketch” is wired but empty');
-    expect(plan.blockers.join('\n')).toContain('Prompts: “Shot text” is wired but empty');
+    expect(plan.blockers.join('\n')).toContain('Prompt: “Shot text” is wired but empty');
   });
 
   it('no key → blocker; nothing to make → blocker; folder save without folder → blocker', () => {

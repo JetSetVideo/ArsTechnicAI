@@ -1,11 +1,14 @@
 import React from 'react';
+import { Unlink } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { PIPELINE_NODE_DEFS, STAGE_ORDER, STAGES, type LinkCandidate } from '@/lib/pipeline/catalog';
+import { DELETE_WIRE_LABEL } from '@/lib/pipeline/wireGesture';
 import { MY_WORKFLOWS_SLICE, groupWheelOptions, wheelPlacement, workflowWheelSlice, type WheelSlice } from '@/lib/pipeline/wheelSlices';
 import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
 import type { PipelineStageId } from '@/types/pipeline';
 import { ChoiceWheel } from '../ChoiceWheel';
 import styles from '../WorkshopFlow.module.css';
+import wireStyles from './WireGesture.module.css';
 import type { LinkWheelState } from './useWireDrag';
 
 /** One slice per stage; a crowded slice folds its node families (Banana 3, Light & camera) into drill rows. */
@@ -41,17 +44,21 @@ interface Props {
   wheel: LinkWheelState;
   size: number;
   colorOf: (stage: PipelineStageId) => string;
+  /** The wheel closed after a pick. */
   onClose: () => void;
+  /** Delete wire (centre button), Esc or the ✕ path: the wire is dropped. */
+  onDeleteWire: () => void;
   /** Called with the new node's id (the canvas reveals it). */
   onSpawned?: (id: string) => void;
 }
 
 /**
- * The choice wheel opened when a wire is dropped on empty canvas: spawn a linked node.
+ * The link wheel, opened when a wire is dropped on empty canvas or when empty canvas is clicked while a wire is
+ * pending: spawn a linked card, or Delete wire at the centre.
  * The disc stays above the Film strip with room for a docked submenu (wheelPlacement); when it had to move away
  * from the drop point a dot + leader mark where the wire was dropped.
  */
-export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onSpawned }: Props) {
+export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onDeleteWire, onSpawned }: Props) {
   const root = canvasRef.current;
   const rect = root?.getBoundingClientRect();
   const stripTop = root?.querySelector('[data-film-strip]')?.getBoundingClientRect().top;
@@ -86,7 +93,8 @@ export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onS
         style={{ left, top, width: size, height: size }}
         size={size}
         space={placed?.space}
-        onCancel={onClose}
+        onCancel={onDeleteWire}
+        centre={{ label: DELETE_WIRE_LABEL, icon: <Unlink size={15} aria-hidden />, className: wireStyles.deleteWire, onPress: onDeleteWire }}
         onPick={(stageId, type) => {
           if (stageId === MY_WORKFLOWS_SLICE) {
             onClose();

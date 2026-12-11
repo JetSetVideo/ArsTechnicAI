@@ -335,7 +335,7 @@ describe('store — legacy empty imports never get a junk spec version (D9)', ()
 describe('confirm dialogs (D4)', () => {
   const src = (f: string) => readFileSync(resolve(__dirname, '../../', f), 'utf8');
   it('Generate panel + Run pipeline focus Cancel and swallow Enter', () => {
-    for (const f of ['components/workshop/nodePanels/GeneratePanel.tsx', 'components/workshop/flow/CanvasToolbar.tsx']) {
+    for (const f of ['components/workshop/nodePanels/GeneratePanel.tsx', 'components/workshop/flow/RunTargetButton.tsx']) {
       const s = src(f);
       expect(s, f).toMatch(/cancelRef\.current\?\.focus\(\)/);
       expect(s, f).toMatch(/ref=\{cancelRef\}[\s\S]{0,120}>Cancel</);

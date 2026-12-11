@@ -4,10 +4,11 @@ import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
 import { usePipelineStore, nodePosition, nodeSize, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import type { PipelineEdge, PipelineNode, PipelineStageId, PipelineViewport, SceneRef } from '@/types/pipeline';
 import { COLLAPSED_HEADER, collapsedClusterSize, collapsedStack, visibleLaneFrames } from './laneFrames';
-import { plateAround } from '@/lib/pipeline/clusterLayout';
+import { ensureFrameContains, plateAround } from '@/lib/pipeline/clusterLayout';
 import { PORT_COLORS } from './geometry';
 import { formatBytes, payloadStats } from '@/lib/pipeline/ingest';
 import styles from './WorkshopFlow.module.css';
+import { knownStage } from '@/lib/pipeline/stageGuard';
 
 interface WorkshopOverviewProps {
   nodes: PipelineNode[];
@@ -217,7 +218,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
   }, [canvasRef]);
 
   const layout = useMemo(() => {
-    const colorOf = (stage: PipelineStageId) => stageLaneColors?.[stage] || STAGES[stage].color;
+    const colorOf = (stage: PipelineStageId) => stageLaneColors?.[stage] || STAGES[knownStage(stage)].color;
     const frames = visibleLaneFrames(nodes, {
       collapsed: collapsedStages,
       pinned: openStages,
@@ -285,8 +286,12 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
       const counts = new Map<PipelineStageId, number>();
       for (const member of members) counts.set(member.stage, (counts.get(member.stage) ?? 0) + 1);
       const stage = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-      const plate = members.find((member) => member.clusterFrame)?.clusterFrame
-        ?? plateAround(members.map((member) => ({ x: member.x ?? 0, y: member.y ?? 0 })));
+      const childrenPlate = plateAround(members.map((member) => {
+        const size = nodeSize(member);
+        return { x: member.x ?? 0, y: member.y ?? 0, w: size.w, h: size.h };
+      }));
+      const stored = members.find((member) => member.clusterFrame)?.clusterFrame;
+      const plate = stored ? ensureFrameContains(stored, childrenPlate) : childrenPlate;
       const collapsed = members.some((member) => member.clusterCollapsed);
       const closed = collapsedClusterSize(members.length);
       return {

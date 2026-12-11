@@ -146,6 +146,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   const tried: string[] = [];
+  /** At least one model answered but could not serve the call (missing, refused, no picture). */
+  let unavailableSeen = false;
   let lastError = 'No image model is available for this key';
 
   const attempt = async (candidate: string): Promise<{ done: true; payload: unknown } | { done: false; fatal?: { status: number; error: string } }> => {
@@ -181,6 +183,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         images: dataUrl ? 1 : 0,
       });
       if (isImage && !dataUrl) {
+        unavailableSeen = true;
         lastError = text
           ? `${candidate} returned no image: ${text.slice(0, 180)}`
           : `${candidate} returned no image`;
@@ -206,6 +209,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return { done: false, fatal: { status: 429, error: message } };
     }
     if (isUnavailableModelError(result.status, message) || result.status === 400 || result.status === 403) {
+      unavailableSeen = true;
       return { done: false };
     }
     return { done: false, fatal: { status: result.status, error: message } };
@@ -235,12 +239,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     lastError = err instanceof Error ? err.message : String(err);
   }
 
-  const names = tried.filter((name, index) => tried.indexOf(name) === index).slice(0, 4).join(', ');
+  const triedOnce = tried.filter((name, index) => tried.indexOf(name) === index);
+  const names = triedOnce.slice(0, 4).join(', ');
   const kindLabel = isImage ? 'Nano Banana 3' : 'Gemini 3.8 Flash';
+  // Nothing answered (network down): say what happened, not "model unavailable".
+  if (!names || !unavailableSeen) return res.status(502).json({ error: lastError });
+  // R12 R4: structured, so the workshop shows "Fix model" without parsing the sentence (`error` stays for old clients).
   return res.status(502).json({
-    error: names
-      ? `Model unavailable (${names}). Use a Google AI Studio key that can call ${kindLabel}.`
-      : lastError,
+    error: `Model unavailable (${names}). Use a Google AI Studio key that can call ${kindLabel}.`,
+    code: 'model-unavailable',
+    tried: triedOnce,
+    suggestion: `Your key could not call any of the ${triedOnce.length} ${isImage ? 'picture' : 'text'} models tried. `
+      + `Pick another model on the card, or use a Google AI Studio key that can call ${kindLabel}.`,
   });
 }
 

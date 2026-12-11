@@ -8,7 +8,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye, EyeOff, Lock, Unlock, ChevronRight, Folder, Plus, FolderPlus, Type, Copy, ArrowDownToLine, Trash2,
-  MoreHorizontal, CornerLeftDown, Grid2x2,
+  MoreHorizontal, CornerLeftDown, Grid2x2, ImagePlus, Combine,
 } from 'lucide-react';
 import { Button, IconButton, LayerRow, Slider } from '@/components/ui/primitives';
 import type { BlendMode, Layer } from '@/lib/draw/types';
@@ -42,7 +42,14 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [boolOpen, setBoolOpen] = useState(false);
   const dragId = useRef<string | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+  const activeId = engine.doc?.activeLayerId;
+  useEffect(() => {
+    if (!activeId) return;
+    requestAnimationFrame(() => document.querySelector(`[data-layer-tree] [data-layer-id="${activeId}"]`)?.scrollIntoView({ block: 'nearest' }));
+  }, [activeId]);
   useEffect(() => { if (!confirmDel) return; const tm = setTimeout(() => setConfirmDel(null), 3000); return () => clearTimeout(tm); }, [confirmDel]);
 
   if (!doc || !m.doc) return <div className={`gn-panel ${styles.panel} ${styles.layerPanel}`} data-layer-tree><div className={styles.panelBody}><p className={styles.notice} role="status">{t('layers.missing')}</p></div></div>;
@@ -104,7 +111,20 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
         <IconButton label={engine.picked.length ? t('layers.group') : t('layers.addGroup')} title={engine.picked.length ? `${t('layers.group')} (⌘G)` : t('layers.addGroup')} data-testid="layer-group"
           icon={<FolderPlus />} onClick={() => engine.addGroup(newGroupName())} />
         <IconButton label={t('layers.addText')} icon={<Type />} onClick={() => engine.setTool('text')} />
+        <IconButton label={t('layers.import')} title={t('layers.import')} data-testid="layer-import" icon={<ImagePlus />} onClick={() => importRef.current?.click()} />
+        <IconButton label={t('layers.boolean')} title={engine.picked.length >= 2 ? t('layers.boolean') : t('layers.booleanNeedTwo')} data-testid="layer-boolean"
+          icon={<Combine />} disabled={engine.picked.filter((id) => engine.layer(id)?.kind === 'raster').length < 2} onClick={() => setBoolOpen((o) => !o)} />
+        <input ref={importRef} type="file" accept="image/*" hidden onChange={(e) => {
+          const f = e.target.files?.[0]; if (f) void engine.importImageFile(f); e.target.value = '';
+        }} />
       </div>
+      {boolOpen && (
+        <div className={styles.boolBar} role="group" aria-label={t('layers.boolean')} data-testid="boolean-ops">
+          {(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => (
+            <Button key={op} className={styles.btn} title={t(`layers.boolean.${op}`)} onClick={() => { engine.booleanLayers(op); setBoolOpen(false); (document.querySelector('[data-testid="draw-viewport"]') as HTMLElement | null)?.focus(); }}>{t(`layers.boolean.${op}`)}</Button>
+          ))}
+        </div>
+      )}
       <div className={styles.panelBody} data-gap="rows">
         <div className={styles.layerList} role="tree" aria-labelledby="layers-title" aria-multiselectable="true" onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(null); }}>
           {rows.map(({ layer: l, depth }) => {
@@ -142,7 +162,7 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
                 onDragStart={(e) => { dragId.current = l.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', l.id); }}
                 onDragEnd={() => { dragId.current = null; setDrop(null); }}
                 onDragOver={(e) => onDragOver(e, l)} onDrop={onDrop}
-                onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) engine.togglePick(l.id); else { engine.activate(l.id); if (engine.picked.length) { engine.picked = []; engine.emit(); } } }}
+                onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) { const a = engine.activeLayer; if (!engine.picked.length && a && a.id !== l.id) engine.picked = [a.id]; engine.togglePick(l.id); } else { engine.activate(l.id); if (engine.picked.length) { engine.picked = []; engine.emit(); } } }}
                 onDoubleClick={(e) => { if ((e.target as HTMLElement).closest('button')) return; setRenaming(l.id); }}
                 onContextMenu={(e) => { e.preventDefault(); engine.activate(l.id); setMenu({ id: l.id, x: e.clientX, y: e.clientY }); }}
                 onKeyDown={(e) => onRowKey(e, l)}
@@ -172,7 +192,7 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
             </select>
           </div>
           <div className={styles.swatchRow} role="radiogroup" aria-label={t('layers.colorLabel')}>
-            <span className={styles.fieldLabel}>{t('layers.colorLabel')}</span>
+            <span className={styles.fieldLabel} title={t('layers.colorLabel')}>{t('layers.colorLabelShort')}</span>
             <button type="button" className={styles.swatch} role="radio" aria-checked={!active.color} aria-label={t('layers.noLabel')}
               onClick={() => engine.update(active.id, { color: undefined }, 'Colour label')}>∅</button>
             {LABELS.map((c) => (
@@ -185,7 +205,7 @@ export const LayerPanel: React.FC<{ onPromptLayer(id: string): void }> = ({ onPr
 
       <div className={styles.layerTools} role="toolbar" aria-label={t('layers.title')} data-size="md">
         <Button disabled={!active} onClick={() => active && engine.duplicate(active.id)} data-testid="layer-duplicate" icon={<Copy />} title={t('layers.duplicate')} className={styles.btn}>{t('layers.duplicate')}</Button>
-        <Button disabled={!canMerge} onClick={() => active && engine.mergeDown(active.id)} icon={<ArrowDownToLine />} title={t('layers.mergeDown')} className={styles.btn}>{t('layers.mergeDown')}</Button>
+        <Button disabled={!canMerge} onClick={() => active && engine.mergeDown(active.id)} icon={<ArrowDownToLine />} title={t('layers.mergeDown')} className={styles.btn}>{t('layers.mergeDownShort')}</Button>
         <Button variant="danger" disabled={!active} data-testid="layer-delete" icon={<Trash2 />} className={styles.btn}
           title={confirmDel && confirmDel === active?.id ? t('layers.deleteConfirm') : t('layers.delete')}
           onClick={() => active && del(active.id)}>{confirmDel && confirmDel === active?.id ? t('layers.deleteConfirm') : t('layers.delete')}</Button>

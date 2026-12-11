@@ -88,6 +88,11 @@ export interface RunnerOptions {
    * "upstream sends ALL pictures → run once per picture" loop and calls the runner ONCE with every input.
    */
   ownsBatch?: boolean;
+  /**
+   * R12 FIX (L3): why this card cannot run as it is (the quote lists it as blocked · set up first, nothing is sent),
+   * or undefined. Pure; read by quoteRun (lib/pipeline/runQuote.ts).
+   */
+  blocker?: (node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]) => string | undefined;
 }
 
 const RUNNERS = new Map<string, NodeRunner>();

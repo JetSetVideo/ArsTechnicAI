@@ -12,3 +12,24 @@
 .list li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list li span:last-child { flex: none; color: rgba(232, 232, 238, 0.85); }
 .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* R12 R2 — run target: blocked count on the button, refusal list with per-card Fix model. */
+.blocked { background: linear-gradient(135deg, #fb923c, #f87171); }
+/* A14: a near-opaque dark pill — white text ≥ 4.5:1 over every gradient stop (teal, sky, orange, red). */
+.badge {
+  margin-left: 4px; padding: 0 5px; border-radius: 999px; font-size: 0.6rem; font-weight: 700;
+  background: rgba(10, 10, 16, 0.82); color: #fff;
+}
+.list li button { flex: none; padding: 2px 8px; font-size: 0.7rem; }
+
+/* R12 FIX SF-8 — fixed-width Run button: what (line 1) + price / blocked (line 2), so the toolbar never reflows. */
+.runTarget { width: 14rem; justify-content: flex-start; padding-top: 0.2rem; padding-bottom: 0.2rem; min-height: 2rem; }
+.labels { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; line-height: 1.12; text-align: left; }
+.labelMain { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.labelSub { display: flex; align-items: center; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: 0.62rem; font-weight: 600; opacity: 0.9; }
+/* Nothing to run: looks off, keeps its tooltip and focus (aria-disabled, not disabled). */
+.idle, .idle:hover { background: var(--bg-tertiary); color: var(--text-secondary); box-shadow: none; cursor: default; }
+/* Refusal rows: card title + the reason it is blocked. */
+.blockedWhy { display: flex; flex-direction: column; min-width: 0; }
+.blockedWhy span, .blockedWhy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blockedWhy small { color: rgba(232, 232, 238, 0.65); font-size: 0.68rem; }

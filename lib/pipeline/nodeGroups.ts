@@ -10,13 +10,14 @@
 
 import { NODE_H, NODE_W, nodePosition } from '@/stores/pipelineStore';
 import {
-  CLUSTER_PAD_BOTTOM,
   CLUSTER_PAD_TOP,
   CLUSTER_PAD_X,
   findClusterOrigin,
   packCluster,
+  plateAround,
   type ClusterRect,
 } from '@/lib/pipeline/clusterLayout';
+import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
 
 export const GROUP_ICON = 'Boxes';
@@ -39,17 +40,12 @@ export function nextGroupTitle(nodes: readonly PipelineNode[]): string {
   }
 }
 
-function frameAround(points: readonly { x: number; y: number }[]): ClusterRect {
-  const minX = Math.min(...points.map((p) => p.x));
-  const minY = Math.min(...points.map((p) => p.y));
-  const maxX = Math.max(...points.map((p) => p.x)) + NODE_W;
-  const maxY = Math.max(...points.map((p) => p.y)) + NODE_H;
-  return {
-    x: minX - CLUSTER_PAD_X,
-    y: minY - CLUSTER_PAD_TOP,
-    w: maxX - minX + CLUSTER_PAD_X * 2,
-    h: maxY - minY + CLUSTER_PAD_TOP + CLUSTER_PAD_BOTTOM,
-  };
+function frameAround(members: readonly PipelineNode[]): ClusterRect {
+  return plateAround(members.map((node) => {
+    const at = nodePosition(node);
+    const size = nodeSize(node);
+    return { x: at.x, y: at.y, w: size.w, h: size.h };
+  }));
 }
 
 /**
@@ -77,14 +73,15 @@ export function groupIntoPlate(
 
   const allFree = members.every((node) => node.inLane === false && node.x !== undefined && node.y !== undefined);
   if (allFree) {
-    const frame = frameAround(members.map((node) => ({ x: node.x!, y: node.y! })));
+    const frame = frameAround(members);
     return nodes.map((node) => (idSet.has(node.id) ? { ...node, ...tag, clusterFrame: frame } : node));
   }
 
   // Where the selection was, before anything moves.
   const centres = members.map((node) => {
     const at = nodePosition(node);
-    return { x: at.x + NODE_W / 2, y: at.y + NODE_H / 2 };
+    const size = nodeSize(node);
+    return { x: at.x + size.w / 2, y: at.y + size.h / 2 };
   });
   const centre = {
     x: centres.reduce((sum, p) => sum + p.x, 0) / centres.length,
@@ -93,7 +90,11 @@ export function groupIntoPlate(
 
   const memberIds = members.map((node) => node.id);
   const inner = options.edges.filter((edge) => idSet.has(edge.from) && idSet.has(edge.to));
-  const packed = packCluster(memberIds, inner);
+  const sizeOf = (id: string) => {
+    const member = members.find((node) => node.id === id);
+    return member ? nodeSize(member) : { w: NODE_W, h: NODE_H };
+  };
+  const packed = packCluster(memberIds, inner, sizeOf);
 
   // Lift the members off their lanes first so the lanes close up, then look
   // for room among what is left.

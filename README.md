@@ -505,6 +505,18 @@ The Workshop is the **main editing environment** — Canvas + Explorer + Inspect
   - By status: active / archived / error
 - Filter is a **deferred search** (useDeferredValue) to avoid blocking UI on large trees
 
+### Prompts, runs and wires (R12)
+
+Built 2026-12-11 (tsc 417, `tests/lib` 86 files / 1404 tests; walked on :3012 with paid routes faked). Spec: `docs/r12/SPEC.md`; per-requirement status: `docs/r12/RESULTS.md`; terms: `docs/swarm/GLOSSARY.md` §7.
+
+- **Prompt card** — the one text card. Hand-written text, `{variables}`, lists and **@tags** (`@Title` chips that stand for another wired Prompt card's text). An optional **AI writing mode** (New draft · Weave @tags · Continue · Refine) replaces the retired Write Script card; old `script-gen` cards open as Prompt cards. A Prompt in a writing mode is a paid card that Run pipeline / Run selection run.
+- **@tags** — typing `@` opens a picker of Prompt cards; a tag to a deleted card stays as a red **missing-card chip** (× removes it). **Unroll** shows the fully expanded text with each part attributed to its card (`›› N` depth, `↻ cycle stopped`). No raw `@{script:…}` token is ever sent to a model.
+- **Adaptive ports** — cards with many optional inputs (Generate) show only wired ports plus one **`+ input` add slot**; a wire dropped there goes to the matching port, or a chooser asks. The Generate inspector's **Inputs** list shows each source card, its chips, Unroll, remove / reorder, and the exact prompt per run.
+- **Run state** — every card button shows its state (Set up · Run · Running… · Retry · **Fix model**), the provider dot, the model and the price. *Fix model* opens the Model field with the models tried and the alternatives; models that already failed for this key are marked.
+- **Toolbar Run** runs the **run target**: the selection (+ the upstream cards it needs) or the whole pipeline. It is disabled with a reason when nothing would run, shows a blocked badge, and refuses blocked cards with an offer to *Run the other N cards*. Cards caught in a wire loop are listed as blocked.
+- **Wires** — click or drag a port to start a **pending wire**; click a port to finish. A left or right click on empty canvas opens the **link wheel** (pick a card type to create a linked card, or **Delete wire** in the centre); Esc cancels. Add node while a wire is pending links the new card (one undo step). Wires that would close a loop are refused. Keyboard: Tab to a card's ports, Enter starts / completes a wire, Enter or Shift+F10 on the canvas opens the wheel.
+- Open items (BACKLOG R12-1…7): see `docs/r12/RESULTS.md` §3.
+
 ---
 
 ## Module Catalog

@@ -1,0 +1,44 @@
+/* R12 lane RUN — model failure note on the Generate Model field (GenerateRunState.tsx). */
+.note {
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px; font-size: 0.72rem; line-height: 1.4;
+  background: rgba(251, 146, 60, 0.1); border: 1px solid rgba(251, 146, 60, 0.55); color: #fed7aa;
+}
+.note:focus { outline: 2px solid rgba(251, 146, 60, 0.8); outline-offset: 1px; }
+.head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: #fdba74; }
+.message { margin-top: 4px; color: rgba(254, 215, 170, 0.92); }
+.tried { margin-top: 4px; color: rgba(232, 232, 238, 0.6); font-size: 0.66rem; word-break: break-word; }
+.suggestion { margin-top: 4px; color: rgba(232, 232, 238, 0.8); }
+.alts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.alt {
+  padding: 3px 9px; border-radius: 999px; font-size: 0.68rem; font-weight: 600; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.18); color: #f1f1f6;
+}
+.alt:hover { background: rgba(251, 146, 60, 0.25); border-color: rgba(251, 146, 60, 0.7); }
+
+/* Run block: Save to sits beside the Run buttons (GeneratePanel run row). */
+.runBlock { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.saveRow { display: flex; align-items: center; gap: 8px; font-size: 0.72rem; color: rgba(232, 232, 238, 0.75); }
+.saveRow select { flex: 1; min-width: 0; }
+.saveDest { font-size: 0.66rem; color: rgba(232, 232, 238, 0.55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fixBtn {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: rgba(251, 146, 60, 0.2); border: 1px solid rgba(251, 146, 60, 0.7); color: #fed7aa;
+}
+.fixBtn:hover { background: rgba(251, 146, 60, 0.34); color: #fff; }
+
+/* R12 FIX — SF-6: the run block (Save to + reason + buttons) sticks to the inspector's bottom. Sticky works only
+   inside its parent, so it is the block itself (a child of the whole panel); the scroller .inspectorBody pads 10 px. */
+.runBlock {
+  position: sticky; bottom: -10px; z-index: 2; margin-left: -8px; margin-right: -8px; padding: 8px 8px 10px;
+  background: rgb(16, 16, 28); box-shadow: 0 -8px 14px -10px rgba(0, 0, 0, 0.8);
+}
+.runActions { display: grid; gap: 6px; }
+/* One-line reason above the buttons: jumps to the explained error at the model field. */
+.reason {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px; border-radius: 6px; cursor: pointer;
+  font-size: 0.7rem; text-align: left; background: rgba(251, 146, 60, 0.12); border: 1px solid rgba(251, 146, 60, 0.45); color: #fed7aa;
+}
+.reason:hover { background: rgba(251, 146, 60, 0.24); }
+/* LK7: Retry on an unreachable model is secondary (it refuses and explains). */
+.retrySecondary { opacity: 0.85; }
+.notice { margin-top: 4px; padding: 4px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); color: #fff1e0; }
