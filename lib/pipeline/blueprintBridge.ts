@@ -40,6 +40,8 @@ export const WORKFLOW_ICONS: Record<string, string> = {
   'bp-fix-character-panels': 'contact',
   'bp-shot-prompt-ref-sketch': 'pencil',
   'bp-shop-pack': 'box',
+  'bp-film-from-folder': 'film',
+  'bp-film-storyboard': 'film',
 };
 
 export function workflowIcon(idOrName?: string, name?: string): string {
@@ -48,7 +50,7 @@ export function workflowIcon(idOrName?: string, name?: string): string {
   return (spec && WORKFLOW_ICONS[spec.id]) || 'sparkles';
 }
 
-export type WorkflowGroup = 'retouch' | 'look' | 'create' | 'story';
+export type WorkflowGroup = 'retouch' | 'look' | 'create' | 'story' | 'film';
 
 export interface WorkflowCard {
   group: WorkflowGroup;
@@ -718,6 +720,51 @@ export const STARTER_BLUEPRINTS: BlueprintSpec[] = [
       { from: 'products', fromPort: 'out', to: 'alt', toPort: 'pictures' },
     ],
   },
+  // R13 D10: starters that end in a Film card (appended LAST — blueprintBridge.test.ts reads [0] and [1]).
+  {
+    id: 'bp-film-from-folder',
+    name: 'Import folder → Film',
+    description: 'A folder of pictures or clips, cut into a film you can play and export.',
+    category: 'video',
+    card: {
+      group: 'film',
+      summary: 'Drop a folder: every picture becomes a clip of the film, in file order.',
+      honesty: 'Nothing calls a model. The Import card sends all its pictures and videos to the Film card (3 s per still, videos at their real length). Play runs in the app; Export renders an MP4 on this computer with ffmpeg, free.',
+      image: '/workflow-cards/storyboard.jpg',
+    },
+    nodes: [
+      { key: 'folder', type: 'import', parameters: { kind: 'pictures' } },
+      { key: 'film', type: 'film' },
+    ],
+    links: [
+      { from: 'folder', fromPort: 'out', to: 'film', toPort: 'media' },
+    ],
+  },
+  {
+    id: 'bp-film-storyboard',
+    name: 'Storyboard → Film',
+    description: 'Logline, script, shot list and board frames, cut into an animatic.',
+    category: 'video',
+    card: {
+      group: 'film',
+      summary: 'From a one-line idea to drawn board frames played as an animatic.',
+      honesty: 'Logline, Script (a Prompt card in New draft mode), Shot List and Storyboard Frame call the model. The Film card only orders and times the frames it receives: it never calls a model, and Export renders on this computer.',
+      image: '/workflow-cards/script-to-board.jpg',
+    },
+    nodes: [
+      { key: 'log', type: 'logline-gen' },
+      { key: 'script', type: 'prompt', title: 'Script', parameters: { generationMode: 'generate' } },
+      { key: 'shots', type: 'shotlist-gen' },
+      { key: 'board', type: 'storyboard-frame', parameters: { boardStyle: 'pencil', action: 'The opening image of the scene' } },
+      { key: 'film', type: 'film', title: 'Animatic' },
+    ],
+    links: [
+      { from: 'log', fromPort: 'logline', to: 'script', toPort: 'context' },
+      { from: 'script', fromPort: 'text', to: 'shots', toPort: 'script' },
+      { from: 'shots', fromPort: 'shotlist', to: 'board', toPort: 'shotlist' },
+      { from: 'board', fromPort: 'frame', to: 'film', toPort: 'media' },
+    ],
+  },
 ];
 
 export const WORKFLOW_GROUPS: { id: WorkflowGroup; title: string; blurb: string }[] = [
@@ -725,6 +772,7 @@ export const WORKFLOW_GROUPS: { id: WorkflowGroup; title: string; blurb: string 
   { id: 'look', title: 'Change the look', blurb: 'Light, grade, or a borrowed style on a picture you have.' },
   { id: 'create', title: 'Make a picture', blurb: 'Start from a description and generate the frames.' },
   { id: 'story', title: 'Tell the scene', blurb: 'Words first, then a still or a board.' },
+  { id: 'film', title: 'Make a film', blurb: 'Pictures and clips in order, timed, played and exported.' },
 ];
 
 export function specToBlueprint(spec: BlueprintSpec): Blueprint {

@@ -9,3 +9,5 @@ import './editNodes';
 import './prompt';
 import './generate';
 import './character';
+// R13 (lane core)
+import './film';

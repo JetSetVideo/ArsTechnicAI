@@ -40,6 +40,7 @@ import { cardGroupLabel } from '@/lib/pipeline/selectionAnnounce';
 import { knownStage } from '@/lib/pipeline/stageGuard';
 import { announce } from './flow/canvasAnnouncer';
 import { CardRunButton } from './flow/CardRunButton';
+import { FilmFooterNote } from './film/band/FilmCardFace';
 import { PORT_COLORS, PORT_TOP, PORT_SPACING } from './geometry';
 import { LayerOverlay } from './LayerSystem';
 import { ScriptTagEditor } from './ScriptTagEditor';
@@ -102,6 +103,8 @@ function explainRefusedWire(args: {
   const toasts = useToastStore.getState();
   toasts.toasts.filter((t) => t.title === refusal.title && t.message === refusal.message).forEach((t) => toasts.removeToast(t.id));
   toasts.addToast({ type: 'warning', title: refusal.title, message: refusal.message, duration: 5000 });
+  // R13 FX-WIRE PU-J-9: the canvas live region says it too (it still read "Wire started…").
+  announce(`${refusal.title}. ${refusal.message}`);
 }
 
 function portLook(
@@ -452,7 +455,24 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const next = base.includes(node.id) ? base.filter((id) => id !== node.id) : [...base, node.id];
     onPickedChange(next);
     store.select(null);
+    return next;
   }, [node.id, pickedRef, onPickedChange]);
+
+  /**
+   * R13 FX-WIRE DF6 / PU-J-1: X toggles the pick of the card that holds focus (port, card face) — the keyboard twin
+   * of ⇧-click, then F sends the pick to a Film. Text fields, the layers list and a Film band keep their own keys.
+   */
+  const pickOnXKey = useCallback((e: React.KeyboardEvent) => {
+    if (e.key.toLowerCase() !== 'x' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || !onPickedChange) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea, select, [contenteditable="true"], [data-layer-tree], [data-film-band]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = togglePick();
+    if (!next) return;
+    const title = node.title || def.title;
+    announce(`${title} ${next.includes(node.id) ? 'picked' : 'unpicked'} · ${next.length} picked. Press F to add them to a film.`);
+  }, [node.id, node.title, def.title, onPickedChange, togglePick]);
 
   /**
    * R12 fix PWR-3: ⇧-press picks from anywhere on the face — title field and text included — before those controls
@@ -771,6 +791,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       aria-current={isSelected ? 'true' : undefined}
       tabIndex={-1}
       onPointerDownCapture={pickOnShiftPress}
+      onKeyDown={pickOnXKey}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -954,7 +975,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             {(() => { const CardNote = folded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
 
             <div className={styles.nodePreview}>
-              {emptyPicture ? (
+              {/* R13 DF8: the Film face draws everything; no "Not generated yet" / cut-list text behind it. */}
+              {node.type === 'film' ? null : emptyPicture ? (
                 <div className={importStyles.cardEmpty} data-import-empty>
                   <ImagePlus size={20} />
                   <span>Click to choose pictures, or drop them here</span>
@@ -1006,12 +1028,14 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             {!picture && (
               <div className={styles.nodeFooter}>
                 {/* R12 R1: run-state button + provider/model chip (flow/CardRunButton.tsx, lib/pipeline/runState.ts). */}
-                <CardRunButton node={node} apiKey={apiKey} />
+                {/* R13 DF8: a Film is free and immediate — Play/Export live on its face, no Run here. */}
+                {node.type === 'film' ? <FilmFooterNote /> : <CardRunButton node={node} apiKey={apiKey} />}
                 <button
                   data-deck
                   className={styles.variantBadge}
                   onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
                   title="Open Layers & Versions in Inspector"
+                  aria-label={`Layers & versions (${node.variants.length})`}
                 >
                   <Layers size={10} />
                   {node.variants.length > 0 ? node.variants.length : '+'}

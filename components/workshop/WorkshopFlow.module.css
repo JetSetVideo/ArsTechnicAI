@@ -93,11 +93,6 @@
   min-width: 0;
   min-height: 0;
 }
-/* The film strip ends where the inspector card begins instead of running under it. */
-.body[data-inspector='open'] .sceneStrip:not(.sceneStripClosed) { right: calc(312px + 12px); }
-@media (max-width: 760px) {
-  .body[data-inspector='open'] .sceneStrip:not(.sceneStripClosed) { right: 10px; }
-}
 
 /* Add-node menu */
 .addMenuWrap { position: relative; }
@@ -281,7 +276,7 @@
 .mapDock {
   position: absolute;
   right: 16px;
-  bottom: 108px;
+  bottom: calc(var(--film-dock-h, 0px) + 16px);
   z-index: 46;
   display: flex;
   flex-direction: column;
@@ -2136,239 +2131,6 @@
   --stage-color: #00d4aa;
 }
 
-/* ── Film strip (scene order) ────────────────────────────── */
-.sceneStrip {
-  position: absolute;
-  left: 8px;
-  right: 10px;
-  bottom: 8px;
-  z-index: 45;
-  background: rgba(13, 13, 25, 0.95);
-  backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
-}
-.sceneStripClosed { width: max-content; right: auto; }
-.sceneStripHeaderRow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-right: 6px;
-}
-.sceneStripHeader {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  color: #e8e8f5;
-  font-size: 0.68rem;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-.sceneStripHeader b { font-weight: 700; }
-.sceneStripMeta { color: #8a8aa2; font-size: 0.6rem; margin-right: auto; }
-
-.sceneAddWrap { position: relative; flex-shrink: 0; }
-.sceneAddBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(0, 212, 170, 0.3);
-  background: rgba(0, 212, 170, 0.1);
-  color: #00d4aa;
-  font-size: 0.66rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.sceneAddBtn:hover { background: rgba(0, 212, 170, 0.18); }
-.sceneAddMenu {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  right: 0;
-  width: 260px;
-  max-height: 320px;
-  overflow-y: auto;
-  background: var(--bg-elevated);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  padding: 6px;
-  z-index: 210;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.sceneAddEmpty { padding: 10px 8px; font-size: 0.68rem; color: #71718a; line-height: 1.4; }
-.sceneAddItem {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: none;
-  background: transparent;
-  border-radius: 8px;
-  padding: 5px 6px;
-  color: #d9d9e8;
-  font-size: 0.7rem;
-  cursor: pointer;
-  text-align: left;
-}
-.sceneAddItem:hover { background: rgba(255, 255, 255, 0.07); }
-.sceneAddItem img { width: 34px; height: 22px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
-.sceneStripBody {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  padding: 0 8px 8px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain; /* don't swipe-navigate the browser when the band ends */
-  /* Film-band track */
-  background:
-    repeating-linear-gradient(
-      90deg,
-      transparent 0 10px,
-      rgba(255, 255, 255, 0.06) 10px 12px,
-      transparent 12px 22px
-    ),
-    rgba(0, 0, 0, 0.22);
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  min-height: 92px;
-}
-.sceneStripEmpty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #71718a;
-  font-size: 0.62rem;
-  padding: 10px 8px;
-  line-height: 1.4;
-}
-.sceneCard {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  width: 104px;
-  flex-shrink: 0;
-  background: rgba(18, 18, 32, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-left-width: 0;
-  margin: 6px 0;
-  padding: 0;
-  cursor: grab;
-  user-select: none;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
-}
-.sceneCard:first-of-type { border-left-width: 1px; border-radius: 6px 0 0 6px; }
-.sceneCard:last-of-type { border-radius: 0 6px 6px 0; }
-.sceneCard:only-of-type { border-radius: 6px; border-left-width: 1px; }
-.sceneCard:active { cursor: grabbing; }
-.sceneCardDragging {
-  opacity: 0.45;
-  transform: scale(0.96);
-}
-.sceneCardDropBefore::before,
-.sceneCardDropAfter::after {
-  content: '';
-  position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 4px;
-  background: #00d4aa;
-  box-shadow: 0 0 10px rgba(0, 212, 170, 0.65);
-  z-index: 2;
-  pointer-events: none;
-}
-.sceneCardDropBefore::before { left: -2px; }
-.sceneCardDropAfter::after { right: -2px; }
-.sceneIndex {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  z-index: 1;
-  font-size: 0.58rem;
-  font-weight: 800;
-  color: #04241e;
-  background: #00d4aa;
-  border-radius: 4px;
-  min-width: 16px;
-  height: 16px;
-  line-height: 16px;
-  text-align: center;
-  padding: 0 4px;
-  pointer-events: none;
-}
-.sceneThumb {
-  width: 100%;
-  height: 58px;
-  border-radius: 0;
-  overflow: hidden;
-  background: #000;
-  display: grid;
-  place-items: center;
-  color: #56566e;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.sceneThumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
-.sceneControls {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 4px 5px 5px;
-}
-.sceneLabel {
-  font-size: 0.54rem;
-  font-weight: 600;
-  color: #c9c9de;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sceneRow { display: flex; align-items: center; gap: 3px; }
-.sceneDuration {
-  width: 36px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 4px;
-  color: #e8e8f5;
-  font-size: 0.56rem;
-  padding: 1px 3px;
-  outline: none;
-}
-.sceneUnit { font-size: 0.52rem; color: #71718a; }
-.sceneTransition {
-  flex: 1;
-  min-width: 0;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 4px;
-  color: #c9c9de;
-  font-size: 0.52rem;
-  padding: 1px 2px;
-  outline: none;
-  max-width: none;
-}
-.sceneTransition option { background: #14142a; }
-.sceneActions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0;
-  padding: 0 3px 4px;
-}
-.sceneActions .layerIconBtn { width: 22px; height: 22px; }
-.sceneActions .layerIconBtn:disabled { opacity: 0.25; cursor: default; }
-
 /* Template bar */
 .templateBar {
   display: flex;
@@ -2776,7 +2538,7 @@
 }
 
 /* W7 canvas */
-/* D8 / P-critic-5: the wheel sits above the selection bar (70), the film strip (45) and floating viewers. */
+/* D8 / P-critic-5: the wheel sits above the selection bar (70), the Film dock and floating viewers. */
 .wheel { z-index: 90; outline: none; }
 /* P-ux-9: an opaque plate under the wedges so labels behind the wheel never read through. */
 .wheel .wheelPlate {
@@ -2861,7 +2623,7 @@
 .selectionBar > .selectionLabel { flex: 0 1 auto; min-width: 3rem; }
 
 /* R11 history lane — the toolbar's popovers (History, Add node, Run confirm) paint above the canvas's own
-   overlays (inspector 50, film order 45, minimap 46, selection bar 70, deck panel 80, link wheel 90);
+   overlays (inspector 50, Film dock, minimap 46, selection bar 70, deck panel 80, link wheel 90);
    full-canvas editors (editor overlay 200) still cover the toolbar. */
 .toolbar { z-index: 95; }
 

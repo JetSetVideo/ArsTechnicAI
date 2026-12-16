@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef } from 'react';
 import { HINT_OFFSET, PENDING_WIRE_HINT, hintPlacement } from '@/lib/pipeline/wireGesture';
 import type { PipelineViewport } from '@/types/pipeline';
 import type { DrawnWire } from './useWireDrag';
+import { filmDockTop } from './useViewGlide';
 import styles from './WireGesture.module.css';
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
 
 /**
  * R12 W4: while a wire is pending, a hint beside the pointer says what each gesture does.
- * It flips to the pointer's left before the inspector / right edge and above the pointer before the Film order strip
+ * It flips to the pointer's left before the inspector / right edge and above the pointer before the open Film dock
  * / bottom edge (SF-1), and hides while the link wheel holds the wire (the wheel speaks for itself).
  */
 export function PendingWireHint({ canvasRef, wire, viewport }: Props) {
@@ -27,13 +28,13 @@ export function PendingWireHint({ canvasRef, wire, viewport }: Props) {
     if (!hint || !canvas) return;
     const bounds = canvas.getBoundingClientRect();
     const inspectorLeft = canvas.parentElement?.querySelector('[data-inspector-panel]')?.getBoundingClientRect().left;
-    const stripTop = canvas.querySelector('[data-film-strip]')?.getBoundingClientRect().top;
+    const dockTop = filmDockTop(canvas);
     const placed = hintPlacement({
       pointer: { x: pointerX, y: pointerY },
       size: { w: hint.offsetWidth, h: hint.offsetHeight },
       usable: {
         right: inspectorLeft != null && inspectorLeft > bounds.left ? inspectorLeft - bounds.left : bounds.width,
-        bottom: stripTop != null && stripTop > bounds.top ? Math.min(bounds.height, stripTop - bounds.top) : bounds.height,
+        bottom: dockTop != null ? dockTop - bounds.top : bounds.height,
       },
     });
     hint.style.left = `${placed.left}px`;

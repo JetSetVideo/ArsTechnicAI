@@ -1,0 +1,256 @@
+/* R13 Film editor dock — the only bottom overlay of the canvas. z 47: above the minimap (46), below the
+   selection bar (70), link wheel (90) and toolbar popovers (95). */
+.dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 47;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgb(22, 22, 28);
+  box-shadow: 0 -10px 24px rgba(0, 0, 0, 0.35);
+  color: #e8e8f2;
+  cursor: default;
+  outline: none;
+}
+
+/* The inspector floats over the canvas's right edge (312 px + 6 px insets): the dock ends beside it, so its
+   controls and the fitted band are never under the panel. */
+:global([data-inspector='open']) .dock {
+  right: 324px;
+}
+
+.dock:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-primary, #00d4aa), 0 -10px 24px rgba(0, 0, 0, 0.35);
+}
+
+.resize {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 10px;
+  z-index: 2;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.resize::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 40px;
+  height: 3px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.resize:hover::after,
+.resize:focus-visible::after {
+  background: var(--accent-primary, #00d4aa);
+}
+
+.resize:focus-visible {
+  outline: none;
+}
+
+/* Wraps to a second row when the dock is narrow (inspector open at 1280 px): every control stays whole (FT-J3). */
+.header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.title {
+  flex: 0 1 auto;
+  min-width: 40px;
+  max-width: 160px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn,
+.textBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #e8e8f2;
+  cursor: pointer;
+}
+
+.btn:hover,
+.textBtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.btn:focus-visible,
+.textBtn:focus-visible {
+  outline: 2px solid var(--accent-primary, #00d4aa);
+  outline-offset: 1px;
+}
+
+.btn[aria-pressed='true'] {
+  border-color: rgba(0, 212, 170, 0.5);
+  background: rgba(0, 212, 170, 0.14);
+  color: #5ef0cf;
+}
+
+.play {
+  min-width: 32px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.textBtn {
+  padding: 0 10px;
+  border-color: rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+}
+
+.textBtn[aria-disabled='true'] {
+  color: #9a9aa8;
+  cursor: not-allowed;
+}
+
+.textBtn[aria-disabled='true']:hover {
+  background: transparent;
+}
+
+.clock,
+.zoom {
+  flex: none;
+  color: #c4c4d2;
+  font: 12px/1 Menlo, 'SF Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.clock {
+  min-width: 52px;
+  text-align: right;
+}
+
+.zoom {
+  min-width: 64px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.total {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  font: 12px/1 Menlo, 'SF Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.total[data-delta='on'] {
+  color: #5ef0cf;
+}
+
+.total[data-delta='under'] {
+  color: #fbbf24;
+}
+
+.total[data-delta='over'] {
+  color: #fb923c;
+}
+
+.delta {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(251, 146, 60, 0.14);
+  font-size: 11px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.viewer {
+  flex: none;
+  width: clamp(120px, 26%, 360px);
+  padding: 8px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.timeline {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.track {
+  position: relative;
+  min-height: 100%;
+}
+
+.band {
+  padding-top: 8px;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #ff4d6d;
+  pointer-events: none;
+}
+
+.playhead::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -4px;
+  border: 5px solid transparent;
+  border-top-color: #ff4d6d;
+}
+
+.hint {
+  position: absolute;
+  left: 16px;
+  top: 40px;
+  margin: 0;
+  color: #b8b8c4;
+  font-size: 12px;
+}

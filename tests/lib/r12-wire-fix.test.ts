@@ -3,6 +3,7 @@
  * backward-wire routing, Fit inside the usable canvas, Add-node search ranking + French words, chooser order,
  * stage guard and the selection sentence.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { usePipelineStore } from '../../stores/pipelineStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -126,7 +127,7 @@ describe('cursor hint placement (SF-1)', () => {
     expect(hintPlacement({ pointer: { x: 100, y: 100 }, size, usable: { right: 1000, bottom: 600 } }))
       .toEqual({ left: 100 + HINT_OFFSET.x, top: 100 + HINT_OFFSET.y });
   });
-  it('flips above the pointer before the Film order strip / bottom edge (was drawn off-screen at y 648 of 640)', () => {
+  it('flips above the pointer before the open Film dock / bottom edge (was drawn off-screen at y 648 of 640)', () => {
     const placed = hintPlacement({ pointer: { x: 272, y: 630 }, size, usable: { right: 556, bottom: 520 } });
     expect(placed.top + size.h).toBeLessThanOrEqual(520 - 8);
     expect(placed.left + size.w).toBeLessThanOrEqual(556 - 8);
@@ -180,7 +181,7 @@ describe('backward wires go around the cards (NB-06)', () => {
 });
 
 describe('Fit inside the usable canvas (NB-04)', () => {
-  it('the fitted content stays left of the inspector and above the Film order strip', () => {
+  it('the fitted content stays left of the inspector and above the open Film dock', () => {
     const content = contentBox([{ x: 0, y: 0, w: 300, h: 200 }, { x: 900, y: 0, w: 300, h: 200 }])!;
     const area = { left: 0, top: 0, width: 1122, height: 680 };
     const vp = fitViewport(content, area, { pad: 48, zoomMin: 0.1, zoomMax: 1.2 });
@@ -196,6 +197,31 @@ describe('Fit inside the usable canvas (NB-04)', () => {
     expect(tiny.zoom).toBe(1.2);
     const huge = fitViewport({ x: 0, y: 0, w: 1e6, h: 10 }, { left: 0, top: 0, width: 1000, height: 800 }, { pad: 48, zoomMin: 0.1, zoomMax: 1.2 });
     expect(huge.zoom).toBe(0.1);
+  });
+});
+
+describe('R13 D11: canvas clamps follow the Film dock, never the retired strip', () => {
+  const read = (f: string) => readFileSync(`${process.cwd()}/${f}`, 'utf8');
+  const clampFiles = ['components/workshop/flow/useViewGlide.ts', 'components/workshop/flow/PendingWireHint.tsx', 'components/workshop/flow/LinkWheelOverlay.tsx'];
+
+  it('the strip component is gone and no clamp reads [data-film-strip]', () => {
+    expect(existsSync(`${process.cwd()}/components/workshop/SceneStrip.tsx`)).toBe(false);
+    for (const f of clampFiles) expect(read(f)).not.toContain('data-film-strip');
+  });
+
+  it('one dock-aware path: [data-film-editor] top when open, the full canvas height otherwise', () => {
+    expect(read(clampFiles[0])).toContain("FILM_DOCK_SELECTOR = '[data-film-editor]'");
+    for (const f of clampFiles) expect(read(f)).toContain('filmDockTop(');
+    const area = { left: 0, top: 0, width: 1122, height: 772 };
+    const docked = { ...area, height: 520 };
+    const content = contentBox([{ x: 0, y: 0, w: 300, h: 900 }])!;
+    const full = fitViewport(content, area, { pad: 48, zoomMin: 0.1, zoomMax: 1.2 });
+    const above = fitViewport(content, docked, { pad: 48, zoomMin: 0.1, zoomMax: 1.2 });
+    expect(full.y + 900 * full.zoom).toBeLessThanOrEqual(772 - 48 + 0.001);
+    expect(above.y + 900 * above.zoom).toBeLessThanOrEqual(520 - 48 + 0.001);
+    const hint = { w: 395, h: 27 };
+    expect(hintPlacement({ pointer: { x: 100, y: 600 }, size: hint, usable: { right: 1122, bottom: 772 } }).top).toBe(600 + HINT_OFFSET.y);
+    expect(hintPlacement({ pointer: { x: 100, y: 600 }, size: hint, usable: { right: 1122, bottom: 520 } }).top + hint.h).toBeLessThanOrEqual(520 - 8);
   });
 });
 

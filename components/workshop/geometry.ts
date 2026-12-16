@@ -16,6 +16,8 @@ export const PORT_COLORS: Record<string, string> = {
   character: '#22c55e', location: '#4ade80', palette: '#f59e0b', style: '#fbbf24',
   mask: '#94a3b8', subtitle: '#f97316', timeline: '#fb923c', format: '#84cc16',
   data: '#8a8aa2', any: '#cbd5e1', '3d': '#2dd4bf',
+  // R13: Film input (pictures or videos) — between the picture violet and the video pink.
+  media: '#c084fc',
 };
 
 export function inputPortPos(node: PipelineNode, portId: string): { x: number; y: number } | null {

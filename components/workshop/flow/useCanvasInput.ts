@@ -51,7 +51,7 @@ export function useDoubleClickZoom(
   const clickRef = useRef<{ down: { x: number; y: number } | null; last: ClickStamp | null }>({ down: null, last: null });
   const doubleClickTarget = (target: EventTarget | null): { key: string; el: HTMLElement } | null => {
     if (!(target instanceof Element)) return null;
-    if (target.closest('button, input, textarea, select, a, [role="button"], [contenteditable="true"], [data-script-editor], [data-node-title-input], [data-resize-handle], [data-port], [data-canvas-overlay], [data-wheel], [data-layer-tree]')) return null;
+    if (target.closest('button, input, textarea, select, a, [role="button"], [contenteditable="true"], [data-script-editor], [data-node-title-input], [data-resize-handle], [data-port], [data-canvas-overlay], [data-wheel], [data-layer-tree], [data-film-band], [data-film-face] button')) return null;
     const card = target.closest<HTMLElement>('[data-node][data-node-id]');
     if (card && !card.hasAttribute('data-folded-card')) return { key: `node:${card.dataset.nodeId}`, el: card };
     const header = target.closest<HTMLElement>('[data-group-header]');

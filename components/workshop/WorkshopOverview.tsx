@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSettingsStore } from '@/stores';
 import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
 import { usePipelineStore, nodePosition, nodeSize, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
-import type { PipelineEdge, PipelineNode, PipelineStageId, PipelineViewport, SceneRef } from '@/types/pipeline';
+import type { PipelineEdge, PipelineNode, PipelineStageId, PipelineViewport } from '@/types/pipeline';
 import { COLLAPSED_HEADER, collapsedClusterSize, collapsedStack, visibleLaneFrames } from './laneFrames';
 import { ensureFrameContains, plateAround } from '@/lib/pipeline/clusterLayout';
 import { PORT_COLORS } from './geometry';
@@ -12,7 +12,6 @@ import { knownStage } from '@/lib/pipeline/stageGuard';
 
 interface WorkshopOverviewProps {
   nodes: PipelineNode[];
-  scenes: SceneRef[];
   viewport: PipelineViewport;
   setViewport: (viewport: PipelineViewport) => void;
   canvasRef: React.RefObject<HTMLDivElement | null>;
@@ -137,8 +136,8 @@ function collectViewers(
 
 /**
  * One viewer uses the requested width. Each further viewer multiplies that
- * width by 0.82, then the grid is fitted into 72% of the canvas and the
- * band above the film strip. Aspect stays 16:9 and the picture is contained.
+ * width by 0.82, then the grid is fitted into 72% of the canvas width and
+ * its height minus a 168 px bottom reserve. Aspect stays 16:9 and the picture is contained.
  */
 function viewerGrid(count: number, requested: number, canvasW: number, canvasH: number) {
   const n = Math.max(1, count);

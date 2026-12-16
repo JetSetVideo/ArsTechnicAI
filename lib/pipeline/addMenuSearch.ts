@@ -43,16 +43,45 @@ export const FRENCH_SEARCH_TERMS: Readonly<Record<string, readonly string[]>> = 
   voix: ['dialogue-tts'],
   musique: ['music-gen'],
   'sous-titres': ['subtitle-gen'],
-  montage: ['sequence'],
+  montage: ['film'],
+  sequence: ['film'],
+  film: ['film'],
+  chronologie: ['film'],
 };
+
+/**
+ * R13 D10 / F-01: words that name ONE card's job — that card ranks first, above other cards' exact titles
+ * ("edit" finds Film before "Edit a part"; "sequence" finds Film, the old Sequence card is never offered).
+ * Folded like queries; a query of ≥ 4 letters that starts one of these words counts too ("timel", "anima").
+ */
+export const INTENT_FIRST: Readonly<Record<string, string>> = {
+  film: 'film', timeline: 'film', montage: 'film', cut: 'film', clip: 'film', clips: 'film', edit: 'film',
+  reel: 'film', animatic: 'film', sequence: 'film', 'export video': 'film',
+  // R13 FX-WIRE FT2: a first-timer types "video" (or "vidéo", folded) / "movie" to make one from pictures.
+  video: 'film', movie: 'film',
+};
+const INTENT_PREFIX_MIN = 4;
+
+/** The card a query's intent names (null = no intent word). */
+export function intentType(query: string): string | null {
+  const q = foldSearch(query);
+  if (!q) return null;
+  if (INTENT_FIRST[q]) return INTENT_FIRST[q];
+  if (q.length < INTENT_PREFIX_MIN) return null;
+  const word = Object.keys(INTENT_FIRST).find((key) => key.startsWith(q));
+  return word ? INTENT_FIRST[word] : null;
+}
 
 /** Folded French words that find this type (a query may be a prefix of one: "géné" finds Generate). */
 function frenchWords(type: string): string[] {
   return Object.entries(FRENCH_SEARCH_TERMS).filter(([, types]) => types.includes(type)).map(([word]) => word);
 }
 
-/** Rank of a match: 0 exact title, 1 title starts with the query, 2 a title word starts with it, 3 anything else. */
-export type SearchRank = 0 | 1 | 2 | 3;
+/**
+ * Rank of a match: -1 the card the query's intent names (INTENT_FIRST), 0 exact title, 1 title starts with the
+ * query, 2 a title word starts with it, 3 anything else.
+ */
+export type SearchRank = -1 | 0 | 1 | 2 | 3;
 
 /**
  * How well `def` matches `query` (null = no match). Empty query = 3 for every type (keep catalog order).
@@ -61,6 +90,7 @@ export type SearchRank = 0 | 1 | 2 | 3;
 export function nodeSearchRank(def: Pick<PipelineNodeDef, 'type' | 'title' | 'subtitle' | 'tags'>, query: string): SearchRank | null {
   const q = foldSearch(query);
   if (!q) return 3;
+  if (intentType(q) === def.type) return -1;
   const title = foldSearch(def.title);
   const bareTitle = title.replace(/\s*\(.*\)\s*$/, '');
   if (title === q || bareTitle === q) return 0;

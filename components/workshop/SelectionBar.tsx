@@ -1,14 +1,15 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { Boxes, LogOut, Trash2, X } from 'lucide-react';
+import { Boxes, Film, LogOut, Trash2, X } from 'lucide-react';
 import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
 import type { PipelineStageId } from '@/types/pipeline';
+import { sendSelectionToFilm } from './film/links/filmActions';
 import styles from './WorkshopFlow.module.css';
 
 /**
  * The actions for picked cards or a selected stage lane, shown next to them.
  *
  * A selected GROUP shows its tools in its own header instead (flow/GroupToolbar.tsx, W8 G1).
- * Every action also has a keyboard path (⌘G, Delete, Esc).
+ * Every action also has a keyboard path (⌘G, F, Delete, Esc).
  */
 export interface SelectionBarProps {
   /** Canvas-local position of the bar's top-centre. */
@@ -75,6 +76,19 @@ export const SelectionBar: React.FC<SelectionBarProps> = ({
           aria-label={sharedGroupTitle ? 'Make a subgroup' : 'Group the selection'}
         >
           <Boxes size={14} /><span className={styles.selectionBtnText}>{sharedGroupTitle ? 'Subgroup' : 'Group'}</span>
+        </button>
+      )}
+      {mode === 'nodes' && (
+        // R13 D10: picked cards → the target Film (one undo step); same action as the F key.
+        <button
+          type="button"
+          className={styles.selectionBtn}
+          data-film-add="selection"
+          onClick={() => { sendSelectionToFilm(); }}
+          title="Add the selection to the film (F)"
+          aria-label="Add to film (F)"
+        >
+          <Film size={14} /><span className={styles.selectionBtnText}>Add to film</span>
         </button>
       )}
       {mode === 'nodes' && inSharedGroup && onRemoveFromGroup && (

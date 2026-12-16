@@ -33,6 +33,9 @@ const MAX_PANEL_WIDTH = 500;
 // reached (project card, green banner, or a direct link), which is the
 // entire point of the Canvas/Workshop merge.
 
+/** ms an empty canvas must stay empty before the first-run tour opens (the saved graph loads first). */
+const ONBOARDING_WAIT_MS = 800;
+
 export const AppShell: React.FC = () => {
   const [layout, setLayout] = useState<WorkspaceLayout>(DEFAULT_LAYOUT);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -44,16 +47,15 @@ export const AppShell: React.FC = () => {
   // First-run onboarding (Design.md §22)
   const [onboardingStep, setOnboardingStep] = useState<0 | 1 | 2 | 3>(0); // 0=hidden
   const pipelineNodeCount = usePipelineStore((s) => s.nodes.length);
-  const fileNodes = useFileStore((s) => s.rootNodes ?? []);
 
+  // R13 FX-WIRE FT-J9: the tour shows when the PROJECT canvas is empty — a Library full of files from other
+  // projects no longer hides it. Waits for the canvas to load (a card arriving cancels it).
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const done = localStorage.getItem('ars:onboarding-complete');
-    if (done) return;
-    if (pipelineNodeCount === 0 && fileNodes.length === 0) {
-      setOnboardingStep(1);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (typeof window === 'undefined' || pipelineNodeCount > 0 || onboardingStep > 0) return;
+    if (localStorage.getItem('ars:onboarding-complete')) return;
+    const timer = window.setTimeout(() => setOnboardingStep(1), ONBOARDING_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [pipelineNodeCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dismissOnboarding = () => {
     localStorage.setItem('ars:onboarding-complete', 'true');
@@ -249,7 +251,7 @@ export const AppShell: React.FC = () => {
               <div className={styles.onboardingBody}>
                 <div className={styles.onboardingIcon}>📥</div>
                 <h2 className={styles.onboardingTitle}>Import or Generate</h2>
-                <p className={styles.onboardingText}>Drag any image, video, or audio file into the Explorer on the left — or click <b>+ Add node</b> at the top to bring in a moodboard, script, character, or generated visual.</p>
+                <p className={styles.onboardingText}>Click <b>+ Add node</b> (or press N), add an <b>Import</b> card and bring in your pictures, then press <b>▶ Make a film</b> on it — a Film card that plays in one click. Files dragged into the Explorer on the left work too.</p>
               </div>
             )}
             {onboardingStep === 2 && (
@@ -263,7 +265,7 @@ export const AppShell: React.FC = () => {
               <div className={styles.onboardingBody}>
                 <div className={styles.onboardingIcon}>🚀</div>
                 <h2 className={styles.onboardingTitle}>Cut and deliver</h2>
-                <p className={styles.onboardingText}>Add pictures to the Film order strip at the bottom to build your cut, then use Format Profiles to export in 9:16, 1:1, or 16:9 for any platform.</p>
+                <p className={styles.onboardingText}>Wire pictures into a Film card (or press F with cards picked) to build your cut, set each clip&apos;s time on its band, then press Play and Export in 9:16, 1:1, or 16:9 for any platform.</p>
               </div>
             )}
 

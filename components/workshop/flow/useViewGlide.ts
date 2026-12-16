@@ -18,14 +18,23 @@ const FIT_PAD = 48;
 /** Inspector card width + its margins (WorkshopFlow.module.css .inspector), docked over the canvas. */
 const INSPECTOR_INSET = 312 + 24;
 
+/** R13 D11: the docked Film editor covers the bottom of the canvas while it is open. */
+export const FILM_DOCK_SELECTOR = '[data-film-editor]';
+
+/** Client top of the open Film dock inside `root`, or null (closed / absent → the canvas keeps its full height). */
+export function filmDockTop(root: HTMLElement): number | null {
+  const bounds = root.getBoundingClientRect();
+  const dock = root.querySelector<HTMLElement>(FILM_DOCK_SELECTOR)?.getBoundingClientRect();
+  return dock && dock.height > 0 && dock.top > bounds.top && dock.top < bounds.bottom ? dock.top : null;
+}
+
 /**
  * Client rectangle of the canvas the user can actually see: minus the docked
- * inspector (present, or about to open when `assumeInspector`) and the film strip.
+ * inspector (present, or about to open when `assumeInspector`) and the open Film dock.
  */
 export function usableCanvasRect(root: HTMLElement, assumeInspector = false): { left: number; top: number; right: number; bottom: number } {
   const bounds = root.getBoundingClientRect();
-  const strip = root.querySelector<HTMLElement>('[data-film-strip]')?.getBoundingClientRect();
-  const bottom = strip && strip.height > 0 && strip.top > bounds.top ? Math.min(bounds.bottom, strip.top) : bounds.bottom;
+  const bottom = filmDockTop(root) ?? bounds.bottom;
   const panel = root.parentElement?.querySelector<HTMLElement>('[data-inspector-panel]')?.getBoundingClientRect();
   let right = bounds.right;
   if (panel && panel.width > 0 && panel.left > bounds.left + bounds.width / 2) right = Math.min(right, panel.left);
@@ -57,7 +66,7 @@ export function useViewGlide({ canvasRef, nodes, setViewport, reduceMotion, load
     const root = canvasRef.current;
     const list = usePipelineStore.getState().nodes;
     if (!root || list.length === 0) return;
-    // R12 fix NB-04: fit into what the user can see (left of the inspector, above the Film order strip), with each
+    // R12 fix NB-04: fit into what the user can see (left of the inspector, above the open Film dock), with each
     // card's drawn size.
     const bounds = root.getBoundingClientRect();
     const u = usableCanvasRect(root);
@@ -172,7 +181,7 @@ export function useViewGlide({ canvasRef, nodes, setViewport, reduceMotion, load
     setViewFitted(false);
   }, [canvasRef, sceneBoundsOf, glideTo]);
 
-  /** The visible canvas in scene coordinates (inspector and film strip excluded). */
+  /** The visible canvas in scene coordinates (inspector and open Film dock excluded). */
   const visibleSceneBox = useCallback((assumeInspector = false) => {
     const root = canvasRef.current;
     if (!root) return null;

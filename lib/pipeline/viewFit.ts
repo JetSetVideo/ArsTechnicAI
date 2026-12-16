@@ -1,6 +1,6 @@
 /**
  * R12 fix NB-04: "Fit whole pipeline in view" fits the cards into the part of the canvas the user can see —
- * left of the docked inspector, above the Film order strip — using each card's drawn size.
+ * left of the docked inspector, above the open Film dock (R13) — using each card's drawn size.
  */
 
 export interface FitBox { x: number; y: number; w: number; h: number }

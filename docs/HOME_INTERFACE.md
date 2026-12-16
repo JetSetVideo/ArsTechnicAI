@@ -25,7 +25,7 @@ The cycle is 56s, slightly faster than the 84s pass. New Project text and its ho
 
 ## Round 4 — project workspace
 
-See `docs/PROJECT_INTERFACE.md`. The workshop top bar, explorer rail, film strip, and fit/precise view are specified there.
+See `docs/PROJECT_INTERFACE.md`. The workshop top bar, explorer rail, Film editor dock, and fit/precise view are specified there.
 
 ## Round 2026-10-03 — blueprints on the home page
 

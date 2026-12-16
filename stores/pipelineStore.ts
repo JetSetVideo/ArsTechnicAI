@@ -49,6 +49,16 @@ import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
 import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { loopRefusal, wouldCloseLoop } from '@/lib/pipeline/wireGesture';
 import { useUserStore } from '@/stores/userStore';
+// R13 lane CORE: Film node (lib/film/**, docs/r13-film/CONTRACT.md).
+import { migrateFilm, mediaOutputOf } from '@/lib/film/migrate';
+import { consistentFilmNodes, resolveEntries } from '@/lib/film/entries';
+import { filmLayoutOf } from '@/lib/film/layout';
+import { moveEntry, removeEntry } from '@/lib/film/timing';
+import { FILM_MEDIA_PORT, FILM_TYPE, filmDocOf, newEntryId, withFilmDoc, type FilmDoc, type FilmLayout, type FilmSource } from '@/lib/film/model';
+import { projectFilmSeed, seedFilmDoc, type FilmSeed } from '@/lib/film/format';
+import { clipsLabel } from '@/lib/film/header';
+import { useProjectsStore } from '@/stores/projectsStore';
+import { installFilmSync } from '@/lib/pipeline/filmSync';
 
 export { nodeSize };
 /** 'retouch' and 'nb3' are old ids (merged into 'edit' in W9); still accepted and opened as Edit. */
@@ -266,16 +276,24 @@ interface PipelineState {
   openEditor: (nodeId: string) => void;
   closeEditor: () => void;
 
-  // film strip — ordered scenes of the final video
+  /** Legacy film-strip scenes: read from old drafts and migrated into ONE Film node on load (lib/film/migrate.ts). */
   scenes: SceneRef[];
-  stripOpen: boolean;
-  toggleStrip: () => void;
-  addSceneFromNode: (nodeId: string) => void;
-  removeScene: (sceneId: string) => void;
-  moveScene: (sceneId: string, dir: 1 | -1) => void;
-  /** Absolute reorder for film-strip drag-and-drop (insert before `toIndex`). */
-  reorderScene: (sceneId: string, toIndex: number) => void;
-  updateScene: (sceneId: string, patch: Partial<SceneRef>) => void;
+
+  // R13 Film node (docs/r13-film/CONTRACT.md §3) — each call is ONE undo step with its own history label.
+  /** Apply a pure lib/film op to a Film's doc. Same doc back = no write, no undo step (returns false). */
+  filmEdit: (filmId: string, label: string, fn: (doc: FilmDoc, layout: FilmLayout) => FilmDoc) => boolean;
+  /**
+   * Add cards (wired into `media`) and/or groups (group links) to a Film. Target (SPEC D10): `opts.filmId` > the
+   * selected Film > the last Film used > the only Film > a NEW Film beside the sources. `index` inserts the new
+   * blocks there (band drop). Cards without a picture/video output are skipped (toast). Returns the Film id + how
+   * many entries were added, or null when nothing could be added.
+   */
+  addToFilm: (sources: FilmSource[], opts?: { filmId?: string; index?: number }) => { filmId: string; added: number } | null;
+  addGroupToFilm: (groupId: string, opts?: { filmId?: string; index?: number }) => { filmId: string; added: number } | null;
+  /** Remove a block; a card entry also loses its wire (when no other block of that card remains). */
+  removeFilmEntry: (filmId: string, entryId: string) => void;
+  /** R13 FIX DF5: an export's video version on its Film — ONE step "Exported <Film title> to <file name>". */
+  addFilmExport: (filmId: string, variant: Omit<NodeVariant, 'id' | 'createdAt'>) => NodeVariant | null;
 
   // prompt templates — reproducible parameter recipes per node type
   paramTemplates: ParamTemplate[];
@@ -412,11 +430,39 @@ function legacyImportIsEmpty(node: PipelineNode): boolean {
  * @tags in step BEFORE it is set, so the conversion is part of the load (never an undo step, never left for the
  * first unrelated edit). Wires the conversion could not keep are announced.
  */
-function loadedGraph(rawNodes: PipelineNode[], rawEdges: PipelineEdge[] | undefined): { nodes: PipelineNode[]; edges: PipelineEdge[] } {
-  const graph = consistentPromptGraph(rawNodes.map(normalizeLoadedNode), Array.isArray(rawEdges) ? rawEdges : [], { positionOf: nodePosition });
+function loadedGraph(rawNodes: PipelineNode[], rawEdges: PipelineEdge[] | undefined, rawScenes?: SceneRef[]): { nodes: PipelineNode[]; edges: PipelineEdge[]; scenes: SceneRef[] } {
+  // R13: `sequence` cards + old film-strip scenes become ONE Film (lib/film/migrate.ts) as part of the load.
+  const film = migrateFilm((Array.isArray(rawNodes) ? rawNodes : []).map(normalizeLoadedNode), Array.isArray(rawEdges) ? rawEdges : [], Array.isArray(rawScenes) ? rawScenes : [], { newId: uuidv4, positionOf: nodePosition });
+  if (film.notice) useToastStore.getState().info(film.notice.title, film.notice.detail);
+  const graph = consistentPromptGraph(film.nodes, film.edges, { positionOf: nodePosition });
   if (graph.notice) useToastStore.getState().info(graph.notice.title, graph.notice.detail);
-  return { nodes: graph.nodes, edges: graph.edges };
+  // R13 FIX DF3: Films without their own frame/target take the project's once, as part of the load.
+  return { nodes: seededFilms(consistentFilmNodes(graph.nodes, graph.edges, uuidv4), currentFilmSeed()), edges: graph.edges, scenes: film.scenes };
 }
+
+/** R13 FIX DF3: what a new / first-loaded Film takes from the open project (frame + runtime). */
+function currentFilmSeed(): FilmSeed {
+  const projectId = usePipelineStore.getState().currentProjectId;
+  return projectFilmSeed(projectId ? useProjectsStore.getState().projects.find((p) => p.id === projectId) : undefined);
+}
+
+/** Seed every Film doc that lacks a frame/target (same array when nothing changes). */
+function seededFilms(nodes: PipelineNode[], seed: FilmSeed): PipelineNode[] {
+  if (seed.format === undefined && seed.targetSec === undefined) return nodes;
+  let changed = false;
+  const next = nodes.map((n) => {
+    if (n.type !== FILM_TYPE) return n;
+    const out = withFilmDoc(n, seedFilmDoc(filmDocOf(n), seed));
+    if (out !== n) changed = true;
+    return out;
+  });
+  return changed ? next : nodes;
+}
+
+// R13: the history label of the next edit when it is exactly this graph (filmEdit / addToFilm / removeFilmEntry).
+let pendingEditLabel: { nodes: PipelineNode[]; edges: PipelineEdge[]; label: string } | null = null;
+/** R13 D10: the Film the user last added to or edited ("last used" target). */
+let lastFilmId: string | null = null;
 
 async function callBanana(req: BananaRequest): Promise<BananaResponse> {
   const resp = await fetch('/api/pipeline/generate', {
@@ -504,6 +550,7 @@ const redoStack: { entry: UndoEntry; label: string }[] = [];
  * describeGroupEdit in lib/pipeline/groupHeader.ts; the rest is about cards, links and stages.
  */
 function describeEdit(before: UndoEntry, after: PipelineState): string {
+  if (pendingEditLabel && pendingEditLabel.nodes === after.nodes && pendingEditLabel.edges === after.edges) return pendingEditLabel.label;
   const beforeIds = new Set(before.nodes.map((node) => node.id));
   const afterIds = new Set(after.nodes.map((node) => node.id));
   const added = after.nodes.filter((node) => !beforeIds.has(node.id));
@@ -539,13 +586,21 @@ function describeEdit(before: UndoEntry, after: PipelineState): string {
   for (const node of after.nodes) {
     const prev = before.nodes.find((item) => item.id === node.id);
     if (!prev) continue;
-    if (prev.title !== node.title) return `Renamed ${prev.title}`;
+    if (prev.title !== node.title) {
+      // R13 FIX SB-J6: pictures imported into a card also re-title it ("Import · 4 pictures") — say what happened.
+      const known = new Set(prev.variants.map((v) => v.id));
+      const fresh = node.variants.filter((v) => !known.has(v.id) && v.meta?.imported).length;
+      if (fresh > 0) return `Imported ${fresh} picture${fresh === 1 ? '' : 's'} into ${node.title}`;
+      return `Renamed ${prev.title}`;
+    }
     if (prev.width !== node.width || prev.height !== node.height) return `Resized ${node.title}`;
     if (prev.x !== node.x || prev.y !== node.y || prev.slot !== node.slot) return `Moved ${node.title}`;
     if (prev.params !== node.params) return `Edited ${node.title}`;
+    if (prev.variants !== node.variants && node.variants[0]?.meta?.exported && node.variants[0] !== prev.variants[0]) return `Exported ${node.title} to ${String(node.variants[0].meta.name ?? 'MP4')}`;
+    // R13 FIX DF5: a Film run re-versions its cut.
+    if (node.type === FILM_TYPE && prev.variants !== node.variants && node.variants[0] !== prev.variants[0]) return `Updated the ${node.title} timeline`;
     if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) return `Updated ${node.title}`;
   }
-  if (before.scenes !== after.scenes) return 'Updated the film strip';
   if (before.collapsedStages !== after.collapsedStages) return 'Folded a stage';
   return 'Edited the pipeline';
 }
@@ -711,13 +766,13 @@ export const usePipelineStore = create<PipelineState>()(
                 // An empty cache is this browser's placeholder, not the draft.
                 // The other launch may have saved the picture to disk.
                 if (localNodes.length > 0) {
-                  const graph = loadedGraph(localNodes, data.edges);
+                  const graph = loadedGraph(localNodes, data.edges, data.scenes);
                   set({
                     nodes: graph.nodes, edges: graph.edges,
                     viewport: data.viewport ?? EMPTY_VIEWPORT,
                     collapsedStages: data.collapsedStages ?? [],
                     openStages: data.openStages ?? [],
-                    scenes: data.scenes ?? [], paramTemplates: data.paramTemplates ?? [],
+                    scenes: graph.scenes, paramTemplates: data.paramTemplates ?? [],
                     lastCookedNodeId: data.lastCookedNodeId ?? null,
                     isLoadingProject: false,
                     hasLoadedProject: true,
@@ -734,13 +789,13 @@ export const usePipelineStore = create<PipelineState>()(
             const data = await res.json();
             const p = data?.pipeline;
             if (p && get().currentProjectId === projectId) {
-              const graph = loadedGraph(p.nodes ?? [], p.edges);
+              const graph = loadedGraph(p.nodes ?? [], p.edges, p.scenes);
               set({
                 nodes: graph.nodes, edges: graph.edges,
                 viewport: p.viewport ?? EMPTY_VIEWPORT,
                 collapsedStages: p.collapsedStages ?? [],
                 openStages: p.openStages ?? [],
-                scenes: p.scenes ?? [], paramTemplates: p.paramTemplates ?? [],
+                scenes: graph.scenes, paramTemplates: p.paramTemplates ?? [],
                 lastCookedNodeId: p.lastCookedNodeId ?? null,
                 hasLoadedProject: true,
               });
@@ -803,12 +858,16 @@ export const usePipelineStore = create<PipelineState>()(
           const res = await fetch(`/api/workspace/pipelines?projectId=${encodeURIComponent(projectId)}&snapshotId=${encodeURIComponent(snapshotId)}`);
           if (!res.ok) return;
           const data = await res.json();
+          // R13 (architect A5): snapshots go through the same load conversion (one undo step = the snapshot load).
+          const graph = loadedGraph(data.nodes ?? [], data.edges, data.scenes);
+          // R13 FIX ST-J-7: one step that says what it was, not its diff ("Added Film").
+          pendingEditLabel = { nodes: graph.nodes, edges: graph.edges, label: `Restored saved version “${String(data.name ?? 'Untitled')}”` };
           set({
-            nodes: data.nodes ?? [], edges: data.edges ?? [],
+            nodes: graph.nodes, edges: graph.edges,
             viewport: data.viewport ?? get().viewport,
             collapsedStages: data.collapsedStages ?? [],
             openStages: data.openStages ?? [],
-            scenes: data.scenes ?? [], paramTemplates: data.paramTemplates ?? [],
+            scenes: graph.scenes, paramTemplates: data.paramTemplates ?? [],
             selectedId: null,
           });
         } catch {
@@ -834,15 +893,19 @@ export const usePipelineStore = create<PipelineState>()(
         const def = PIPELINE_NODE_DEFS[type];
         if (!def) return null;
         const siblings = get().nodes.filter((n) => n.stage === def.stage);
+        const params = defaultParams(def);
         const node: PipelineNode = {
           id: uuidv4(),
           type,
           stage: def.stage,
           title: def.title,
           slot: siblings.length,
-          params: defaultParams(def),
+          // R13 FIX DF3: a new Film takes the project's frame + runtime into its own doc.
+          params: type === FILM_TYPE ? { ...params, film: seedFilmDoc(filmDocOf({ params }), currentFilmSeed()) } : params,
           status: 'idle',
           variants: [],
+          ...(def.defaultWidth ? { width: def.defaultWidth } : {}),
+          ...(def.defaultHeight ? { height: def.defaultHeight } : {}),
           ...(opts?.at ? { inLane: false, x: Math.round(opts.at.x), y: Math.round(opts.at.y) } : {}),
         };
         set((s) => ({ nodes: [...s.nodes, node], selectedId: node.id }));
@@ -1628,6 +1691,8 @@ export const usePipelineStore = create<PipelineState>()(
           params: startParams,
           status: 'idle',
           variants: [],
+          ...(def.defaultWidth ? { width: def.defaultWidth } : {}),
+          ...(def.defaultHeight ? { height: def.defaultHeight } : {}),
         };
         const fromId = sourceSide === 'out' ? source.id : id;
         const fromPort = sourceSide === 'out' ? sourcePort.id : newPort.id;
@@ -1737,53 +1802,129 @@ export const usePipelineStore = create<PipelineState>()(
       closeEditor: () => set({ editorNodeId: null }),
 
       scenes: [],
-      stripOpen: true,
-      toggleStrip: () => set((s) => ({ stripOpen: !s.stripOpen })),
 
-      addSceneFromNode: (nodeId) => {
-        const node = get().nodes.find((n) => n.id === nodeId);
-        const variant = node ? activeVariant(node) : undefined;
-        if (!node || !variant?.image) return;
-        const scene: SceneRef = {
-          id: uuidv4(),
-          nodeId,
-          variantId: variant.id,
-          label: `${node.title} v${variant.version ?? 1}`,
-          duration: 3,
-          transition: 'cut',
-        };
-        set((s) => ({ scenes: [...s.scenes, scene], stripOpen: true }));
+      // ── R13 Film node (docs/r13-film/CONTRACT.md §3) ──
+      filmEdit: (filmId, label, fn) => {
+        const { nodes, edges } = get();
+        const film = nodes.find((n) => n.id === filmId && n.type === FILM_TYPE);
+        if (!film) return false;
+        const doc = filmDocOf(film);
+        const next = fn(doc, filmLayoutOf(film, nodes, edges, nodePosition));
+        if (next === doc) return false;
+        const nextNodes = nodes.map((n) => (n.id === filmId ? withFilmDoc(n, next) : n));
+        pendingEditLabel = { nodes: nextNodes, edges, label };
+        lastFilmId = filmId;
+        set({ nodes: nextNodes });
+        return true;
       },
 
-      removeScene: (sceneId) =>
-        set((s) => ({ scenes: s.scenes.filter((sc) => sc.id !== sceneId) })),
+      addToFilm: (sources, opts = {}) => {
+        const state = get();
+        const films = state.nodes.filter((n) => n.type === FILM_TYPE);
+        const selected = state.nodes.find((n) => n.id === state.selectedId && n.type === FILM_TYPE);
+        const existing = (opts.filmId && films.find((n) => n.id === opts.filmId))
+          || selected
+          || (lastFilmId ? films.find((n) => n.id === lastFilmId) : undefined)
+          || (films.length === 1 ? films[0] : undefined);
+        const byId = new Map(state.nodes.map((n) => [n.id, n]));
+        const cards = sources.flatMap((src) => {
+          if (src.kind !== 'node') return [];
+          const node = byId.get(src.id);
+          return node && node.type !== FILM_TYPE ? [node] : [];
+        });
+        const fits = cards.filter((n) => mediaOutputOf(n));
+        const refused = cards.length - fits.length;
+        const groups = sources.filter((src) => src.kind === 'group').map((src) => src.id);
+        if (fits.length === 0 && groups.length === 0) {
+          if (refused > 0) useToastStore.getState().info('Nothing to add to the film', refused === 1 ? 'This card has no picture or video.' : `These ${refused} cards have no picture or video.`);
+          return null;
+        }
+        let nodes = state.nodes;
+        let film = existing;
+        if (!film) {
+          const def = PIPELINE_NODE_DEFS[FILM_TYPE];
+          const placed = [...fits, ...state.nodes.filter((n) => groups.some((g) => n.clusterId === g || n.clusterParents?.some((p) => p.id === g)))];
+          const right = placed.length ? Math.max(...placed.map((n) => nodePosition(n).x + nodeSize(n).w)) : 0;
+          const top = placed.length ? Math.min(...placed.map((n) => nodePosition(n).y)) : 0;
+          const want = { w: def.defaultWidth ?? NODE_W, h: def.defaultHeight ?? NODE_H };
+          const taken = state.nodes.map((n) => ({ ...nodePosition(n), ...nodeSize(n) }));
+          const spot = freeSpot({ x: right + 120, y: top }, want, taken, 1);
+          film = {
+            id: uuidv4(), type: FILM_TYPE, stage: def.stage, title: def.title, slot: 0, inLane: false,
+            // R13 FIX SB-J1: the default height too, or the card band's timestamps sit under the footer.
+            x: Math.round(spot.x), y: Math.round(spot.y), width: want.w, height: want.h,
+            params: { ...defaultParams(def), film: seedFilmDoc(filmDocOf({ params: defaultParams(def) }), currentFilmSeed()) },
+            status: 'idle', variants: [],
+          };
+          nodes = [...nodes, film];
+        }
+        const filmId = film.id;
+        let edges = state.edges;
+        for (const card of fits) {
+          if (edges.some((e) => e.from === card.id && e.to === filmId && e.toPort === FILM_MEDIA_PORT)) continue;
+          if (wouldCloseLoop(edges, card.id, filmId)) continue;
+          const out = mediaOutputOf(card)!;
+          edges = [...edges, { id: uuidv4(), from: card.id, fromPort: out.id, to: filmId, toPort: FILM_MEDIA_PORT, type: out.type }];
+        }
+        const before = filmDocOf(nodes.find((n) => n.id === filmId));
+        const linkedGroups = new Set(before.entries.filter((e) => e.source.kind === 'group').map((e) => e.source.id));
+        let doc: FilmDoc = before;
+        for (const g of groups) {
+          if (linkedGroups.has(g)) continue;
+          linkedGroups.add(g);
+          doc = { ...doc, entries: [...doc.entries, { id: newEntryId(), source: { kind: 'group', id: g }, timing: 'auto', transition: 'cut' }] };
+        }
+        nodes = nodes.map((n) => (n.id === filmId ? withFilmDoc(n, doc) : n));
+        nodes = consistentFilmNodes(nodes, edges, uuidv4);
+        let after = filmDocOf(nodes.find((n) => n.id === filmId));
+        const fresh = after.entries.filter((e) => !before.entries.some((b) => b.id === e.id));
+        if (fresh.length === 0 && edges === state.edges && nodes.length === state.nodes.length) return { filmId, added: 0 };
+        if (opts.index !== undefined) {
+          fresh.forEach((e, i) => { after = moveEntry(after, e.id, (opts.index as number) + i); });
+          nodes = nodes.map((n) => (n.id === filmId ? withFilmDoc(n, after) : n));
+        }
+        const clips = resolveEntries(after, filmId, nodes, edges, { positionOf: nodePosition })
+          .filter((r) => fresh.some((e) => e.id === r.entry.id))
+          .reduce((sum, r) => sum + r.assets.length, 0);
+        const filmTitle = nodes.find((n) => n.id === filmId)?.title ?? 'Film';
+        pendingEditLabel = { nodes, edges, label: `Added ${clipsLabel(clips)} to ${filmTitle}` };
+        lastFilmId = filmId;
+        set({ nodes, edges });
+        if (refused > 0) useToastStore.getState().info('Some cards were skipped', `${refused} card${refused === 1 ? ' has' : 's have'} no picture or video.`);
+        return { filmId, added: fresh.length };
+      },
 
-      moveScene: (sceneId, dir) =>
-        set((s) => {
-          const idx = s.scenes.findIndex((sc) => sc.id === sceneId);
-          const target = idx + dir;
-          if (idx < 0 || target < 0 || target >= s.scenes.length) return s;
-          const scenes = [...s.scenes];
-          [scenes[idx], scenes[target]] = [scenes[target], scenes[idx]];
-          return { scenes };
-        }),
+      addGroupToFilm: (groupId, opts) => get().addToFilm([{ kind: 'group', id: groupId }], opts),
 
-      reorderScene: (sceneId, toIndex) =>
-        set((s) => {
-          const from = s.scenes.findIndex((sc) => sc.id === sceneId);
-          if (from < 0) return s;
-          const clamped = Math.max(0, Math.min(s.scenes.length - 1, Math.floor(toIndex)));
-          if (from === clamped) return s;
-          const scenes = [...s.scenes];
-          const [item] = scenes.splice(from, 1);
-          scenes.splice(clamped, 0, item);
-          return { scenes };
-        }),
+      removeFilmEntry: (filmId, entryId) => {
+        const { nodes, edges } = get();
+        const film = nodes.find((n) => n.id === filmId && n.type === FILM_TYPE);
+        const doc = filmDocOf(film);
+        const entry = doc.entries.find((e) => e.id === entryId);
+        if (!film || !entry) return;
+        const next = removeEntry(doc, entryId);
+        const src = entry.source;
+        const lastOfCard = src.kind === 'node' && !next.entries.some((e) => e.source.kind === 'node' && e.source.id === src.id);
+        const nextEdges = lastOfCard
+          ? edges.filter((e) => !(e.from === src.id && e.to === filmId && e.toPort === FILM_MEDIA_PORT))
+          : edges;
+        const label = resolveEntries(doc, filmId, nodes, edges, { positionOf: nodePosition }).find((r) => r.entry.id === entryId)?.label ?? 'a block';
+        const nextNodes = nodes.map((n) => (n.id === filmId ? withFilmDoc(n, next) : n));
+        pendingEditLabel = { nodes: nextNodes, edges: nextEdges, label: `Removed ${label} from ${film.title}` };
+        lastFilmId = filmId;
+        set({ nodes: nextNodes, edges: nextEdges });
+      },
 
-      updateScene: (sceneId, patch) =>
-        set((s) => ({
-          scenes: s.scenes.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc)),
-        })),
+      addFilmExport: (filmId, variant) => {
+        const film = get().nodes.find((n) => n.id === filmId && n.type === FILM_TYPE);
+        if (!film) return null;
+        const v = get().addVariant(filmId, variant);
+        const { nodes, edges } = get();
+        const name = String(variant.meta?.name ?? 'MP4');
+        pendingEditLabel = { nodes, edges, label: `Exported ${film.title} to ${name}` };
+        lastFilmId = filmId;
+        return v;
+      },
 
       paramTemplates: [],
 
@@ -1872,7 +2013,8 @@ export const usePipelineStore = create<PipelineState>()(
             // A clean run is stamped with what it read: Run pipeline skips it until params or inputs change.
             // (Generate stamps its own batch keys per saved item — lib/pipeline/runners/generate.ts.)
             const after = get().nodes.find((n) => n.id === id);
-            if (runKey && after && after.type !== 'generate' && after.status === 'done' && !after.error && after.variants.length) {
+            // R13 FIX DF5: a Film is up to date by its layout key (meta.filmKey) — no stamp, no extra undo step.
+            if (runKey && after && after.type !== 'generate' && after.type !== FILM_TYPE && after.status === 'done' && !after.error && after.variants.length) {
               // R12 L3: an AI writing Prompt rewrites its own text — stamp what it reads AFTER the run, or it would
               // never be up to date (Run pipeline would write it again every time).
               const stamp = isAiWritingPrompt(after) ? nodeFingerprint(after, get().nodes, get().edges) : runKey;
@@ -1960,7 +2102,9 @@ export const usePipelineStore = create<PipelineState>()(
               if (wired) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + wired;
               // W10: a node with several picture outputs (Sketch `composite`) sends the one this wire leaves from.
               const portSrc = portPicture(v, e.fromPort);
-              const picture = await pictureForGenerator(v && portSrc !== v.image ? { ...v, image: portSrc, layers: undefined } : v);
+              // R13: a Film reads the graph, never pixels — no flattening/fetching of every wired picture.
+              const picture = node.type === FILM_TYPE ? undefined
+                : await pictureForGenerator(v && portSrc !== v.image ? { ...v, image: portSrc, layers: undefined } : v);
               if (picture && v) {
                 pictures.push({
                   src: picture, nodeId: src.id, variantId: v.id, port: e.toPort, title: src.title,
@@ -2029,34 +2173,9 @@ export const usePipelineStore = create<PipelineState>()(
         }
 
         if (def.execution === 'import' || def.execution === 'manual' || def.execution === 'compose' || def.execution === 'local') {
-          // ── Sequence: assemble the Edit Decision List from the film strip ──
+          // R13: `sequence` is legacy (converted into a Film on load); a stray one just reports it.
           if (node.type === 'sequence') {
-            const scenes = get().scenes;
-            const inEdges = state.edges.filter((e) => e.to === id);
-            const audioIn = inEdges.some((e) => e.toPort === 'mix');
-            if (scenes.length === 0) {
-              mark({ status: 'error', error: 'Film strip is empty — add pictures via a node\'s Info tab → "Add to film".' });
-              return;
-            }
-            let clock = 0;
-            const rows = scenes.map((sc, i) => {
-              const inTc = clock.toFixed(1);
-              clock += sc.duration;
-              return `${String(i + 1).padStart(3, '0')}  ${inTc.padStart(6)}s → ${clock.toFixed(1).padStart(6)}s  ${sc.label}  [${sc.transition} → next]${sc.note ? `  · ${sc.note}` : ''}`;
-            });
-            const edl = [
-              `EDL — ${scenes.length} scenes · ${clock.toFixed(1)}s total · audio: ${audioIn ? 'mixed track attached' : 'none'}`,
-              `pacing: ${node.params.pacingCurve ?? 'even'} · default transition: ${node.params.defaultTransition ?? 'cut'}`,
-              '─'.repeat(56),
-              ...rows,
-            ].join('\n');
-            get().addVariant(id, {
-              label: `Cut · ${scenes.length} scenes · ${clock.toFixed(1)}s`,
-              text: edl,
-              paramsSnapshot: { ...node.params },
-              meta: { edl: scenes.map((sc) => ({ nodeId: sc.nodeId, variantId: sc.variantId, duration: sc.duration, transition: sc.transition })) },
-            });
-            mark({ status: 'done', error: undefined });
+            mark({ status: 'error', error: 'Sequence is now Film — reopen the project to convert it.' });
             return;
           }
 
@@ -2391,7 +2510,7 @@ export const usePipelineStore = create<PipelineState>()(
         const tts = add('dialogue-tts');
         const music = add('music-gen');
         const mix = add('audio-mix');
-        const seq = add('sequence');
+        const seq = add('film');
         const subs = add('subtitle-gen');
         const fmt = add('format-profile');
         const link = (a: ReturnType<typeof add>, ap: string, b: ReturnType<typeof add>, bp: string, t: string) => {
@@ -2428,9 +2547,8 @@ export const usePipelineStore = create<PipelineState>()(
         link(char, 'character', tts, 'character', 'character');
         link(tts, 'audio', mix, 'dialogue', 'audio');
         link(music, 'audio', mix, 'music', 'audio');
-        link(anim, 'video', seq, 'clips', 'video');
+        link(anim, 'video', seq, 'media', 'video');
         link(mix, 'mix', seq, 'mix', 'audio');
-        link(shots, 'shotlist', seq, 'shotlist', 'shotlist');
         link(script, 'script', subs, 'script', 'script');
         link(seq, 'timeline', fmt, 'timeline', 'timeline');
         set({ selectedId: null });
@@ -2676,3 +2794,7 @@ installPromptGraphSync(usePipelineStore, {
   notify: (title, detail) => useToastStore.getState().info(title, detail),
   warn: (message) => console.warn(message),
 });
+
+// R13 lane CORE: every Film's entries follow its `media` wires and group links, same tick = same undo step
+// (lib/pipeline/filmSync.ts).
+installFilmSync(usePipelineStore, { warn: (message) => console.warn(message) });

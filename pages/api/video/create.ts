@@ -1,10 +1,15 @@
 /**
  * POST /api/video/create
  *
- * Takes an array of base64 image data URLs and assembles them into an MP4
- * slideshow using ffmpeg. Returns a URL to the resulting video.
+ * Film export (R13 D9) — body `{ clips: [{ src: '/generated/<file>', kind: 'image'|'video', sec, inSec?, outSec?,
+ * transition?, transitionSec?, label? }], fps?, size?: {width,height} | format?: '9:16'…, name?, mix?: '/generated/<audio>' }`.
+ * Plan = lib/media/filmRender.ts (exact total, xfade cut/dissolve/fade-black/fade-white, others → cut + `degraded`).
+ * Output `public/generated/film-<slug>-<n>.mp4` written with no overwrite (wx), owner sidecar from `x-ars-project`.
+ * Answers `{ url, name, width, height, fps, frames, durationSec, probedSec, degraded }`.
  *
- * Body: {
+ * Legacy: an array of base64 image data URLs assembled into an MP4 slideshow (public/exports).
+ *
+ * Legacy body: {
  *   frames: string[];          // base64 data URLs (image/png or image/jpeg)
  *   duration?: number;         // seconds per frame (default 2)
  *   transition?: 'fade' | 'none'; // default 'fade'
@@ -21,7 +26,11 @@ import path from 'path';
 import os from 'os';
 import { v4 as uuidv4 } from 'uuid';
 import Ffmpeg from 'fluent-ffmpeg';
+import { execFile } from 'child_process';
 import { getFfmpegPath, getFfprobePath } from '@/lib/media/ffmpegPath';
+import { buildFilmRender, checkFilmBody, filmOutputName, filmSlug, generatedNameOf, scrubPaths, type FilmRenderClip } from '@/lib/media/filmRender';
+import { generatedDir, generatedPath, isGeneratedName } from '@/lib/storage/generatedFiles';
+import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
 
 Ffmpeg.setFfmpegPath(getFfmpegPath());
 Ffmpeg.setFfprobePath(getFfprobePath());
@@ -39,6 +48,7 @@ export const config = { api: { bodyParser: { sizeLimit: '50mb' } } };
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (Array.isArray((req.body as { clips?: unknown })?.clips)) return filmExport(req, res);
 
   const {
     frames,
@@ -142,7 +152,84 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   } catch (err) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* */ });
     console.error('[video/create]', err);
-    return res.status(500).json({ error: 'Video creation failed', detail: String(err) });
+    return res.status(500).json({ error: 'Video creation failed', detail: scrubPaths(String(err)) });
+  }
+}
+
+function projectHeader(req: NextApiRequest): string | null {
+  const raw = req.headers['x-ars-project'];
+  if (typeof raw !== 'string') return null;
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
+function run(bin: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(new Error(String(stderr || err.message).trim().split('\n').slice(-3).join(' ')));
+      else resolve(stdout);
+    });
+  });
+}
+
+/** Copy the finished render to the first free `film-<slug>-<n>.mp4` (COPYFILE_EXCL = wx: never overwrites). */
+async function saveFilm(tmpFile: string, slug: string): Promise<string> {
+  for (let n = 1; n < 10000; n++) {
+    const name = filmOutputName(slug, n);
+    try {
+      await fs.copyFile(tmpFile, generatedPath(name), fs.constants.COPYFILE_EXCL);
+      return name;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+  throw new Error('No free film file name.');
+}
+
+async function filmExport(req: NextApiRequest, res: NextApiResponse) {
+  const check = checkFilmBody(req.body, isGeneratedName);
+  if (!check.ok) return res.status(400).json({ error: check.error });
+  const body = req.body as { name?: unknown; mix?: unknown };
+  const missing: string[] = [];
+  const clips: FilmRenderClip[] = [];
+  for (const [i, c] of check.clips.entries()) {
+    const file = generatedPath(c.name);
+    const st = await fs.stat(file).catch(() => null);
+    if (!st?.isFile()) missing.push(`clip ${i + 1}${c.label ? ` (${c.label})` : ''}`);
+    clips.push({ ...c, path: file });
+  }
+  let audioPath: string | undefined;
+  if (body.mix !== undefined && body.mix !== null) {
+    const name = generatedNameOf(body.mix, isGeneratedName);
+    if (!name) return res.status(400).json({ error: 'mix must be a /generated/<file> audio file' });
+    audioPath = generatedPath(name);
+    if (!(await fs.stat(audioPath).catch(() => null))?.isFile()) missing.push('soundtrack');
+  }
+  if (missing.length) return res.status(404).json({ error: `File not found for ${missing.join(', ')}.` });
+
+  const tmpDir = path.join(os.tmpdir(), `ars-film-${uuidv4()}`);
+  try {
+    await fs.mkdir(tmpDir, { recursive: true });
+    await fs.mkdir(generatedDir(), { recursive: true });
+    const tmpOut = path.join(tmpDir, 'film.mp4');
+    const plan = buildFilmRender({ clips, size: check.size, fps: check.fps, outPath: tmpOut, audioPath });
+    await run(getFfmpegPath(), ['-v', 'error', ...plan.args]);
+    const probed = await run(getFfprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', tmpOut])
+      .then((out) => Number(out.trim())).catch(() => NaN);
+    const name = await saveFilm(tmpOut, filmSlug(body.name));
+    const owner = cleanProjectId(projectHeader(req));
+    if (owner) {
+      await fs.writeFile(path.join(generatedDir(), ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => { /* kept: first owner wins */ });
+    }
+    return res.status(200).json({
+      url: `/generated/${name}`, name, width: check.size.width, height: check.size.height, fps: check.fps,
+      frames: plan.totalFrames, durationSec: plan.expectedSec, ...(Number.isFinite(probed) ? { probedSec: probed } : {}),
+      degraded: plan.degraded,
+    });
+  } catch (err) {
+    console.error('[video/create film]', err);
+    return res.status(500).json({ error: 'The film could not be rendered.', detail: scrubPaths(String((err as Error).message ?? err)) });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* best effort */ });
   }
 }
 

@@ -1,0 +1,16 @@
+/* R13 lane EXPORT — FilmExportButton (card face + dock header). Button look = workshop `.tbtn`. */
+.wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; font-size: 11px; }
+.btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 24px; white-space: nowrap; }
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+.spin { animation: filmExportSpin 0.9s linear infinite; }
+.status { display: inline-flex; flex: 1 1 auto; align-items: center; gap: 6px; min-width: 0; max-width: 100%; overflow: hidden; color: #d4d4e0; }
+.status:empty { display: none; }
+.ok { flex: none; color: #86efac; }
+.link { min-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c7d2fe; text-decoration: underline; }
+.link:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
+.meta { flex: none; color: #b8b8c8; white-space: nowrap; }
+.warn { display: inline-flex; align-items: center; gap: 3px; flex: none; color: #fde68a; white-space: nowrap; }
+.error { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fecaca; }
+@keyframes filmExportSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

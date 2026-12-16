@@ -131,7 +131,7 @@ const HINT_MARGIN = 8;
 
 /**
  * Where the pending-wire hint goes (canvas px): beside the pointer, flipped left when it would run under the
- * inspector / off the right edge, flipped above when it would run under the Film order strip / off the bottom,
+ * inspector / off the right edge, flipped above when it would run under the open Film dock / off the bottom,
  * and always clamped inside the usable canvas.
  */
 export function hintPlacement(input: {

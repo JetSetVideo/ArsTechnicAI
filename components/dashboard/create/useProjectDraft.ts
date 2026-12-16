@@ -65,6 +65,11 @@ export type DraftAction =
   | { type: 'thumbnail'; value: string | undefined }
   | { type: 'commitTag' };
 
+/** Formats that choose their frame + runtime when picked (RC-J9). Runtime = a LENGTH_OPTIONS value. */
+export const FORMAT_PRESETS: Readonly<Record<string, { aspect: string; runtime: string }>> = {
+  reel: { aspect: '9:16', runtime: '15s' },
+};
+
 export const EMPTY_DRAFT: ProjectDraft = {
   name: '', logline: '', tags: [], tagDraft: '', styles: [], drawingStyles: [], genres: [], platforms: [], locations: [],
   thumbnail: undefined, runtime: '', pages: '', characters: '', formats: [], aspects: [], sources: [], openSections: [],
@@ -105,8 +110,18 @@ export function draftReducer(state: ProjectDraft, action: DraftAction): ProjectD
   switch (action.type) {
     case 'text':
       return state[action.field] === action.value ? state : { ...state, [action.field]: action.value };
-    case 'toggle':
-      return { ...state, [action.field]: toggleValue(state[action.field], action.value) };
+    case 'toggle': {
+      const next = { ...state, [action.field]: toggleValue(state[action.field], action.value) };
+      // R13 FX-WIRE RC-J9: picking a format with a preset (Reel → 9:16 · 0:15) CHOOSES its frame and runtime when
+      // none is chosen yet, so the project's Film gets that frame and target (DF3). Unpicking never clears them.
+      const preset = action.field === 'formats' && next.formats.includes(action.value) ? FORMAT_PRESETS[action.value] : undefined;
+      if (!preset) return next;
+      return {
+        ...next,
+        aspects: next.aspects.length > 0 ? next.aspects : [preset.aspect],
+        runtime: next.runtime || preset.runtime,
+      };
+    }
     case 'append':
       return { ...state, [action.field]: [...state[action.field], action.value] };
     case 'remove':

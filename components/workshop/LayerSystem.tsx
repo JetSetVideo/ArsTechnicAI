@@ -453,7 +453,7 @@ function useImageSize(src?: string): { w: number; h: number } | null {
 const WIDTH_PRESETS = [0, 512, 768, 1024, 1536, 2048];
 
 export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVariant }> = ({ node, variant }) => {
-  const { updateVariant, transformVariant, duplicateVariant, setVariantText, addSceneFromNode } = usePipelineStore.getState();
+  const { updateVariant, transformVariant, duplicateVariant, setVariantText, addToFilm } = usePipelineStore.getState();
   const { expandedText } = useParentScripts(node.id);
   const def = PIPELINE_NODE_DEFS[node.type];
   const textOnly = isTextOnlyNode(def && { ...def, outputs: nodePorts(node).outputs });
@@ -571,8 +571,8 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
             </button>
             <button
               className={styles.layerAddBtn}
-              onClick={() => addSceneFromNode(node.id)}
-              title="Append this picture to the film order (bottom strip)"
+              onClick={() => addToFilm([{ kind: 'node', id: node.id }])}
+              title="Add this card's pictures to the Film (F on the canvas)"
             >
               <Film size={12} /> Add to film
             </button>

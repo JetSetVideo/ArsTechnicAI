@@ -1,0 +1,62 @@
+/* R13 lane WIRING — Import "Make a film" chip, group → Film ribbons, drop-on-Film highlight. */
+
+.chip {
+  margin: 0 10px 4px;
+  align-self: flex-start;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f3e8ff;
+  background: rgba(192, 132, 252, 0.16);
+  border: 1px solid rgba(192, 132, 252, 0.5);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip:hover { background: rgba(192, 132, 252, 0.28); color: #fff; }
+.chip:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+
+/* Scene-space layer: sits in the scene transform like EdgeLayer, never takes the pointer. */
+.ribbons {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.ribbon {
+  fill: none;
+  stroke: #c084fc;
+  stroke-width: 2.5;
+  stroke-dasharray: 9 7;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+.ribbonEnd { fill: #c084fc; }
+
+.dropTarget {
+  position: absolute;
+  border: 3px dashed #c084fc;
+  border-radius: 14px;
+  background: rgba(192, 132, 252, 0.12);
+  box-shadow: 0 0 0 4px rgba(192, 132, 252, 0.18);
+  pointer-events: none;
+  z-index: 12;
+}
+.dropLabel {
+  position: absolute;
+  left: 50%;
+  top: -34px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a1023;
+  background: #d8b4fe;
+  white-space: nowrap;
+}

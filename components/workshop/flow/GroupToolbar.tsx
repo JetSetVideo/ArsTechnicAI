@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  BookmarkPlus, Check, ChevronRight, GalleryHorizontal, GalleryVertical, LayoutGrid,
+  BookmarkPlus, Check, ChevronRight, Film, GalleryHorizontal, GalleryVertical, LayoutGrid,
   MousePointer2, Pencil, Shapes, Shrink, Trash2, Ungroup,
 } from 'lucide-react';
 import type { GroupLayout } from '@/types/pipeline';
@@ -9,6 +9,7 @@ import {
   ARRANGEMENT_HINT, ARRANGEMENT_LABEL, arrangementKeyTarget, arrangementOrder, toolbarKeyTarget,
 } from '@/lib/pipeline/groupHeader';
 import { SaveWorkflowDialog } from './SaveWorkflowDialog';
+import { sendGroupToFilm } from '../film/links/filmActions';
 import workshopStyles from '../WorkshopFlow.module.css';
 import css from './Groups.module.css';
 
@@ -26,7 +27,7 @@ const NOTICE_MS = 1800;
 const CANVAS_EDGE_MARGIN_PX = 8;
 
 /** One roving tab stop per tool (APG toolbar); the arrange segment counts as one tool. */
-type ToolKey = 'parent' | 'rename' | 'arrange' | 'fit' | 'members' | 'save-workflow' | 'ungroup' | 'delete';
+type ToolKey = 'parent' | 'rename' | 'arrange' | 'fit' | 'members' | 'film' | 'save-workflow' | 'ungroup' | 'delete';
 
 // ── Arrange cards segment ──────────────────────────────────────────────────
 
@@ -202,7 +203,7 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
   // ── Derived ──
   const toolKeys: ToolKey[] = [
     ...(onSelectParent ? ['parent' as const] : []),
-    'rename', 'arrange', 'fit', 'members', 'save-workflow', 'ungroup',
+    'rename', 'arrange', 'fit', 'members', 'film', 'save-workflow', 'ungroup',
     ...(onDelete ? ['delete' as const] : []),
   ];
   const tabStopTool: ToolKey = toolKeys.includes(rovingTool) ? rovingTool : 'rename';
@@ -396,6 +397,18 @@ export const GroupToolbar: React.FC<GroupToolbarProps> = ({
         onClick={onSelectMembers}
       >
         <MousePointer2 size={14} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className={css.tool}
+        data-tool="film"
+        data-film-add="group"
+        aria-label={`Add group ${title} to film (F)`}
+        title="Add to film — the group's cards become one block, kept in step with the group (F)"
+        tabIndex={tabIndexOf('film')}
+        onClick={() => { sendGroupToFilm(groupId); }}
+      >
+        <Film size={14} aria-hidden />
       </button>
       <button
         type="button"

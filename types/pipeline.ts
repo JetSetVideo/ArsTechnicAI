@@ -26,7 +26,9 @@ export type PipelinePortType =
   | 'shotlist' | 'storyboard' | 'character' | 'location' | 'palette'
   | 'style' | 'mask' | 'subtitle' | 'timeline' | 'format' | 'data' | 'any'
   /** W10: 3D model files (.glb .gltf .obj …) — Import kind '3d', legacy model3d-import, Key Visual props. */
-  | '3d';
+  | '3d'
+  /** R13: Film input — takes 'image', 'image-set' and 'video' wires (portsCompatible), nothing else. */
+  | 'media';
 
 /**
  * W10: a port whose TYPE (and optionally label) follows one of the node's params. The port id never changes,
@@ -139,6 +141,10 @@ export interface PipelineNodeDef {
    * wired input and otherwise stores the plan as a text version. e.g. "Plan only — no video processed".
    */
   specOnly?: string;
+  /** R13: default card width (scene px) for new cards of this type (Film: wide enough for a band). */
+  defaultWidth?: number;
+  /** R13: default card height (scene px) for new cards of this type (Film: header + viewer + band). */
+  defaultHeight?: number;
 }
 
 export interface PipelineStageDef {
@@ -369,7 +375,8 @@ export interface PipelineViewport {
 }
 
 /**
- * One ordered entry of the film strip: a picture version placed in the video
+ * Legacy film-strip entry (pre-R13 drafts): migrated into a Film node on load (lib/film/migrate.ts).
+ * Was: a picture version placed in the video
  * timeline order, with its screen duration and outgoing transition.
  */
 export interface SceneRef {

@@ -482,7 +482,7 @@ function clampCentre(value: number, padStart: number, limit: number, padEnd: num
 
 /**
  * Where the wheel sits for a drop at canvas-local (dropX, dropY): the disc stays `28` px inside the canvas and
- * above the film strip (`usableBottom`, P-critic-5 / A7), with room for a docked column beside and below it.
+ * above the open Film dock (`usableBottom`, P-critic-5 / A7), with room for a docked column beside and below it.
  * When the canvas is too small for that room the disc falls back to the plain 28 px clamp.
  */
 export function wheelPlacement(

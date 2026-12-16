@@ -13,7 +13,9 @@ import { useCanvasGestures } from '@/hooks/useCanvasGestures';
 import { PipelineNodeCard } from './PipelineNodeCard';
 import { NodeInspector } from './NodeInspector';
 import { LayerEditorModal } from './LayerEditorModal';
-import { SceneStrip } from './SceneStrip';
+import { FilmEditorDock } from './film/FilmEditorDock';
+import { FilmGroupLinks } from './film/links/FilmGroupLinks';
+import { useFilmShortcuts } from './flow/useFilmShortcuts';
 import { WorkshopOverview } from './WorkshopOverview';
 import { WorkflowPicker } from './WorkflowPicker';
 import { SelectionBar } from './SelectionBar';
@@ -53,7 +55,6 @@ export const WorkshopFlow: React.FC = () => {
   const nodes = usePipelineStore((s) => s.nodes);
   const isLoadingProject = usePipelineStore((s) => s.isLoadingProject);
   const loadedProjectId = usePipelineStore((s) => s.currentProjectId);
-  const scenes = usePipelineStore((s) => s.scenes);
   const edges = usePipelineStore((s) => s.edges);
   const viewport = usePipelineStore((s) => s.viewport);
   const selectedId = usePipelineStore((s) => s.selectedId);
@@ -214,6 +215,8 @@ export const WorkshopFlow: React.FC = () => {
   const model = useCanvasModel(nodes, edges, laneGroups, dragOverStage, dragInsertIndex);
   const { selectionMode, pickedOrSelected } = sel;
 
+  useFilmShortcuts({ sel, wire });
+
   return (
     <div className={styles.wrap}>
       <CanvasToolbar
@@ -259,7 +262,7 @@ export const WorkshopFlow: React.FC = () => {
           onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
           onDrop={(e) => void handleDrop(e)}
         >
-          <WorkshopOverview nodes={nodes} scenes={scenes} viewport={viewport} setViewport={setViewport} canvasRef={canvasRef} />
+          <WorkshopOverview nodes={nodes} viewport={viewport} setViewport={setViewport} canvasRef={canvasRef} />
           <div
             className={styles.grid}
             style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${28 * viewport.zoom}px ${28 * viewport.zoom}px` }}
@@ -310,6 +313,7 @@ export const WorkshopFlow: React.FC = () => {
               laneHeights={model.laneHeights}
               pendingWire={wire.drawnWire}
             />
+            <FilmGroupLinks nodes={nodes} />
             <LaneCycles laneGroups={laneGroups} laneHeights={model.laneHeights} collapsedWiring={model.collapsedWiring} />
 
             {marquee.marquee && (
@@ -385,9 +389,9 @@ export const WorkshopFlow: React.FC = () => {
             <div className={styles.empty}>
               <h3>Workshop — Creation Pipeline</h3>
               <p>
-                Build your film left to right: moodboard → script → world → storyboard →
-                visuals → motion → audio → montage → delivery. Every node can generate,
-                import, or be tuned by hand — and stacks alternatives vertically.
+                Fastest film: add an Import card (press N, type &ldquo;import&rdquo;), bring in your pictures, then
+                press <strong>▶ Make a film</strong> on the card and Play. Or build a full pipeline left to right:
+                moodboard → script → storyboard → visuals → motion → Film → delivery.
               </p>
               <button className={styles.emptyCta} onPointerDown={(e) => e.stopPropagation()} onClick={() => setShowWorkflowPicker(true)}>
                 ✨ Choose a starting workflow
@@ -432,8 +436,8 @@ export const WorkshopFlow: React.FC = () => {
           {/* Photoshop-style layer editor */}
           <LayerEditorModal />
 
-          {/* Film order — ordered scenes of the final video */}
-          <SceneStrip />
+          {/* Film editor — docked at the canvas bottom while open */}
+          <FilmEditorDock />
         </div>
 
         {/* Inspector — docked beside the canvas (bottom sheet on phones) */}

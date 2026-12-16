@@ -4,6 +4,7 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES } from '@/lib/pipeline/catalog';
 import { sharedPlate } from '@/lib/pipeline/nodeGroups';
 import type { PipelineNode, PipelineStageId, PipelineViewport } from '@/types/pipeline';
+import { announce } from './canvasAnnouncer';
 
 export type SelectionMode = 'nodes' | 'group' | 'lane' | null;
 
@@ -50,6 +51,26 @@ export function isCanvasDeleteKey(event: DeleteKeyEvent, inCanvas: (target: Dele
   if (!inCanvas(t)) return false;
   if (t.closest?.('[data-canvas-overlay]') && !t.closest?.('[data-group-tools]')) return false;
   return true;
+}
+
+/** Minimal keydown shape for ⌘A (testable without a DOM). */
+export interface SelectAllKeyEvent {
+  key: string;
+  metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean;
+  defaultPrevented?: boolean;
+  target: { tagName?: string; isContentEditable?: boolean; closest?: (selector: string) => unknown } | null;
+}
+
+/** ⌘A / Ctrl+A picks every card: on the canvas or <body> only, never in a field, list, Film band/editor or dialog. */
+export function isCanvasSelectAllKey(event: SelectAllKeyEvent, inCanvas: (target: SelectAllKeyEvent['target']) => boolean): boolean {
+  if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.defaultPrevented) return false;
+  const t = event.target;
+  if (!t) return true;
+  const tag = (t.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return false;
+  if (t.closest?.('[data-layer-tree], [data-film-band], [data-film-editor], [role="dialog"], [data-canvas-overlay]')) return false;
+  if (tag === 'BODY' || tag === 'HTML') return true;
+  return inCanvas(t);
 }
 
 interface Options {
@@ -223,6 +244,24 @@ export function useCanvasSelection({ canvasRef, nodes, selectedId, viewport, sel
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [groupSelection, ungroupSelection, pickedOrSelected, selectedClusterId]);
+
+  // R13 FX-WIRE DF6: ⌘A on the canvas (or with focus on <body>) picks every card — then F sends them to a Film,
+  // wholly picked groups as group links. Text fields, the layers list, a Film band/editor and dialogs keep ⌘A.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isCanvasSelectAllKey(event as unknown as SelectAllKeyEvent, (t) => !!canvasRef.current && canvasRef.current.contains(t as Node))) return;
+      const ids = usePipelineStore.getState().nodes.map((node) => node.id);
+      if (ids.length === 0) return;
+      event.preventDefault();
+      setSelectedClusterId(null);
+      setSelectedLane(null);
+      usePipelineStore.getState().select(null);
+      setPicked(ids);
+      announce(`Picked all ${ids.length} card${ids.length === 1 ? '' : 's'}. Press F to add them to a film, Escape to clear.`);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canvasRef]);
 
   // Delete / Backspace deletes the selected group, lane or cards (same path as the Delete tool).
   useEffect(() => {

@@ -186,6 +186,22 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
       setFocusIndex((index) => (index < 0 ? (step > 0 ? 0 : rows - 1) : (index + step + rows) % rows));
       return;
     }
+    // R13 FX-WIRE PU-J-4: type-ahead — a letter opens the first slice whose name or a choice starts with it and
+    // focuses that choice ("f" → Film on a picture wire): 1 key + Enter instead of 7 arrows.
+    if (/^[a-z]$/i.test(key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const letter = key.toLowerCase();
+      const starts = (label: string) => label.toLowerCase().startsWith(letter);
+      const byChoice = shown.findIndex((slice) => slice.options.some((o) => starts(o.label)));
+      const index = byChoice >= 0 ? byChoice : shown.findIndex((slice) => starts(slice.label));
+      if (index < 0) return;
+      event.preventDefault();
+      const slice = shown[index];
+      const row = slice.options.findIndex((o) => starts(o.label));
+      keyFocusRef.current = true;
+      open(slice.id);
+      if (row >= 0) setFocusIndex(row);
+      return;
+    }
     if (key === 'Enter' || key === ' ') {
       event.preventDefault();
       if (!openSlice) return;
@@ -194,8 +210,12 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
         if (kid) onPick(kidSliceId, kid.id);
         return;
       }
-      const row = fan[focusIndex] ?? (fan.length === 1 ? fan[0] : undefined);
-      if (!row) return;
+      // R13 FX-WIRE PU-J-4: Enter adds only the row that holds focus; with none focused it focuses the first row.
+      const row = fan[focusIndex];
+      if (!row) {
+        if (fan.length > 0) { keyFocusRef.current = true; setFocusIndex(0); }
+        return;
+      }
       if (row.children.length > 0) {
         keyFocusRef.current = true;
         setDrillId(row.id);
@@ -230,6 +250,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
       {shown.map((slice, index) => {
         const sliceMid = wedgeMidAngle(index, count);
         const isOpen = openId === slice.id;
+        const single = slice.id !== '__more' && slice.options.length === 1 && !slice.options[0].children?.length;
         return (
           <button
             key={slice.id}
@@ -254,12 +275,16 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
               dwellTimer.current = window.setTimeout(() => open(slice.id), OPEN_DWELL_MS);
             }}
             onPointerLeave={cancelDwell}
-            onClick={() => {
-              if (slice.id !== '__more' && slice.options.length === 1 && !slice.options[0].children?.length) {
+            aria-label={single ? `${slice.label}: adds ${slice.options[0].label}` : undefined}
+            onClick={(event) => {
+              // R13 FX-WIRE PU-J-4: a keyboard click (detail 0) on a one-choice wedge shows and focuses that choice;
+              // Enter on it adds the card. A mouse click still adds it at once.
+              if (single && event.detail !== 0) {
                 onPick(slice.id, slice.options[0].id);
                 return;
               }
               open(slice.id);
+              if (event.detail === 0) { keyFocusRef.current = true; setFocusIndex(0); }
             }}
           >
             <span

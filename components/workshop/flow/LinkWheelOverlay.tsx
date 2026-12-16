@@ -10,6 +10,7 @@ import { ChoiceWheel } from '../ChoiceWheel';
 import styles from '../WorkshopFlow.module.css';
 import wireStyles from './WireGesture.module.css';
 import type { LinkWheelState } from './useWireDrag';
+import { filmDockTop } from './useViewGlide';
 
 /** One slice per stage; a crowded slice folds its node families (Banana 3, Light & camera) into drill rows. */
 export function linkWheelSlices(choices: LinkCandidate[], colorOf: (stage: PipelineStageId) => string): WheelSlice[] {
@@ -55,13 +56,13 @@ interface Props {
 /**
  * The link wheel, opened when a wire is dropped on empty canvas or when empty canvas is clicked while a wire is
  * pending: spawn a linked card, or Delete wire at the centre.
- * The disc stays above the Film strip with room for a docked submenu (wheelPlacement); when it had to move away
+ * The disc stays above the open Film dock with room for a docked submenu (wheelPlacement); when it had to move away
  * from the drop point a dot + leader mark where the wire was dropped.
  */
 export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onDeleteWire, onSpawned }: Props) {
   const root = canvasRef.current;
   const rect = root?.getBoundingClientRect();
-  const stripTop = root?.querySelector('[data-film-strip]')?.getBoundingClientRect().top;
+  const dockTop = root ? filmDockTop(root) : null;
   // The inspector floats over the canvas's right side (P-ux-9): chips and the disc stay left of it.
   const inspectorLeft = root?.parentElement?.querySelector('[data-inspector-panel]')?.getBoundingClientRect().left;
   const drop = rect ? { x: wheel.clientX - rect.left, y: wheel.clientY - rect.top } : { x: wheel.clientX, y: wheel.clientY };
@@ -69,7 +70,7 @@ export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onD
     ? wheelPlacement(drop, {
         width: rect.width,
         height: rect.height,
-        usableBottom: stripTop != null ? Math.min(rect.height, stripTop - rect.top) : rect.height,
+        usableBottom: dockTop != null ? dockTop - rect.top : rect.height,
         usableRight: inspectorLeft != null && inspectorLeft > rect.left ? Math.min(rect.width, inspectorLeft - rect.left) : rect.width,
       }, size)
     : null;

@@ -11,5 +11,7 @@ import './SketchPanel';
 import './AnnotatePanel';
 import './GeneratePanel';
 import './CharacterPanel';
+// R13 (stub by lane core; lane UI fills it)
+import './FilmPanel';
 
 export { nodePanelFor } from './registry';

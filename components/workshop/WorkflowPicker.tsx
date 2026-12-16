@@ -465,7 +465,7 @@ export const WorkflowPicker: React.FC<WorkflowPickerProps> = ({
                       }}
                     >
                       <strong>{snap.name}</strong>
-                      <span>{snap.nodeCount} nodes · {snap.sceneCount} scenes · {timeAgo(snap.updatedAt)}</span>
+                      <span>{snap.nodeCount} card{snap.nodeCount === 1 ? '' : 's'} · {timeAgo(snap.updatedAt)}</span>
                     </button>
                     <button type="button" className={styles.iconBtn} aria-label="Rename" onClick={() => { setRenamingId(snap.id); setRenameValue(snap.name); }}>
                       <Pencil size={12} />

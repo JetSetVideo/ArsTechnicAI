@@ -9,6 +9,8 @@ import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
 import { exposedHint, matchesWorkflow } from '@/lib/pipeline/customWorkflow';
 import type { PipelineStageId } from '@/types/pipeline';
 import { nodeIcon } from '../PipelineNodeCard';
+import { FILM_TYPE } from '@/lib/film/model';
+import { addFilmCardHere } from '../film/links/placeFilm';
 import styles from '../WorkshopFlow.module.css';
 import wireStyles from './WireGesture.module.css';
 
@@ -37,6 +39,8 @@ export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
   // W10: groups saved with "Save as workflow" (lane workflows) sit on top as "My workflows".
   const myWorkflows = useCustomWorkflowStore((s) => s.workflows);
   useEffect(() => { if (open) void useCustomWorkflowStore.getState().load(); }, [open]);
+  // R13 FX-WIRE DF7: a Film card is placed at its real size, clear of cards and plates (placeFilm.ts).
+  const addCard = (type: string) => { if (type !== FILM_TYPE || !addFilmCardHere()) onAddNode(type); };
 
   const close = () => { setOpen(false); setQuery(''); setActive(-1); };
 
@@ -108,7 +112,7 @@ export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
 
   return (
     <div ref={wrapRef} className={styles.addMenuWrap}>
-      <button ref={toggleRef} type="button" className={styles.tbtn} aria-expanded={open} aria-haspopup="menu" onClick={() => (open ? close() : setOpen(true))}>
+      <button ref={toggleRef} type="button" data-add-node-toggle title="Add node (N or /)" className={styles.tbtn} aria-expanded={open} aria-haspopup="menu" onClick={() => (open ? close() : setOpen(true))}>
         <Plus size={15} /> Add node <ChevronDown size={11} aria-hidden="true" />
       </button>
       {open && (
@@ -190,7 +194,7 @@ export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
                         data-add-type={def.type}
                         data-add-choice
                         data-active={activeId === `add-choice-${def.type}` ? 'true' : undefined}
-                        onClick={() => { onAddNode(def.type); close(); }}
+                        onClick={() => { addCard(def.type); close(); }}
                       >
                         <span className={styles.addMenuItemIcon} aria-hidden="true">{nodeIcon(def.icon, 14)}</span>
                         <span className={styles.addMenuItemCopy}>

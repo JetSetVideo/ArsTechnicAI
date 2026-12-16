@@ -26,6 +26,7 @@ import { promptNodeDefs } from '@/lib/pipeline/nodes/prompt';
 import { sketchNodeDefs } from '@/lib/pipeline/nodes/sketch';
 import { annotateNodeDefs } from '@/lib/pipeline/nodes/annotate';
 import { generateNodeDefs } from '@/lib/pipeline/nodes/generate';
+import { filmNodeDefs } from '@/lib/pipeline/nodes/film';
 
 const opts = (...values: [string, string][]): ParamOption[] =>
   values.map(([value, label]) => ({ value, label }));
@@ -1034,6 +1035,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     type: 'sequence', stage: 'assembly',
     title: 'Sequence', subtitle: 'Order clips into a cut', icon: 'film',
     execution: 'compose',
+    // R13: converted into a Film card on load (lib/film/migrate.ts); never offered.
+    legacy: true,
     inputs: [
       { id: 'clips', label: 'Clips', type: 'video', multi: true },
       { id: 'mix', label: 'Audio mix', type: 'audio', optional: true },
@@ -1236,6 +1239,7 @@ const NODE_KIT: NodeKit = {
     ...editNodeDefs(NODE_KIT),
     ...importNodeDefs(NODE_KIT), ...promptNodeDefs(NODE_KIT), ...sketchNodeDefs(NODE_KIT), ...annotateNodeDefs(NODE_KIT),
     ...generateNodeDefs(NODE_KIT),
+    ...filmNodeDefs(NODE_KIT),
   };
   const ordered: Record<string, PipelineNodeDef> = {};
   // W9: the 12 picture-edit nodes sit together, in family order, where Color Grade was
@@ -1251,6 +1255,8 @@ const NODE_KIT: NodeKit = {
       if (external['image-expand']) ordered['image-expand'] = external['image-expand'];
       for (const k of PICTURE_EDIT_FAMILY) if (all[k]) ordered[k] = all[k];
     }
+    // R13: Film opens Assembly, where Sequence (now legacy) was.
+    if (key === 'sequence' && external.film) ordered.film = external.film;
     if (family.has(key)) continue;
     ordered[key] = def;
   }
@@ -1407,6 +1413,8 @@ export function portsCompatible(from: string, to: string): boolean {
   if (from === 'text' && to === 'script') return true;
   // W10 fix (lane reuse): a Character fills text slots (Prompt `{character}`) with its name + look.
   if (from === 'character' && to === 'text') return true;
+  // R13: a Film's `media` input takes pictures, picture sets and videos — nothing else (text, shot lists refused).
+  if (to === 'media') return from === 'image' || from === 'image-set' || from === 'video';
   return false;
 }
 

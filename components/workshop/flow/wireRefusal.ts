@@ -28,6 +28,8 @@ const PORT_WORDS: Record<string, string> = {
   palette: 'palette',
   data: 'data',
   any: 'any',
+  // R13: the Film's input takes pictures, picture sets and videos.
+  media: 'picture or video',
 };
 
 /** A port type in words ("image" → "picture"). */

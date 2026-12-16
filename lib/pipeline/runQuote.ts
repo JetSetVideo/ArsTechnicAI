@@ -23,6 +23,8 @@ import { estimateUsd } from '@/lib/nb3/estimate';
 import { normalizeImageSize } from '@/lib/pipeline/bananaModels';
 import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { runnerOptions } from '@/lib/pipeline/runners';
+import { FILM_TYPE } from '@/lib/film/model';
+import { filmLayoutOf, layoutKey } from '@/lib/film/layout';
 
 export const RUN_KEY_META = 'runKey';
 
@@ -79,6 +81,9 @@ export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges
 export function isUpToDate(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
   if (node.status === 'error' || node.status === 'running') return false;
   const v = node.variants[0];
+  // R13 FIX DF5 (ST-J-1): a Film is fresh while its cut is — group members are not wires, so compare the layout key
+  // the runner / export stamped with the cut the Film would make now.
+  if (node.type === FILM_TYPE) return typeof v?.meta?.filmKey === 'string' && v.meta.filmKey === layoutKey(filmLayoutOf(node, nodes, edges));
   const key = v?.meta?.[RUN_KEY_META];
   return typeof key === 'string' && key === nodeFingerprint(node, nodes, edges);
 }

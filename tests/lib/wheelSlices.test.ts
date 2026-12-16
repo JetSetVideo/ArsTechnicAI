@@ -159,13 +159,13 @@ describe('wheel submenu geometry (nose-docked column)', () => {
 });
 
 describe('A4 / A7: the wheel and its submenus stay on the usable canvas', () => {
-  // 1440×900 page: canvas 1176×772 (inspector docked beside it), film strip from y = 690.
+  // 1440×900 page: canvas 1176×772 (inspector docked beside it), Film dock from y = 690.
   const canvas = { width: 1176, height: 772, usableBottom: 690 };
   const drops = [
     { x: 10, y: 10 }, { x: 1170, y: 10 }, { x: 10, y: 765 }, { x: 1170, y: 765 }, { x: 588, y: 345 },
   ];
 
-  it('A7: the disc never enters the film strip and stays 28 px inside the canvas', () => {
+  it('A7: the disc never enters the Film dock and stays 28 px inside the canvas', () => {
     for (const size of SIZES) for (const drop of drops) {
       const at = wheelPlacement(drop, canvas, size);
       expect(at.y + size / 2).toBeLessThanOrEqual(canvas.usableBottom - 28 + 0.01);
