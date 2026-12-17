@@ -8,6 +8,7 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { useToastStore } from '@/stores/toastStore';
 import { characterPromptView } from './promptView';
 import { useBibleSections } from './bibleSections';
+import { promptTitle } from './bibleTraits';
 import styles from './Bible.module.css';
 
 export function BiblePrompt({ node }: { node: PipelineNode }) {
@@ -28,10 +29,21 @@ export function BiblePrompt({ node }: { node: PipelineNode }) {
 
   return (
     <div className={styles.promptBlock} data-bible-prompt={view.source} data-split={view.split ? '1' : '0'} data-prompt-text={view.prompt}>
+      {/* R15.2 E7: say WHOSE prompt this is — the Sheet card's name, not this Character's (blind judges). */}
+      <div className={styles.promptHead}>
+        <strong className={styles.promptTitle} data-bible-prompt-title>{promptTitle(view)}</strong>
+        {view.sheetId && (
+          <button type="button" className={styles.linkBtn} data-bible-prompt-open-sheet
+            title={`Select the Character Sheet '${view.sheetName}' and show its settings`}
+            onClick={() => { const st = usePipelineStore.getState(); st.select(view.sheetId!); st.openInspectorTab(view.sheetId!, 'params'); }}>
+            Open the Sheet
+          </button>
+        )}
+      </div>
       <p className={styles.hint}>
         {view.source === 'sheet'
-          ? <>What <b>{view.sheetTitle}</b> sends with {view.pictures === 1 ? '1 picture' : `${view.pictures} pictures`} — click a part to fold it.</>
-          : <>What a new Character Sheet (default settings) would send — wire this card into a Sheet to see its own. Click a part to fold it.</>}
+          ? <>Built from this Character + the Sheet's settings, with {view.pictures === 1 ? '1 picture' : `${view.pictures} pictures`}. Click a part to fold it.</>
+          : <>Default Sheet settings. Wire this card into a Character Sheet to see that Sheet's own prompt. Click a part to fold it.</>}
       </p>
       <div className={styles.promptParts} role="list" aria-label="Prompt parts, in the order they are sent">
         {view.parts.map((p) => {

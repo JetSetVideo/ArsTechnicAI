@@ -76,5 +76,21 @@ function gcd(a: number, b: number): number {
   return b === 0 ? a : gcd(b, a % b);
 }
 
+/**
+ * R15.2 CH-12: the name a placed copy takes — `name` itself when no Character on the canvas is called that, else
+ * "<name> 2", "<name> 3"… (smallest free number). Placeholders and an empty name stay as they are.
+ */
+export function copyName(name: string, existing: readonly string[]): string {
+  const clean = name.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (isPlaceholderName(clean)) return clean;
+  const taken = new Set(existing.map(key));
+  if (!taken.has(key(clean))) return clean;
+  const base = clean.replace(/\s+\d+$/, '') || clean;
+  for (let k = 2; ; k += 1) {
+    const next = `${base} ${k}`;
+    if (!taken.has(key(next))) return next;
+  }
+}
+
 /** A seed for live use (not tests): differs per call. */
 export const randomNameSeed = () => Math.floor(Math.random() * 2 ** 31);

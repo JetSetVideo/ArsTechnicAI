@@ -9,7 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { PipelineEdge, PipelinePort } from '@/types/pipeline';
-import { PIPELINE_NODE_DEFS, portsCompatible } from '@/lib/pipeline/catalog';
+import { PIPELINE_NODE_DEFS, linkCandidates, portsCompatible } from '@/lib/pipeline/catalog';
 import { nodeInputs, typePorts, type PortNode } from '@/lib/pipeline/nodePorts';
 
 /** Pseudo port id of the add slot (never stored on a wire). */
@@ -196,4 +196,78 @@ export function moveInputWire(edges: PipelineEdge[], edgeId: string, dir: -1 | 1
   next[at] = other.e;
   next[other.i] = me;
   return next;
+}
+
+// ── R15.2 CH-8: one input connector — "Connected" vs "Can add" ────────────────────────────────────────────────
+
+/** A card the connector can add for an input (`portId` = the new card's output that takes the wire). */
+export interface ConnectorMaker {
+  type: string;
+  title: string;
+  portId: string;
+}
+
+export interface ConnectorModel {
+  /** Wired inputs, catalog order, each with the cards wired into it (wire order). */
+  wired: { port: PipelinePort; sources: { nodeId: string; title: string }[] }[];
+  /** Inputs with no wire yet, each with the cards that could feed it (default first). */
+  addable: { port: PipelinePort; makers: ConnectorMaker[] }[];
+}
+
+/** Cards offered first by the connector (the usual maker of each input type), then nothing else unless none fits. */
+const PREFERRED_MAKERS = ['import', 'prompt', 'character-profile', 'style-dna'];
+const PREFERRED_BY_TYPE: Readonly<Record<string, readonly string[]>> = {
+  script: ['prompt', 'import'],
+  text: ['prompt', 'import'],
+  character: ['character-profile'],
+  style: ['style-dna'],
+};
+const MAX_MAKERS = 2;
+
+/**
+ * The connector popover of an input add slot: which inputs are connected (and to what) and which can be added (and
+ * with which card). Pure; `titleOf` names a source card (cardName in the workshop).
+ */
+export function connectorModel<N extends { id: string; type: string; title?: string }>(
+  node: AdaptiveNode & { id: string; stage?: string },
+  nodes: readonly N[],
+  edges: readonly PipelineEdge[],
+  titleOf: (n: N) => string = (n) => n.title || n.type,
+): ConnectorModel {
+  const inputs = nodeInputs(node);
+  const into = edges.filter((e) => e.to === node.id);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const wired: ConnectorModel['wired'] = [];
+  const addable: ConnectorModel['addable'] = [];
+  const stage = (node.stage ?? PIPELINE_NODE_DEFS[node.type]?.stage ?? 'concept') as Parameters<typeof linkCandidates>[2];
+  for (const port of inputs) {
+    const sources = into.filter((e) => e.toPort === port.id).map((e) => {
+      const src = byId.get(e.from);
+      return { nodeId: e.from, title: src ? titleOf(src) : 'a deleted card' };
+    });
+    if (sources.length) wired.push({ port, sources });
+    // A wired input is listed once, under Connected (a multi input takes more wires by drag, or from its source card).
+    if (sources.length) continue;
+    const all = linkCandidates(port.type, 'output', stage).filter((c) => c.type !== node.type);
+    const preferred = (PREFERRED_BY_TYPE[port.type] ?? PREFERRED_MAKERS).map((t) => all.find((c) => c.type === t)).filter((c): c is NonNullable<typeof c> => !!c);
+    const makers = (preferred.length ? preferred : all.slice(0, 1)).slice(0, MAX_MAKERS)
+      .map((c) => ({ type: c.type, title: c.title, portId: c.portId }));
+    addable.push({ port, makers });
+  }
+  return { wired, addable };
+}
+
+/**
+ * E7: what the add slot SAYS at rest, once ("+2 inputs" / "+1 input"; adaptive non-collapse cards "+ input"), and
+ * its tooltip listing the folded inputs by name.
+ */
+export function addSlotText(row: Extract<InputRow, { kind: 'add' }>, collapse: boolean): { text: string; title: string } {
+  if (!collapse) {
+    return { text: '+ input', title: `Add an input — free: ${row.free.map((p) => p.label).join(', ')}. Click to see what is connected and what you can add, or drop a wire here.` };
+  }
+  const n = row.hidden.length;
+  return {
+    text: `+${n} input${n === 1 ? '' : 's'}`,
+    title: `${n} more input${n === 1 ? '' : 's'}: ${row.hidden.map((p) => p.label).join(', ')}. Click to see what is connected and what you can add, or drop a wire here.`,
+  };
 }

@@ -12,6 +12,7 @@ import {
 import { bibleOf, compileBible, refsLine, type BibleRequest, type Intensity, type PhraseKey } from '@/lib/bible';
 import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
 import type { BibleSectionKey } from './bibleSections';
+import { cardName } from '@/lib/pipeline/nodeDisplay';
 
 export type PromptPartKey = PhraseKey | 'refs' | 'sheet' | 'prompt';
 export interface PromptPart { key: PromptPartKey; label: string; text: string; section?: BibleSectionKey }
@@ -20,6 +21,8 @@ export interface CharacterPromptView {
   source: 'sheet' | 'preview';
   sheetId?: string;
   sheetTitle?: string;
+  /** R15.2 E7: the Sheet card's name as the user sees it (card header / Explorer), for the block's title. */
+  sheetName?: string;
   prompt: string;
   negative: string;
   parts: PromptPart[];
@@ -90,7 +93,7 @@ export function characterPromptView(character: PipelineNode, nodes: PipelineNode
   const split = rebuilt.map((p) => p.text).join(' ') === plan.prompt;
   return {
     source: sheet ? 'sheet' : 'preview',
-    ...(sheet ? { sheetId: sheet.id, sheetTitle: sheet.title } : {}),
+    ...(sheet ? { sheetId: sheet.id, sheetTitle: sheet.title, sheetName: cardName(sheet) } : {}),
     prompt: plan.prompt,
     negative: plan.negative,
     parts: split ? rebuilt : [{ key: 'prompt', label: LABELS.prompt, text: plan.prompt }],

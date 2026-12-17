@@ -9,6 +9,7 @@ import {
   type BibleRef, type BibleRequest, type CharacterBible, type Intensity, type VoiceProfile,
 } from './model';
 import { isRefStale } from './stale';
+import { resolveStateRequest } from './states';
 import type { CompiledStyle } from './style';
 
 /** Reference pictures a model takes (Gemini 2.5 Flash Image 3, Gemini 3.x image / NB3 14, unknown 6 = the store's old cap). */
@@ -132,7 +133,7 @@ export interface BibleForResult {
 export function bibleFor(node: Pick<PipelineNode, 'params' | 'title'>, request: BibleRequest = {}, opts: { style?: CompiledStyle; start?: number } = {}): BibleForResult {
   const bible = bibleOf(node);
   const compiled = compileBible(bible, request, opts.style);
-  const refs = labelRefs(bible, pickRefs(bible, request), opts.start ?? 1);
+  const refs = labelRefs(bible, pickRefs(bible, resolveStateRequest(bible, request)), opts.start ?? 1);
   return {
     bible, name: bible.name, phrases: compiled.phrases, prompt: compiled.text, negatives: compiled.negatives,
     refs, refsLine: refsLine(refs), voice: bible.voice,

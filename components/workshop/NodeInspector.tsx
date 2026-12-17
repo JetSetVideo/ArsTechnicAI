@@ -8,7 +8,7 @@ import { PIPELINE_NODE_DEFS, STAGES } from '@/lib/pipeline/catalog';
 import { knownStage } from '@/lib/pipeline/stageGuard';
 import { countWords, isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 import { usePipelineStore, type InspectorTabId } from '@/stores/pipelineStore';
-import { nodeIcon } from './PipelineNodeCard';
+import { InspectorTitleField, nodeIcon } from './PipelineNodeCard';
 import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from './LayerSystem';
 import { useParentScripts } from './useParentScripts';
 import { EditPanel } from './edit/EditPanel';
@@ -398,12 +398,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
     >
       <div className={styles.inspectorHeader}>
         <span className={styles.nodeIcon}>{nodeIcon(def.icon, 13)}</span>
-        <input
-          className={styles.inspectorTitleInput}
-          aria-label="Node title"
-          value={displayTitle(node)}
-          onChange={(e) => renameNode(node.id, e.target.value)}
-        />
+        {/* R15.2 CH-13: a Character's title is its bible name + the same "#EBE7" chip as its card (lane CARD2). */}
+        <InspectorTitleField node={node} className={styles.inspectorTitleInput} />
         {/* D11: Close stands alone; Delete node lives in ⋯ behind a confirm (⌘Z undoes it). */}
         <button className={styles.inspectorClose} title="Close inspector" aria-label="Close inspector" onClick={() => select(null)}>
           <X size={15} />

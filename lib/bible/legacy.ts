@@ -49,10 +49,16 @@ export function bibleOf(node: Pick<PipelineNode, 'params' | 'title'>): Character
   return bible;
 }
 
-/** The node with `params.bible` = bible (same node back when it already holds exactly this object). */
+/**
+ * The node with `params.bible` = bible (same node back when it already holds exactly this object and name).
+ * R15.2 CH-9a (SPEC2 E1): `params.name` mirrors `bible.name` on every bible write, so the two can never disagree
+ * again (the old W10 panel edited params.name while the bible kept another name). The ONLY writer of a Character's
+ * `params.name` (source gate in tests/lib/r152-model.test.ts). No load-time write: old cards keep a stale
+ * params.name until their next bible write.
+ */
 export function withBible<N extends Pick<PipelineNode, 'params'>>(node: N, bible: CharacterBible): N {
-  if (node.params?.[BIBLE_PARAM] === bible) return node;
-  const params = { ...(node.params ?? {}), [BIBLE_PARAM]: bible };
+  if (node.params?.[BIBLE_PARAM] === bible && node.params?.name === bible.name) return node;
+  const params = { ...(node.params ?? {}), [BIBLE_PARAM]: bible, name: bible.name };
   CACHE.set(params, bible);
   return { ...node, params };
 }

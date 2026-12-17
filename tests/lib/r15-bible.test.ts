@@ -59,7 +59,7 @@ describe('R15 CH-4 · ONE module registers the Character panel', () => {
 
 describe('R15 CH-2 · sections', () => {
   it('9 bible sections + Full prompt; defaults; open state per card; reveal opens', () => {
-    expect(BIBLE_SECTIONS.map((s) => s.title)).toEqual(['Full prompt', 'Identity', 'Body and scale', 'Age', 'Looks', 'References', 'Voice', 'Style lock', 'Boards', 'Story notes']);
+    expect(BIBLE_SECTIONS.map((s) => s.title)).toEqual(['Full prompt', 'Identity', 'Body and scale', 'Age', 'States over time', 'Looks', 'References', 'Voice', 'Style lock', 'Boards', 'Relations', 'Story notes']);
     const st = useBibleSections.getState();
     expect(isSectionOpen(st, 'a', 'boards')).toBe(false);
     st.setOpen('a', 'identity', false);
@@ -74,7 +74,7 @@ describe('R15 CH-2 · sections', () => {
     expect(s).toMatch(/<button type="button" id=\{`\$\{dom\}-h`\} className=\{styles\.sectionToggle\} aria-expanded=\{open\}/);
     expect(s).toMatch(/hidden=\{!open\}/);
     expect(s).not.toMatch(/<details/);
-    for (const k of ['identity', 'body', 'age', 'looks', 'refs', 'voice', 'style', 'boards', 'notes', 'prompt']) expect(s).toMatch(new RegExp(`k="${k}"`));
+    for (const k of ['identity', 'body', 'age', 'states', 'looks', 'refs', 'voice', 'style', 'boards', 'relations', 'notes', 'prompt']) expect(s).toMatch(new RegExp(`k="${k}"`));
   });
 });
 

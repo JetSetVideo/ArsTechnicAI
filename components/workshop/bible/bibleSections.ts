@@ -8,11 +8,13 @@ export const BIBLE_SECTIONS = [
   { key: 'identity', title: 'Identity' },
   { key: 'body', title: 'Body and scale' },
   { key: 'age', title: 'Age' },
+  { key: 'states', title: 'States over time' },
   { key: 'looks', title: 'Looks' },
   { key: 'refs', title: 'References' },
   { key: 'voice', title: 'Voice' },
   { key: 'style', title: 'Style lock' },
   { key: 'boards', title: 'Boards' },
+  { key: 'relations', title: 'Relations' },
   { key: 'notes', title: 'Story notes' },
 ] as const;
 export type BibleSectionKey = typeof BIBLE_SECTIONS[number]['key'];
@@ -23,6 +25,9 @@ export const DEFAULT_OPEN: ReadonlySet<BibleSectionKey> = new Set<BibleSectionKe
 interface SectionState {
   open: Record<string, Partial<Record<BibleSectionKey, boolean>>>;
   reveal: { nodeId: string; key: BibleSectionKey; at: number } | null;
+  /** R15.2 (blind Q10): "Hero not approved — pick ★" opens References and makes its ★ buttons glow for a moment. */
+  starFlash: { nodeId: string; at: number } | null;
+  flashStars: (nodeId: string) => void;
   setOpen: (nodeId: string, key: BibleSectionKey, open: boolean) => void;
   revealSection: (nodeId: string, key: BibleSectionKey) => void;
   clearReveal: () => void;
@@ -37,6 +42,16 @@ export const useBibleSections = create<SectionState>((set) => ({
     reveal: { nodeId, key, at: Date.now() },
   })),
   clearReveal: () => set({ reveal: null }),
+  starFlash: null,
+  flashStars: (nodeId) => {
+    const at = Date.now();
+    set((s) => ({
+      open: { ...s.open, [nodeId]: { ...s.open[nodeId], refs: true } },
+      reveal: { nodeId, key: 'refs', at },
+      starFlash: { nodeId, at },
+    }));
+    setTimeout(() => { if (useBibleSections.getState().starFlash?.at === at) set({ starFlash: null }); }, 4000);
+  },
 }));
 
 export function isSectionOpen(state: Pick<SectionState, 'open'>, nodeId: string, key: BibleSectionKey): boolean {

@@ -3,7 +3,7 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  max-height: 40%;
+  max-height: 50%;
   border-bottom: 1px solid var(--border-color);
 }
 
@@ -124,3 +124,75 @@
 }
 .input[aria-invalid='true'] { border-color: var(--error, #e5484d); }
 .error { padding: 0 4px 0 36px; color: var(--error, #e5484d); font-size: 11px; line-height: 1.35; }
+
+/* R15.2 lane LIBRARY (CH-12, CH-13) — 4 groups, short ids, saved rows with "Place". */
+.groups { overflow-y: auto; padding-bottom: 4px; }
+.groups .list { overflow: visible; padding-bottom: 2px; }
+.group + .group { border-top: 1px solid color-mix(in srgb, var(--border-color) 60%, transparent); }
+.groupHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 var(--panel-padding, 0.75rem) 0 calc(var(--panel-padding, 0.75rem) + 4px);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.groupHead:hover { background: var(--bg-tertiary); }
+.groupHead:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.groupTitle { flex: 1; }
+.empty { margin: 0; padding: 2px var(--panel-padding, 0.75rem) 6px 36px; color: var(--text-muted); font-size: 11px; line-height: 1.35; }
+
+.idChip {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: Menlo, ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 16px;
+}
+.savedMark {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.savedRow { gap: 6px; min-height: 40px; }
+.savedInfo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px 4px; }
+.savedText { min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 12px; color: var(--text-primary); }
+.where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11px; }
+/* Workshop `.tbtn` look (WorkshopFlow.module.css), sized for the Explorer. */
+.place {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.place:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.place:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.place[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+.groups > .error { margin: 4px var(--panel-padding, 0.75rem); padding: 0; }

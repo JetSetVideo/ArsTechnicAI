@@ -140,13 +140,17 @@ describe('STW-02 · Remove on a wired reference really removes it (store + sync)
 
 describe('STW-03 / BRK-04 / STW-09 · wired sync stores library files only, follows the version, never silent', () => {
   const charWith = (b: CharacterBible) => withBible(node('c', 'character-profile'), b);
-  it('a data-URL version is refused (named), not stored; once ingested the ref appears with the library URL', () => {
+  // R15.2 CH-9c changed this pin: a data-URL PICTURE is not stored and not "refused" any more — it is WAITING (named)
+  // while the workshop moves it into the library (promotePicture.ts); blob URLs are still refused (r152-ingest.test.ts).
+  it('a data-URL version is not stored (named as waiting, no refusal toast); once ingested the ref appears with the library URL', () => {
     const sheet = node('sheet', 'character-sheet-gen', [{ id: 's1', label: 'v1', createdAt: 1, image: 'data:image/png;base64,AAAAAAAA' }]);
     const edges = [edge('sheet', 'c', 'refs', 'image')];
     const refused = new Map();
-    const nodes = consistentBibleNodes([charWith(mara()), sheet], edges, () => 'v', refused);
+    const waiting = new Map<string, string[]>();
+    const nodes = consistentBibleNodes([charWith(mara()), sheet], edges, () => 'v', refused, waiting);
     expect(bibleOf(nodes[0]).refs).toHaveLength(0);
-    expect(refused.get('c')?.refused[0]).toMatch(/not a library file/);
+    expect(refused.size).toBe(0);
+    expect(waiting.get('c')).toEqual(['v1']);
     const ingested = { ...sheet, variants: [{ ...sheet.variants[0], image: '/generated/imp-aaa-v1.webp' }] };
     const after = consistentBibleNodes([nodes[0], ingested], edges, () => 'v');
     expect(bibleOf(after[0]).refs.map((r) => r.url)).toEqual(['/generated/imp-aaa-v1.webp']);

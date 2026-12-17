@@ -503,7 +503,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
     // R14 CORE: the Character Bible lives in params.bible (lib/bible, read with bibleOf — legacy params lazily);
     // wired Import pictures → bible refs, wired audio → voice samples (lib/pipeline/bibleSync.ts, same undo step).
     inputs: [
-      { id: 'script', label: 'Script', type: 'script', optional: true },
+      { id: 'script', label: 'Prompt', type: 'script', optional: true }, // R15.2: glossary says Prompt, never Script
       { id: 'refs', label: 'Pictures', type: 'image-set', optional: true, multi: true },
       { id: 'voice', label: 'Voice samples', type: 'audio', optional: true, multi: true },
     ],

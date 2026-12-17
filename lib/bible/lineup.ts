@@ -71,6 +71,60 @@ export function formatHeight(cm: number): string {
   return `${Math.round(cm)} cm (${cmToFtIn(cm).text})`;
 }
 
+// ── R15.2 CH-11: sizes of any kind (animals, objects, vehicles). Storage is always cm; `sizeUnit` is display only. ──
+
+export type SizeUnitId = 'cm' | 'm' | 'in' | 'ft';
+const SIZE_MIN = 1;
+const SIZE_MAX = 10000;
+const round = (n: number, d: number) => { const k = 10 ** d; return Math.round(n * k) / k; };
+
+/** Prompt/UI size: "45 cm" under 1 m, else "4.5 m" (≤ 2 decimals, no trailing zeros). */
+export function formatSizeCm(cm: number): string {
+  return cm < 100 ? `${round(cm, 1)} cm` : `${round(cm / 100, 2)} m`;
+}
+
+/** A size in the user's unit ("14.8 ft", "177 in", "4.5 m", "450 cm"). */
+export function formatSizeIn(cm: number, unit: SizeUnitId = 'cm'): string {
+  if (unit === 'm') return `${round(cm / 100, 2)} m`;
+  if (unit === 'in') return `${round(cm / 2.54, 1)} in`;
+  if (unit === 'ft') return `${round(cm / 30.48, 2)} ft`;
+  return `${round(cm, 1)} cm`;
+}
+
+export type SizeParse = { cm: number } | { error: string };
+
+/**
+ * THE size parser for non-person dimensions (length / width / height of animals, objects, vehicles). Same text →
+ * same cm everywhere; out of range (1 cm … 100 m) or unreadable → a reason. Accepts a number with an optional unit
+ * ("4.5 m", "450cm", "18 in", "14.8 ft", "5'8\""); a bare number uses `unit` (default cm). Comma decimals ok.
+ */
+export function parseSizeText(text: string, unit: SizeUnitId = 'cm'): SizeParse {
+  const t = text.trim().toLowerCase().replace(/[’‘′`´]/g, "'").replace(/[”“″]|''/g, '"').replace(/\s+/g, ' ');
+  if (!t) return { error: 'Type a size, e.g. 45 cm, 4.5 m or 18 in.' };
+  const inRange = (cm: number): SizeParse => (cm >= SIZE_MIN && cm <= SIZE_MAX
+    ? { cm: round(cm, 1) }
+    : { error: `${formatSizeCm(cm)} is outside 1 cm-100 m.` });
+  const ftIn = /^(\d{1,3})\s*(?:'|ft|feet|foot)\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:"|in|inch|inches)?$/.exec(t);
+  if (ftIn) {
+    const inch = Number(ftIn[2].replace(',', '.'));
+    if (inch >= 12) return { error: `${ftIn[2]} inches is 1 foot or more.` };
+    return inRange((Number(ftIn[1]) * 12 + inch) * 2.54);
+  }
+  const m = /^(\d+(?:[.,]\d+)?)\s*(cm|m|mm|in|inch|inches|"|ft|feet|foot|')?$/.exec(t);
+  if (!m) return { error: `"${text.trim()}" is not a size — type e.g. 45 cm, 4.5 m or 18 in.` };
+  const n = Number(m[1].replace(',', '.'));
+  const u = m[2] ?? unit;
+  const cm = u === 'mm' ? n / 10 : u === 'm' ? n * 100 : u === 'in' || u === 'inch' || u === 'inches' || u === '"' ? n * 2.54
+    : u === 'ft' || u === 'feet' || u === 'foot' || u === "'" ? n * 30.48 : n;
+  return inRange(cm);
+}
+
+/** The lineup size of any bible = its largest dimension (person: height). undefined when nothing is set. */
+export function largestDimensionCm(b: { heightCm?: number; lengthCm?: number; widthCm?: number }): number | undefined {
+  const dims = [b.heightCm, b.lengthCm, b.widthCm].filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+  return dims.length ? Math.max(...dims) : undefined;
+}
+
 /** Heads-tall by age (figure-drawing canon): baby 4 → child 5-6 → teen 7 → adult 7.5 → elderly 7. Linear between. */
 const HEADS_BY_AGE: [number, number][] = [[0, 4], [1, 4], [3, 5], [6, 5.5], [9, 6], [12, 6.5], [15, 7], [18, 7.5], [60, 7.5], [80, 7]];
 

@@ -21,19 +21,25 @@ import {
 } from '@/lib/pipeline/nodeSizing';
 import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
-import { ADD_SLOT_PORT_ID, collapsesPorts, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import { ADD_SLOT_PORT_ID, addSlotText, collapsesPorts, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
 import {
   answeredBy, cardModel, cardSubtitle, deriveRunState, isModelUnreachable, modelFailureFor, modelFailuresVersion,
   subscribeModelFailures, versionsLabel,
 } from '@/lib/pipeline/runState';
 import { cardRuns } from '@/lib/pipeline/runQuote';
 import { runnerOptions } from '@/lib/pipeline/runners';
-import { faceFitSize, faceNeedsFit, fitWithoutOverlap, nudgeNeighbours, type Rect } from '@/lib/pipeline/cardFit';
-import { AddSlotChooser, clickAddSlot, routeDroppedWire } from './prompt/addSlot';
+import {
+  bindFitStore, clearFitMemory, faceFitSize, faceNeedsFit, fitToggleView, fitWithoutOverlap, isCardFitted, markFitted,
+  nudgeNeighbours, relabelFit, toggleCardFit, type Rect,
+} from '@/lib/pipeline/cardFit';
+import { AddSlotChooser, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
 import promptStyles from './prompt/PromptComposition.module.css';
 import { PromptUnrolled } from './prompt/PromptText';
 import { untagCard, writeCardText } from './prompt/promptEdit';
-import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { cardName, characterStatus, displayTitle, isLegacyImportType, shortCardId } from '@/lib/pipeline/nodeDisplay';
+import { bibleOf } from '@/lib/bible/legacy';
+import { BIBLE_NODE_TYPE } from '@/lib/bible/model';
+import { renameFromInspector } from './bible/BiblePanel';
 import { VersionScrubber } from './VersionScrubber';
 import { usePipelineStore, nodePosition, NODE_W, NODE_H, NODE_GAP, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import { collapsedStack } from './laneFrames';
@@ -55,6 +61,31 @@ import { useParentScripts, useTagPicker } from './useParentScripts';
 import styles from './WorkshopFlow.module.css';
 import { assetFormatLabel, isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
+
+// R15.2 SP-2: the fit toggle writes through the pipeline store (one undo step per press, labelled with the card name).
+bindFitStore(
+  usePipelineStore as unknown as Parameters<typeof bindFitStore>[0],
+  (id) => { const n = usePipelineStore.getState().nodes.find((x) => x.id === id); return n ? cardName(n) : 'the card'; },
+);
+
+/** R15.2 CH-13: the short id chip ("#EBE7"), unique among the canvas' cards. */
+function useShortCardId(id: string): string {
+  return usePipelineStore((s) => shortCardId(id, s.nodes.map((n) => n.id)));
+}
+
+/** CH-9b / CH-9c: wired pictures into a Character's References that are still data URLs (not library files yet). */
+function useWaitingPictures(node: PipelineNode): number {
+  return usePipelineStore((s) => {
+    if (node.type !== BIBLE_NODE_TYPE) return 0;
+    let n = 0;
+    for (const e of s.edges) {
+      if (e.to !== node.id || e.toPort !== 'refs') continue;
+      const src = s.nodes.find((x) => x.id === e.from);
+      n += src?.variants.filter((v) => typeof v.image === 'string' && v.image.startsWith('data:')).length ?? 0;
+    }
+    return n;
+  });
+}
 
 /** Card types whose preview shows the whole picture (object-fit: contain) — fidelity lane. Exported for tests. */
 export const WHOLE_PICTURE_TYPES = new Set(['import', 'generate']);
@@ -194,13 +225,98 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
     error: failure?.message ?? node.error, progress: typeof node.progress === 'number' ? node.progress : undefined,
   });
   return (
-    <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title}
+    <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title !== sub.text ? sub.title : undefined}
       data-card-subtitle={state} data-card-subtitle-model={model?.apiModel}>
       {sub.text}
       {/* R15 FIX (user report): a card with no model has title === text — the hidden copy made the header read
           "Character Bible — look, references, voice — Character Bible — …". Add only what the visible text lacks. */}
       {sub.title && sub.title !== sub.text && <span className="sr-only">{` — ${sub.title}`}</span>}
     </div>
+  );
+}
+
+/**
+ * R15.2 SP-2 (E5): the card icon IS the fit toggle — press = fit the card to its content, press again = back to the
+ * user's own size (`node.sizeBeforeFit`). Raised when free, pressed-in when fitted (same look as the group fold icon).
+ * aria-disabled (not disabled: it stays focusable and explains itself) when nothing is cut and the card is free.
+ */
+function FitIconButton({ nodeId, icon, size, prompt = false, fitted, overflow }: {
+  nodeId: string; icon: string; size: number; prompt?: boolean; fitted: boolean; overflow: boolean;
+}) {
+  const view = fitToggleView({ fitted, overflow });
+  return (
+    <button
+      type="button"
+      data-card-fit={fitted ? 'fitted' : 'free'}
+      className={`${prompt ? styles.scriptNodeIcon : styles.nodeIcon} ${styles.fitIconBtn}`}
+      aria-pressed={view.pressed}
+      aria-disabled={view.disabled ? 'true' : undefined}
+      aria-label={view.label}
+      title={view.title}
+      onPointerDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (view.disabled) return;
+        toggleCardFit(nodeId);
+      }}
+    >
+      {nodeIcon(icon, size)}
+    </button>
+  );
+}
+
+/**
+ * R15.2 CH-13: the inspector header title of a card. A Character's field edits its BIBLE name (the name the card face,
+ * card header and Explorer show) and commits on Enter / leaving the field — one labelled undo step, a name another
+ * Character has is refused with the reason (BiblePanel `renameFromInspector`); Esc puts the name back. Then the same
+ * "#EBE7" chip as the card header. Other cards keep the live title rename.
+ */
+export function InspectorTitleField({ node, className }: { node: PipelineNode; className?: string }) {
+  const shortId = useShortCardId(node.id);
+  const isCharacter = node.type === BIBLE_NODE_TYPE;
+  const name = isCharacter ? bibleOf(node).name : '';
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const [problem, setProblem] = React.useState<string | undefined>();
+  const skipBlur = React.useRef(false);
+  React.useEffect(() => { setDraft(null); setProblem(undefined); }, [node.id]);
+  if (!isCharacter) {
+    return (
+      <input
+        className={className}
+        aria-label="Node title"
+        value={displayTitle(node)}
+        onChange={(e) => usePipelineStore.getState().renameNode(node.id, e.target.value)}
+      />
+    );
+  }
+  const commit = () => {
+    if (draft === null) return;
+    if (draft.trim() === name.trim()) { setDraft(null); setProblem(undefined); return; }
+    const refused = renameFromInspector(node.id, draft);
+    setProblem(refused);
+    if (!refused) setDraft(null);
+  };
+  return (
+    <>
+      <input
+        className={className}
+        aria-label="Character name"
+        data-inspector-title
+        placeholder="Unnamed character"
+        value={draft ?? name}
+        aria-invalid={problem ? 'true' : undefined}
+        title={problem ?? 'Character name — Enter to rename'}
+        onChange={(e) => { setDraft(e.target.value); setProblem(undefined); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); commit(); }
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); skipBlur.current = true; setDraft(null); setProblem(undefined); (e.target as HTMLInputElement).blur(); }
+        }}
+        onBlur={() => { if (skipBlur.current) { skipBlur.current = false; return; } commit(); }}
+      />
+      <span className={styles.cardIdChip} data-card-id={shortId} title={`Card id ${shortId} — the same id shows on the card and in the Explorer`}>{shortId}</span>
+      {problem && <span className="sr-only" role="alert">{problem}</span>}
+    </>
   );
 }
 
@@ -315,6 +431,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const active = node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
   const isSelected = selectedId === node.id;
   const isRunning = node.status === 'running';
+  const isCharacter = node.type === BIBLE_NODE_TYPE;
+  const shortId = useShortCardId(node.id);
+  const waitingPictures = useWaitingPictures(node);
+  const fitted = isCardFitted(node);
+  // CH-8: the open connector popover must sit above the cards around this one.
+  const connectorOpen = useAddSlotChooser((st) => st.nodeId === node.id);
 
   // Detect whether full content overflows the current container so the expand
   // option only appears when content actually exceeds its card dimensions.
@@ -367,6 +489,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     }
     const store = usePipelineStore.getState();
     const root = cardRef.current;
+    // R15.2 SP-2: remember the free size before this fit (the header icon toggles back to it).
+    const before = { width: node.width, height: node.height };
     /** R15 A11: every fit stops before the neighbouring cards (never grows over them). */
     const fitRect = (w: number, h: number) => {
       const fresh = usePipelineStore.getState();
@@ -383,6 +507,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       const moves = nudgeNeighbours({ x: pos.x, y: pos.y, w: size.w, h: size.h }, fitted, others);
       store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: want.w, height: want.h });
       if (moves.length) usePipelineStore.getState().moveNodes(Object.fromEntries(moves.map((m) => [m.id, { x: m.x, y: m.y }])));
+      markFitted(node.id, before);
       return;
     }
     const hasScriptContent = isScriptNode && (scriptRawText.trim().length > 0 || scriptParents.length > 0);
@@ -392,6 +517,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
     if (!hasContent) {
       store.resetNodeSize(node.id);
+      markFitted(node.id, before);
       return;
     }
 
@@ -415,6 +541,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           imageNaturalH,
         });
         store.setNodeRect(node.id, fitRect(opt.w, opt.h));
+        markFitted(node.id, before);
         return;
       }
     }
@@ -440,6 +567,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     // Frame 1: apply target width so browser reflows screenplay lines accurately.
     const first = fitRect(targetW, opt.h);
     store.setNodeRect(node.id, first);
+    markFitted(node.id, before);
 
     // Frame 2: measure true intrinsic post-reflow content height (without flex stretch bias)
     // and settle exact snug card height (coalesces into 1 Undo step).
@@ -461,6 +589,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       const exactH = Math.min(820, Math.max(min.h, chromeH + intrinsicH + 8));
       if (Math.abs(exactH - liveRoot.clientHeight) > 1) {
         usePipelineStore.getState().setNodeRect(node.id, fitRect(first.width, exactH));
+        relabelFit(node.id);
       }
       requestAnimationFrame(() => measureOverflow());
     });
@@ -512,6 +641,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         width: r.rect.w,
         height: r.rect.h,
       });
+      // R15.2 SP-2: a manual resize ends the fitted state (same undo step as the resize).
+      clearFitMemory(node.id);
     }
     clearDragPreview();
   }, [node.id]);
@@ -704,7 +835,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const store = usePipelineStore.getState();
     const pending = store.pendingEdge;
     if (!pending) return;
-    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-port]');
+    // R15.2 CH-8: a "Can add" row of the input connector takes a wire like the port it names.
+    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-port], [data-connector-drop]');
     const hitNode = hit?.getAttribute('data-node-id') ?? '';
     const hitSide = hit?.getAttribute('data-port-side');
     const hitPort = hit?.getAttribute('data-port-id') ?? '';
@@ -813,6 +945,13 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const portConnected = (side: 'in' | 'out', portId: string) => edges.some((edge) => (
     side === 'in' ? edge.to === node.id && edge.toPort === portId : edge.from === node.id && edge.fromPort === portId
   ));
+  /** R15.2 CH-8: who a wired port talks to ("Portrait_Louis…, Sheet 1"), for its hover title. Read at render only. */
+  const wiredSources = (side: 'in' | 'out', portId: string) => {
+    const all = usePipelineStore.getState().nodes;
+    const ids = edges.filter((e) => (side === 'in' ? e.to === node.id && e.toPort === portId : e.from === node.id && e.fromPort === portId))
+      .map((e) => (side === 'in' ? e.from : e.to));
+    return ids.map((id) => { const n = all.find((x) => x.id === id); return n ? cardName(n) : 'a deleted card'; }).join(', ');
+  };
 
   // Buried versions sit under the front card; expand fans the whole list.
   const buriedVariants = folded
@@ -821,9 +960,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const stackOpen = !!node.deckOpen && buriedVariants.length > 0;
   const stackCards = stackOpen ? buriedVariants : buriedVariants.slice(0, 3);
   const canFanStack = picture && buriedVariants.length > 0 && !folded;
+  // R15.2 CH-13 / CH-9b: a Character shows its own name (+ the id chip) and its status as the subtitle.
   const importLabels = picture
     ? importDisplayTitle(node, active, def.title)
-    : { title: displayTitle(node), subtitle: def.subtitle };
+    : isCharacter
+      ? { title: cardName(node), subtitle: characterStatus(bibleOf(node), waitingPictures) }
+      : { title: displayTitle(node), subtitle: def.subtitle };
   const ports = nodePorts(node);
   // R15 PT-1: hover / focus unrolls the folded inputs BELOW the at-rest rows (wire ends and card height never move).
   const collapse = !folded && collapsesPorts(node.type);
@@ -831,7 +973,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     { unrolled: collapse && (hovered || focusWithin) });
   /** Roving tab stop over inputs (rows) then outputs (R12 fix A1). */
   const portTabStop = Math.min(portFocus, inRows.length + ports.outputs.length - 1);
-  const cardTitle = displayTitle(node);
+  const cardTitle = cardName(node);
 
   return (
     <div
@@ -865,7 +1007,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         top: fold ? fold.top : pos.y + shiftY,
         width: folded ? NODE_W : size.w,
         height: folded ? NODE_H : size.h,
-        zIndex: fold ? foldCount - foldIndex! : (resizing ? 50 : isSelected ? 20 : 10),
+        zIndex: fold ? foldCount - foldIndex! : (resizing || connectorOpen ? 50 : isSelected ? 20 : 10),
         ['--stage-color' as string]: stage.color,
         ['--fold-alpha' as string]: fold ? String(fold.alpha) : undefined,
       }}
@@ -936,7 +1078,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         {isScriptNode ? (
           <>
             <div className={styles.scriptNodeHeader}>
-              <span className={styles.scriptNodeIcon}>{nodeIcon(def.icon, 11)}</span>
+              <FitIconButton nodeId={node.id} icon={def.icon} size={12} prompt fitted={fitted} overflow={hasOverflow} />
               <input
                 type="text"
                 data-node-title-input
@@ -963,18 +1105,6 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   onClick={(e) => { e.stopPropagation(); setFaceUnrolled(!faceUnrolled); }}
                 >
                   <ListTree size={11} />
-                </button>
-              )}
-              {hasOverflow && (
-                <button
-                  type="button"
-                  className={styles.scriptHeaderBtn}
-                  title="Expand to fit content"
-                  aria-label="Expand to fit content"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.stopPropagation(); fitToContent(); }}
-                >
-                  <Maximize2 size={11} />
                 </button>
               )}
               <button
@@ -1016,9 +1146,18 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         ) : (
           <>
             <div className={styles.nodeHeader}>
-              <span className={styles.nodeIcon}>{nodeIcon(def.icon)}</span>
+              <FitIconButton nodeId={node.id} icon={def.icon} size={13} fitted={fitted} overflow={hasOverflow && !folded} />
               <div className={styles.nodeTitleBox}>
-                <div className={styles.nodeTitle}>{importLabels.title}</div>
+                <div className={styles.nodeTitle} data-card-title>
+                  {isCharacter ? (
+                    <>
+                      <span className={styles.nodeTitleName}>{importLabels.title}</span>
+                      <span className={styles.cardIdChip} data-card-id={shortId} title={`Card id ${shortId} — the same id shows in the inspector and the Explorer`}>
+                        <span className="sr-only"> · </span>{shortId}
+                      </span>
+                    </>
+                  ) : importLabels.title}
+                </div>
                 {noCardRun
                   ? <NoRunSubtitle node={node} base={importLabels.subtitle} apiKey={apiKey} />
                   : <div className={styles.nodeSubtitle}>{importLabels.subtitle}</div>}
@@ -1037,18 +1176,6 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   }}
                 >
                   {stackOpen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-                </button>
-              )}
-              {hasOverflow && !folded && !canFanStack && (
-                <button
-                  type="button"
-                  className={styles.scriptHeaderBtn}
-                  title="Expand to fit content"
-                  aria-label="Expand to fit content"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.stopPropagation(); fitToContent(); }}
-                >
-                  <Maximize2 size={11} />
                 </button>
               )}
               {isRunning && (
@@ -1180,6 +1307,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         {/* Ports — R12 A1: adaptive cards draw wired inputs + one add slot (+ compatible ones while a wire is out). */}
         {inRows.map((row, i) => {
           if (row.kind === 'add') {
+            const slot = addSlotText(row, collapse);
             return (
               <React.Fragment key="in-add-slot">
                 <div
@@ -1195,11 +1323,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   aria-label={collapse
                     ? `${row.hidden.length} more input${row.hidden.length === 1 ? '' : 's'} of ${cardTitle}: ${row.hidden.map((p) => p.label).join(', ')}`
                     : `Add an input to ${cardTitle}`}
-                  className={`${styles.port} ${styles.portIn} ${promptStyles.addSlot} ${collapse ? styles.addSlotCount : ''} ${wire?.picking && wire.side === 'out' && wire.nodeId !== node.id ? styles.portReady : ''}`}
+                  data-port-wired="false"
+                  className={`${styles.port} ${styles.portIn} ${promptStyles.addSlot} ${styles.addSlotPill} ${wire?.picking && wire.side === 'out' && wire.nodeId !== node.id ? styles.portReady : ''}`}
                   style={{ top: PORT_TOP + i * PORT_SPACING - 6 }}
-                  title={collapse
-                    ? `${row.hidden.length} more input${row.hidden.length === 1 ? '' : 's'}: ${row.hidden.map((p) => p.label).join(', ')} — shown below while the pointer is on the card. Drop a wire here or click to choose.`
-                    : `Add input — free: ${row.free.map((p) => p.label).join(', ')}. Drop a wire here or click to choose.`}
+                  title={slot.title}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => { event.stopPropagation(); clickAddSlot(node.id, row.free); }}
                   onKeyDown={(event) => {
@@ -1207,19 +1334,21 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     portKeyDown(event, 'in', ADD_SLOT_PORT_ID, 'any', '+ input');
                   }}
                 >
-                  {collapse && <span className={styles.addSlotNumber} aria-hidden>{row.label}</span>}
-                  <span className={styles.portLabel}>{collapse ? `${row.label} input${row.hidden.length === 1 ? '' : 's'}` : row.label}</span>
+                  {/* E7: ONE text, readable at rest ("+2 inputs") — never a "+2" badge plus a hover label. */}
+                  <span className={styles.addSlotText} data-add-slot-text>{slot.text}</span>
                 </div>
                 <AddSlotChooser nodeId={node.id} top={PORT_TOP + i * PORT_SPACING + 10} />
               </React.Fragment>
             );
           }
           const { port } = row;
-          const look = portLook(wire, node.id, 'in', port.id, port.type, portConnected('in', port.id));
+          const wiredIn = portConnected('in', port.id);
+          const look = portLook(wire, node.id, 'in', port.id, port.type, wiredIn);
           return (
             <div
               key={`in-${port.id}`}
               data-port
+              data-port-wired={wiredIn ? 'true' : 'false'}
               data-node-id={node.id}
               data-port-id={port.id}
               data-port-side="in"
@@ -1234,7 +1363,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               // R15 PT-1: unrolled rows are extra Tab stops after the card's roving stop, so Tab reaches them.
               tabIndex={i === portTabStop || (collapse && row.revealed) ? 0 : -1}
               aria-label={`${port.label} input of ${cardTitle}`}
-              title={`${port.label} (${port.type}${port.multi ? ', multi' : ''}) — drag or click to connect an output (Enter from the keyboard)`}
+              title={wiredIn
+                ? `${port.label} — from ${wiredSources('in', port.id)}. Drag or click to connect another output.`
+                : `${port.label} (${port.type}${port.multi ? ', multi' : ''}) — not connected. Drag or click to connect an output (Enter from the keyboard)`}
               onKeyDown={(event) => portKeyDown(event, 'in', port.id, port.type, port.label)}
               onPointerDown={(event) => beginWire(event, 'in', port.id, port.type)}
               onPointerMove={moveWire}
@@ -1247,11 +1378,13 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           );
         })}
         {ports.outputs.map((port, i) => {
-          const look = portLook(wire, node.id, 'out', port.id, port.type, portConnected('out', port.id));
+          const wiredOut = portConnected('out', port.id);
+          const look = portLook(wire, node.id, 'out', port.id, port.type, wiredOut);
           return (
             <div
               key={`out-${port.id}`}
               data-port
+              data-port-wired={wiredOut ? 'true' : 'false'}
               data-node-id={node.id}
               data-port-id={port.id}
               data-port-side="out"
@@ -1264,7 +1397,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               role="button"
               tabIndex={inRows.length + i === portTabStop ? 0 : -1}
               aria-label={`${port.label} output of ${cardTitle}`}
-              title={`${port.label} (${port.type}) — drag or click to connect an input (Enter from the keyboard)`}
+              title={wiredOut
+                ? `${port.label} — goes to ${wiredSources('out', port.id)}. Drag or click to connect another input.`
+                : `${port.label} (${port.type}) — not connected. Drag or click to connect an input (Enter from the keyboard)`}
               onKeyDown={(event) => portKeyDown(event, 'out', port.id, port.type, port.label)}
               onPointerDown={(event) => beginWire(event, 'out', port.id, port.type)}
               onPointerMove={moveWire}

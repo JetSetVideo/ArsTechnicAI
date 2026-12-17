@@ -57,6 +57,12 @@ export const BIBLE_LIMITS = {
   ageYears: { min: 0, max: 110 },
   ageStages: { min: 1, max: 8 },
   monk: { min: 1, max: 10 },
+  /** R15.2 sizes of any kind (1 cm … 100 m). */
+  sizeCm: { min: 1, max: 10000 },
+  species: 60,
+  states: 12,
+  stateMarks: 12,
+  relations: 24,
   dirt: { min: 0, max: 3 },
   pitch: { min: -45, max: 45 },
   keyFill: { min: 1, max: 8 },
@@ -121,6 +127,8 @@ export interface Look {
   wardrobe?: string;
   /** 0 clean … 3 filthy. */
   dirt?: number;
+  /** R15.2 CH-11: the state this look is worn from (BibleState id). */
+  stateId?: string;
 }
 
 export interface AgeStage {
@@ -168,6 +176,37 @@ export interface Consent {
   recordedAt?: number;
 }
 
+/** R15.2 CH-11 — what the character is (absent = 'person', today's behaviour). */
+export const BIBLE_KINDS = ['person', 'animal', 'creature', 'object', 'vehicle', 'other'] as const;
+export type BibleKind = typeof BIBLE_KINDS[number];
+export const SIZE_UNITS = ['cm', 'm', 'in', 'ft'] as const;
+export type SizeUnit = typeof SIZE_UNITS[number];
+
+/** R15.2 CH-10 — picked colours as `#RRGGBB` (display only; prompts keep sending the WORDS / Monk step). */
+export interface BibleColours { eyes?: string; hair?: string; skin?: string }
+
+/**
+ * R15.2 CH-11 — a named state over time ("After the battle"). Age stages stay stored in `ageStages`; read both
+ * through `statesOf(bible)` (lib/bible/states.ts). `marks` = state-bound particularities (permanent ones = identityLock).
+ */
+export interface BibleState {
+  id: string;
+  name: string;
+  order: number;
+  years?: number;
+  delta?: string;
+  heightCm?: number;
+  marks?: string[];
+  lookId?: string;
+}
+
+/** R15.2 CH-11 — story relation ("sister of"); never sent to image prompts. */
+export interface BibleRelation {
+  id: string;
+  kind: string;
+  to: { nodeId?: string; savedId?: string; name: string };
+}
+
 export interface BibleNotes { role?: string; personality?: string; want?: string; need?: string; arc?: string }
 
 export interface CharacterBible {
@@ -198,6 +237,19 @@ export interface CharacterBible {
    * Dropped again when the wire stops carrying that version (re-wiring brings it back).
    */
   excluded?: BibleLink[];
+  // ── R15.2 (all optional; absent = today's person bible, prompts byte-identical) ──
+  kind?: BibleKind;
+  /** Species / object word ("fox", "motorbike"). */
+  species?: string;
+  lengthCm?: number;
+  widthCm?: number;
+  /** Display unit for sizes (storage is always cm). */
+  sizeUnit?: SizeUnit;
+  colours?: BibleColours;
+  states?: BibleState[];
+  relations?: BibleRelation[];
+  /** Id of the saved library copy (lib/assets/bibleFiles.ts) this card was placed from / saved to. */
+  savedId?: string;
 }
 
 // ── Requests (what a consumer asks the bible for) ───────────────────────────
@@ -224,6 +276,8 @@ export interface BibleRequest {
   light?: string | LightSpec;
   /** Years; ≠ the bible's age → the age-stage phrase. */
   age?: number;
+  /** R15.2: BibleState id (statesOf) → one state sentence (+ its look when no `look` asked). */
+  state?: string;
   /** Free layout sentence a board adds at the end ("Turnaround: front, left, back, right on one baseline"). */
   layout?: string;
   /** Model id → reference cap (refs.ts refCap). */
@@ -276,7 +330,11 @@ export function normalizeBible(raw: unknown): CharacterBible {
     .filter((x) => { const u = x.url.trim(); if (seenUrls.has(u)) return false; seenUrls.add(u); return true; })
     .map((x, i) => ({ ...x, url: x.url.trim(), id: uniqueId(text(x.id), 'ref', i, seenRefIds), tags: { ...(x.tags ?? {}) }, source: REF_SOURCES.includes(x.source) ? x.source : 'import' as RefSource }));
   const looks = list<Look>(r.looks).filter((x) => x && typeof x === 'object')
-    .map((x, i) => ({ ...x, id: text(x.id) ?? `look-${i + 1}`, name: text(x.name) ?? `Look ${String.fromCharCode(65 + i)}`, ...(x.dirt !== undefined ? { dirt: clampOpt(x.dirt, L.dirt) } : {}) }));
+    .map((x, i) => {
+      const look: Look = { ...x, id: text(x.id) ?? `look-${i + 1}`, name: text(x.name) ?? `Look ${String.fromCharCode(65 + i)}`, ...(x.dirt !== undefined ? { dirt: clampOpt(x.dirt, L.dirt) } : {}) };
+      if (x.stateId !== undefined) { const sid = text(x.stateId); if (sid) look.stateId = sid; else delete look.stateId; }
+      return look;
+    });
   const seenYears = new Set<number>();
   const ageStages = list<AgeStage>(r.ageStages).filter((x) => x && num(x.years) !== undefined)
     .map((x, i) => ({ ...x, id: text(x.id) ?? `age-${i + 1}`, years: Math.round(clamp(num(x.years)!, L.ageYears.min, L.ageYears.max)) }))
@@ -303,14 +361,85 @@ export function normalizeBible(raw: unknown): CharacterBible {
   const excluded = list<BibleLink>(r.excluded).filter((x) => x && typeof x.nodeId === 'string' && typeof x.variantId === 'string')
     .map((x) => ({ nodeId: x.nodeId, variantId: x.variantId }));
   const opt: Partial<CharacterBible> = {
-    gender: text(r.gender), heightCm: clampOpt(r.heightCm, L.heightCm), headsTall: clampOpt(r.headsTall, L.headsTall),
+    gender: text(r.gender),
+    // R15.2: person heights keep 40-250 cm; other kinds use the size range (a mouse, a ship).
+    heightCm: clampOpt(r.heightCm, BIBLE_KINDS.includes(r.kind as BibleKind) && r.kind !== 'person' ? L.sizeCm : L.heightCm), headsTall: clampOpt(r.headsTall, L.headsTall),
     build: text(r.build), ageYears: clampOpt(r.ageYears, L.ageYears), skinTone: clampOpt(r.skinTone, L.monk),
     eyes: text(r.eyes), hair: text(r.hair), appearance: text(r.appearance), activeLookId: text(r.activeLookId),
     heroRefId: text(r.heroRefId), consent: r.consent && typeof r.consent === 'object' ? { ...(r.consent as Consent), scope: Array.isArray((r.consent as Consent).scope) ? (r.consent as Consent).scope : [] } : undefined,
     excluded: excluded.length ? excluded : undefined,
+    ...r152Fields(r),
   };
   for (const [k, v] of Object.entries(opt)) if (v !== undefined) (out as unknown as Record<string, unknown>)[k] = v;
   if (out.heroRefId && !out.refs.some((x) => x.id === out.heroRefId)) delete out.heroRefId;
+  return out;
+}
+
+const HEX = /^#[0-9a-f]{6}$/i;
+/** `#RRGGBB` (lower-case) or undefined; `#abc` short form expanded. */
+export function normalizeHex(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  let t = v.trim();
+  if (/^#?[0-9a-f]{3}$/i.test(t)) t = `#${t.replace('#', '').split('').map((c) => c + c).join('')}`;
+  if (/^[0-9a-f]{6}$/i.test(t)) t = `#${t}`;
+  return HEX.test(t) ? t.toLowerCase() : undefined;
+}
+
+/** R15.2 optional fields (kind, species, sizes, colours, states, relations, savedId) — undefined when absent/invalid. */
+function r152Fields(r: Record<string, unknown>): Partial<CharacterBible> {
+  const L = BIBLE_LIMITS;
+  const out: Partial<CharacterBible> = {};
+  if (BIBLE_KINDS.includes(r.kind as BibleKind)) out.kind = r.kind as BibleKind;
+  const species = text(r.species);
+  if (species) out.species = species.slice(0, L.species);
+  const lengthCm = clampOpt(r.lengthCm, L.sizeCm);
+  if (lengthCm !== undefined) out.lengthCm = lengthCm;
+  const widthCm = clampOpt(r.widthCm, L.sizeCm);
+  if (widthCm !== undefined) out.widthCm = widthCm;
+  if (SIZE_UNITS.includes(r.sizeUnit as SizeUnit)) out.sizeUnit = r.sizeUnit as SizeUnit;
+  if (r.colours && typeof r.colours === 'object') {
+    const c = r.colours as Record<string, unknown>;
+    const colours: BibleColours = {};
+    for (const k of ['eyes', 'hair', 'skin'] as const) { const h = normalizeHex(c[k]); if (h) colours[k] = h; }
+    if (Object.keys(colours).length) out.colours = colours;
+  }
+  const seenStates = new Set<string>();
+  const states = list<BibleState>(r.states).filter((x) => x && typeof x === 'object' && text(x.name))
+    .slice(0, L.states)
+    .map((x, i): BibleState => {
+      let id = text(x.id) ?? `state-${i + 1}`;
+      for (let k = 2; seenStates.has(id); k += 1) id = `${text(x.id) ?? 'state'}-${k}`;
+      seenStates.add(id);
+      const s: BibleState = { id, name: text(x.name)!.slice(0, L.name), order: num(x.order) ?? i };
+      const years = clampOpt(x.years, L.ageYears);
+      if (years !== undefined) s.years = Math.round(years);
+      const delta = text(x.delta);
+      if (delta) s.delta = delta;
+      const h = clampOpt(x.heightCm, L.sizeCm);
+      if (h !== undefined) s.heightCm = h;
+      const marks = list<unknown>(x.marks).map(text).filter((m): m is string => !!m).slice(0, L.stateMarks);
+      if (marks.length) s.marks = marks;
+      const lookId = text(x.lookId);
+      if (lookId) s.lookId = lookId;
+      return s;
+    });
+  if (states.length) out.states = states;
+  const seenRel = new Set<string>();
+  const relations = list<BibleRelation>(r.relations)
+    .filter((x) => x && typeof x === 'object' && text(x.kind) && x.to && typeof x.to === 'object' && text(x.to.name))
+    .slice(0, L.relations)
+    .map((x, i): BibleRelation => {
+      let id = text(x.id) ?? `rel-${i + 1}`;
+      for (let k = 2; seenRel.has(id); k += 1) id = `${text(x.id) ?? 'rel'}-${k}`;
+      seenRel.add(id);
+      const to: BibleRelation['to'] = { name: text(x.to.name)!.slice(0, L.name) };
+      const nodeId = text(x.to.nodeId); if (nodeId) to.nodeId = nodeId;
+      const savedId = text(x.to.savedId); if (savedId) to.savedId = savedId;
+      return { id, kind: text(x.kind)!, to };
+    });
+  if (relations.length) out.relations = relations;
+  const savedId = text(r.savedId);
+  if (savedId) out.savedId = savedId;
   return out;
 }
 

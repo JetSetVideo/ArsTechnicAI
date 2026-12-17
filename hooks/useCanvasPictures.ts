@@ -195,6 +195,41 @@ export async function heldPictureUsage(
   }
 }
 
+// R15.2 CH-9c: ONE upload per data picture in this tab, shared by the held-pictures recorder and the legacy-picture
+// promoter (components/workshop/import/promotePicture.ts) — whichever starts first, the other reuses its file.
+const uploadedByKey = new Map<string, string>();
+const uploadsInFlight = new Map<string, Promise<string | null>>();
+
+/** The library file this tab (or the project's held record) already made of a data picture (key = pictureKey). */
+export function uploadedPictureUrl(key: string, projectId?: string | null): string | null {
+  const mine = uploadedByKey.get(key);
+  if (mine) return mine;
+  if (!projectId) return null;
+  const project = cachedProjects?.find((p) => p.projectId === projectId);
+  const held = [...(sessionHeld.get(projectId) ?? []), ...(project?.held ?? [])];
+  const hit = held.find((h) => h.key === key && !h.gone && h.src.startsWith('/generated/'));
+  return hit ? hit.src : null;
+}
+
+/** Run `upload` for this key unless a file exists / an upload is running (then share it). Failures are not cached. */
+export function sharedPictureUpload(key: string, upload: () => Promise<string | null>): Promise<string | null> {
+  const done = uploadedByKey.get(key);
+  if (done) return Promise.resolve(done);
+  const running = uploadsInFlight.get(key);
+  if (running) return running;
+  const job = upload().catch(() => null).then((url) => {
+    if (url) uploadedByKey.set(key, url);
+    return url;
+  }).finally(() => { uploadsInFlight.delete(key); });
+  uploadsInFlight.set(key, job);
+  return job;
+}
+
+/** Record a file made elsewhere for a data picture (the promoter's master upload). */
+export function noteUploadedPicture(key: string, url: string): void {
+  if (key && url) uploadedByKey.set(key, url);
+}
+
 /** What the recorder needs from the pipeline store (subset, so tests can fake it). */
 export interface HeldRecorderStore {
   getState(): { currentProjectId?: string | null; nodes: unknown[] };
@@ -244,7 +279,7 @@ export const defaultHeldRecorderDeps = (
  */
 export function startHeldPictureRecorder(store: HeldRecorderStore, deps: HeldRecorderDeps): () => void {
   const sent = new Map<string, Set<string>>();
-  const uploaded = new Map<string, string>(); // data key → file URL
+  const uploaded = uploadedByKey; // data key → file URL (shared with the legacy-picture promoter, CH-9c)
   // Pictures seen on each project's canvas and not yet in its record. Collected at every change
   // (not at flush time), so a picture deleted within the debounce is still recorded.
   const pending = new Map<string, Map<string, CanvasPicture>>();
@@ -278,10 +313,7 @@ export function startHeldPictureRecorder(store: HeldRecorderStore, deps: HeldRec
       if (!picture.src.startsWith('data:image/')) continue;
       const key = picture.key ?? pictureKey(picture.src);
       let url = uploaded.get(key) ?? null;
-      if (!url) {
-        url = await deps.upload(picture.src, picture.name || picture.nodeTitle).catch(() => null);
-        if (url) uploaded.set(key, url);
-      }
+      if (!url) url = await sharedPictureUpload(key, () => deps.upload(picture.src, picture.name || picture.nodeTitle));
       if (url) entries.push({ key, src: url, name: url.split('/').pop() || picture.name, nodeId: picture.nodeId, nodeTitle: picture.nodeTitle, heldAt: at });
     }
     if (entries.length === 0) return;

@@ -117,7 +117,8 @@ describe('card source gates (CR-1, CS-1, CH-1, PT-1)', () => {
   });
   it('PT-1: unrolled only on collapsePorts cards, from hover / keyboard focus', () => {
     expect(CARD).toMatch(/unrolled: collapse && \(hovered \|\| focusWithin\)/);
-    expect(CARD).toMatch(/row\.label/);
+    // R15.2 E7: the slot text comes from the pure addSlotText(row, collapse) (one text, "+2 inputs").
+    expect(CARD).toMatch(/addSlotText\(row, collapse\)/);
   });
   it('text ≥ 11 px on subtitles and badges', () => {
     expect(CSS).toMatch(/\.nodeSubtitle \{[^}]*font-size: 11px/);

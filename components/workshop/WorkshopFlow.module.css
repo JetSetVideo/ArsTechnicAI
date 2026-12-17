@@ -1211,32 +1211,31 @@
   position: absolute;
   inset: -8px;
 }
-/* Inputs are soft pastel tinted sockets; outputs are vivid filled emitters. */
+/* R15.2 SP-1 (E4): EVERY port dot — input or output — is a hollow ring when nothing is wired to it and a filled dot
+   when a wire is attached (`data-port-wired`). The ring keeps the vivid port colour (contrast on #10101e). */
 .portIn {
   left: -6px;
-  --port-tone: color-mix(in oklch, var(--port-color, #818cf8) 44%, #eef2ff);
-  background: color-mix(in srgb, var(--port-color, #818cf8) 14%, #10101e);
+  --port-tone: var(--port-color, #818cf8);
+  background: #10101e;
   border: 2px solid var(--port-tone);
 }
 .portOut {
   right: -6px;
   --port-tone: var(--port-color, #818cf8);
-  background: var(--port-tone);
-  border: 2px solid color-mix(in srgb, var(--port-tone) 70%, #ffffff);
-  filter: saturate(1.26);
-  box-shadow:
-    0 0 0 2px #0d0d19,
-    0 0 7px color-mix(in srgb, var(--port-tone) 52%, transparent);
+  background: #10101e;
+  border: 2px solid var(--port-tone);
 }
+.port[data-port-wired='true'],
 .portIn.portOn,
+.portOut.portOn,
 .portLive,
 .portLive:hover {
   background: var(--port-tone, var(--port-color, #666));
 }
-.portOut.portOn {
+.portOut[data-port-wired='true'] {
   box-shadow:
     0 0 0 2px #0d0d19,
-    0 0 11px color-mix(in srgb, var(--port-tone, #818cf8) 72%, transparent);
+    0 0 9px color-mix(in srgb, var(--port-tone, #818cf8) 60%, transparent);
 }
 .portLive,
 .portLive:hover {
@@ -1274,9 +1273,11 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  font-size: 0.54rem;
+  /* R15.2 E7: ≥ 11 px at 100 % (was ~8.6 px; blind judges read ~7 px at landing zoom). */
+  font-size: 11px;
+  line-height: 14px;
   font-weight: 500;
-  color: #cdd0e6;
+  color: #dde0f2;
   background: rgba(11, 11, 22, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.08);
   padding: 1px 5px;
@@ -1291,6 +1292,65 @@
 .portOut .portLabel { left: 16px; right: auto; text-align: left; }
 .nodeWrap:hover .portLabel,
 .nodeSelected .portLabel { opacity: 0.96; }
+/* R15.2 E7: a CONNECTED input keeps its name at rest ("Pictures"), so a wire says what it carries without a hover.
+   Only the receiving end: an output label at rest met the next card's input label in the gap ("Charac Character"). */
+.portIn[data-port-wired='true'] .portLabel { opacity: 0.96; }
+/* A wired OUTPUT shows its name only while the port itself is pointed at / focused (the input it feeds says it). */
+.portOut[data-port-wired='true'] .portLabel { opacity: 0; }
+.portOut[data-port-wired='true']:hover .portLabel,
+.portOut[data-port-wired='true']:focus-visible .portLabel { opacity: 0.96; }
+
+/* R15.2 E7: the add slot is ONE readable pill ("+2 inputs" / "+ input") anchored on the card's left edge — no "+2"
+   badge beside a hover label. Wire ends of hidden ports still meet the card edge at this row. */
+.port.addSlotPill {
+  left: auto;
+  right: calc(100% - 10px);
+  width: auto;
+  height: 20px;
+  margin-top: -4px;
+  padding: 0 8px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #14142a;
+}
+.port.addSlotPill::after { display: none; }
+.port.addSlotPill:hover { transform: none; background: #20203a; }
+.addSlotText { font-size: 11px; font-weight: 600; line-height: 1; color: #e2e8f0; pointer-events: none; }
+
+/* R15.2 SP-2: the card icon is a button (fit ⇄ back to your size). Raised when free, pressed-in when fitted. */
+.fitIconBtn {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  transition: box-shadow 0.12s, filter 0.12s;
+}
+.fitIconBtn[aria-pressed='true'] {
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--stage-color) 70%, #fff);
+  filter: brightness(0.82);
+}
+.fitIconBtn[aria-disabled='true'] { cursor: default; }
+.fitIconBtn:not([aria-disabled='true']):hover { filter: brightness(1.15); }
+.fitIconBtn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.scriptNodeIcon.fitIconBtn { width: 24px; height: 24px; border-radius: 6px; }
+
+/* R15.2 CH-13: "<name> · #EBE7" — the id is a muted chip after the name (same id in inspector + Explorer). */
+.nodeTitle[data-card-title] { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.nodeTitleName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cardIdChip {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: Menlo, ui-monospace, monospace;
+  color: #a9adc8;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  letter-spacing: 0.02em;
+}
 
 /* ── 8-direction node resize handles (edges + double-click corners) ── */
 .resizeHandle {

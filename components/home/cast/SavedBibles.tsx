@@ -41,7 +41,7 @@ export function SavedBibles({ version, onLoad, onError }: SavedBiblesProps) {
           {row.hero ? <img className={styles.savedThumb} src={row.hero} alt="" /> : <span className={styles.savedThumb} aria-hidden="true" />}
           <span className={styles.savedName}>{row.name}</span>
           <span className={styles.savedMeta}>
-            {row.refs} picture{row.refs === 1 ? '' : 's'} · {row.voices} voice{row.voices === 1 ? '' : 's'}{row.heightCm ? ` · ${formatHeight(row.heightCm)}` : ''}
+            {row.refs} picture{row.refs === 1 ? '' : 's'} · {row.voices} voice{row.voices === 1 ? '' : 's'}{row.heightCm ? ` · ${formatHeight(row.heightCm)}` : ''}{row.scope === 'project' ? ' · saved in a project' : ' · library'}
           </span>
           <button type="button" className="gn-btn" data-variant="ghost" data-size="sm" onClick={() => void load(row.id)} aria-label={`Load saved bible ${row.name}`} title={`Load saved bible ${row.name}`} data-saved-bible-load>Load</button>
           <button type="button" className={styles.iconBtn} aria-label={`Delete saved bible ${row.name}`} title={`Delete saved bible ${row.name}`} onClick={() => void remove(row)}>

@@ -25,8 +25,9 @@ const same = (a?: BibleLink, b?: BibleLink) => !!a && !!b && a.nodeId === b.node
 
 /**
  * A URL a bible may STORE (CONTRACT §1, STW-03): a library file `/generated/…` (or another same-origin / web file).
- * Data and blob URLs are refused by the WIRED sync — they would put megabytes into the draft and make `/api/bibles`
- * refuse the bible; once the source is a library file (autosave ingest, re-import) the ref follows it.
+ * Data and blob URLs are never stored by the WIRED sync — they would put megabytes into the draft and make
+ * `/api/bibles` refuse the bible. R15.2 CH-9c: a data-URL picture is WAITING (the workshop moves it into the library,
+ * components/workshop/import/promotePicture.ts) and the ref appears / follows once its version holds the file URL.
  */
 export function isStorableUrl(url: string | undefined): boolean {
   const t = (url ?? '').trim().toLowerCase();
@@ -97,9 +98,14 @@ export function wiredBibleInputs(charId: string, nodes: PipelineNode[], edges: P
 
 export interface ReconcileResult {
   bible: CharacterBible;
-  /** Wired items NOT mirrored, with the reason (STW-03 data URLs, STW-09 over the voice limit) — shown, never silent. */
+  /** Wired items NOT mirrored, with the reason (STW-03 blob URLs, STW-09 over the voice limit) — shown, never silent. */
   refused: string[];
+  /** R15.2 CH-9c: wired data-URL pictures not stored YET (being moved into the library) — named, not an error. */
+  waiting: string[];
 }
+
+/** An inline picture the workshop promotes to a library file (lib/pipeline/legacyPictures.ts `isDataPicture`). */
+const isInlinePicture = (url: string) => /^data:image\//i.test(url.trim());
 
 /**
  * Wired refs/samples = exactly what the wires carry: keep the ones still carried (with their tags/approval, URL
@@ -109,11 +115,13 @@ export interface ReconcileResult {
  */
 export function reconcileWiredOutcome(bible: CharacterBible, wired: WiredInputs, newId: (p: string) => string = newBibleId): ReconcileResult {
   const refused: string[] = [];
+  const waiting: string[] = [];
   const excluded = bible.excluded ?? [];
   const isExcluded = (l?: BibleLink) => excluded.some((x) => same(x, l));
   const storable = (w: { url: string; name?: string; label?: string }, what: string) => {
     if (isStorableUrl(w.url)) return true;
-    refused.push(`${w.name ?? w.label ?? what} (not a library file yet)`);
+    if (what === 'picture' && isInlinePicture(w.url)) waiting.push(w.name ?? w.label ?? what);
+    else refused.push(`${w.name ?? w.label ?? what} (not a library file yet)`);
     return false;
   };
   const refs = wired.refs.filter((w) => !isExcluded(w.link));
@@ -126,7 +134,9 @@ export function reconcileWiredOutcome(bible: CharacterBible, wired: WiredInputs,
     next = { ...next, excluded: keep };
     if (!keep.length) delete next.excluded;
   }
-  const keepRef = (r: BibleRef) => r.source !== 'wired' || refs.some((w) => same(w.link, r.link) && isStorableUrl(w.url));
+  // CH-9c (P8): an ACCEPTED wired ref stays while its wire still carries the version — even when that version is (again)
+  // a data URL waiting for the library. Only unwiring / deleting the version / removing the ref drops it.
+  const keepRef = (r: BibleRef) => r.source !== 'wired' || refs.some((w) => same(w.link, r.link));
   if (!next.refs.every(keepRef)) {
     const kept = next.refs.filter(keepRef);
     next = { ...next, refs: kept, ...(next.heroRefId && !kept.some((r) => r.id === next.heroRefId) ? { heroRefId: undefined } : {}) };
@@ -135,15 +145,15 @@ export function reconcileWiredOutcome(bible: CharacterBible, wired: WiredInputs,
   // BRK-04: a kept wired ref follows its version's CURRENT picture (re-import, data URL ingested to a library file).
   const moved = next.refs.map((r) => {
     const w = r.source === 'wired' ? refs.find((x) => same(x.link, r.link)) : undefined;
-    return w && w.url !== r.url && !next.refs.some((o) => o !== r && o.url === w.url) ? { ...r, url: w.url } : r;
+    return w && w.url !== r.url && isStorableUrl(w.url) && !next.refs.some((o) => o !== r && o.url === w.url) ? { ...r, url: w.url } : r;
   });
   if (moved.some((r, i) => r !== next.refs[i])) next = { ...next, refs: moved };
   next = addRefs(next, refs.filter((w) => !next.refs.some((r) => same(r.link, w.link)) && storable(w, 'picture')), newId);
-  const keepVoice = (s: VoiceSample) => !s.link || voices.some((w) => same(w.link, s.link) && isStorableUrl(w.url));
+  const keepVoice = (s: VoiceSample) => !s.link || voices.some((w) => same(w.link, s.link));
   if (!next.voice.samples.every(keepVoice)) next = { ...next, voice: { ...next.voice, samples: next.voice.samples.filter(keepVoice) } };
   const added = addVoices(next, voices.filter((w) => !next.voice.samples.some((s) => same(s.link, w.link)) && storable(w, 'voice sample')), newId);
   for (const name of added.refused) refused.push(`${name} (over the ${BIBLE_LIMITS.voiceSamples}-sample limit)`);
-  return { bible: added.bible, refused };
+  return { bible: added.bible, refused, waiting };
 }
 
 export function reconcileWired(bible: CharacterBible, wired: WiredInputs, newId: (p: string) => string = newBibleId): CharacterBible {

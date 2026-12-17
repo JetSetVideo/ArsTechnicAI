@@ -94,3 +94,107 @@ export function fitWithoutOverlap(card: Rect, want: Size, others: readonly Rect[
   const last = { x: card.x, y: card.y, w, h };
   return blockers.some((o) => near(last, o)) ? card : last;
 }
+
+// ── R15.2 SP-2: the card icon IS the fit toggle (fit ⇄ back to the user's own size) ──────────────────────────────
+// State lives on the node: `sizeBeforeFit` = the free size the card had before the last fit (width/height undefined =
+// the default size). Set by a fit, cleared by any manual resize, restored by the second press. Each press = one undo
+// step with its own History label.
+
+/** What the header icon says and does. */
+export interface FitToggleView {
+  pressed: boolean;
+  /** aria-label (short). */
+  label: string;
+  /** Hover title (the label + the mouse alternative). */
+  title: string;
+  disabled: boolean;
+}
+
+/**
+ * fitted → "Back to your size"; free + content cut → "Fit card to its content"; free + nothing cut → disabled
+ * ("Already fits its content"). No key shortcut is named (F / N / / belong to the Film).
+ */
+export function fitToggleView(state: { fitted: boolean; overflow: boolean }): FitToggleView {
+  if (state.fitted) {
+    return { pressed: true, label: 'Back to your size', title: 'Back to your size — the size the card had before it was fitted', disabled: false };
+  }
+  if (state.overflow) {
+    return { pressed: false, label: 'Fit card to its content', title: 'Fit card to its content (or double-click a corner)', disabled: false };
+  }
+  return { pressed: false, label: 'Fit card to its content', title: 'Already fits its content', disabled: true };
+}
+
+/** Is this card at the size its last fit gave it? */
+export function isCardFitted(node: { sizeBeforeFit?: { width?: number; height?: number } } | undefined): boolean {
+  return !!node?.sizeBeforeFit;
+}
+
+type FitNode = { id: string; width?: number; height?: number; sizeBeforeFit?: { width?: number; height?: number } };
+type FitStore = {
+  getState: () => { nodes: FitNode[]; labelLastEdit: (label: string) => void };
+  setState: (partial: { nodes: FitNode[] }) => void;
+};
+
+/** The store is passed in by the card (keeps this module free of the store import for pure tests); see `bindFitStore`. */
+let fitStore: FitStore | null = null;
+let nameOf: (id: string) => string = () => 'the card';
+
+/** The workshop binds the pipeline store + the name reader once (PipelineNodeCard does it at module load). */
+export function bindFitStore(store: FitStore, names: (id: string) => string): void {
+  fitStore = store;
+  nameOf = names;
+}
+
+/**
+ * After a fit's own size writes (same tick / same 160 ms undo group): remember the free size the card had BEFORE the
+ * fit (`before`; a re-fit of a fitted card keeps the first one) and name the undo step "Fitted <name> to its content".
+ */
+export function markFitted(nodeId: string, before: { width?: number; height?: number }): void {
+  if (!fitStore) return;
+  const { nodes } = fitStore.getState();
+  let changed = false;
+  const next = nodes.map((n) => {
+    if (n.id !== nodeId || n.sizeBeforeFit) return n;
+    changed = true;
+    return { ...n, sizeBeforeFit: { width: before.width, height: before.height } };
+  });
+  if (changed) fitStore.setState({ nodes: next });
+  fitStore.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its content`);
+}
+
+/** Re-apply the fit label after a late (next-frame) fit write in the same undo group. */
+export function relabelFit(nodeId: string): void {
+  fitStore?.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its content`);
+}
+
+/** A manual resize ends the fitted state (call right after the resize's own write: same undo step). */
+export function clearFitMemory(nodeId: string): void {
+  if (!fitStore) return;
+  const { nodes } = fitStore.getState();
+  if (!nodes.some((n) => n.id === nodeId && n.sizeBeforeFit)) return;
+  fitStore.setState({ nodes: nodes.map((n) => (n.id === nodeId && n.sizeBeforeFit ? { ...n, sizeBeforeFit: undefined } : n)) });
+}
+
+/**
+ * The icon press. Fitted → back to the remembered size (ONE store write, "Back to your size for <name>") and
+ * returns 'back'. Free → asks the card to fit (`ars:fit-node-content`, handled synchronously by the card, which calls
+ * `markFitted`) and returns 'fit'. 'none' when the card is unknown.
+ */
+export function toggleCardFit(nodeId: string): 'back' | 'fit' | 'none' {
+  if (!fitStore) return 'none';
+  const { nodes } = fitStore.getState();
+  const node = nodes.find((n) => n.id === nodeId);
+  if (!node) return 'none';
+  if (node.sizeBeforeFit) {
+    const back = node.sizeBeforeFit;
+    fitStore.setState({
+      nodes: nodes.map((n) => (n.id === nodeId ? { ...n, width: back.width, height: back.height, sizeBeforeFit: undefined } : n)),
+    });
+    fitStore.getState().labelLastEdit(`Back to your size for ${nameOf(nodeId)}`);
+    return 'back';
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ars:fit-node-content', { detail: { nodeId } }));
+  }
+  return 'fit';
+}

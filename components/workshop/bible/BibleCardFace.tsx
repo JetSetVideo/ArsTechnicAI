@@ -39,11 +39,13 @@ export function BibleCardFace({ node }: { node: PipelineNode; active?: NodeVaria
   }, [node]);
   useEffect(() => subscribeRefsPick((id, on) => { if (id === node.id) setPicking(on); }), [node.id]);
 
-  const heroLabel = wiredImport ? 'Add pictures to the Import wired into References' : 'Add pictures — new Import wired to References';
+  const heroLabel = wiredImport ? 'Add pictures to the Import wired into References (or drop files on this card)' : 'Add pictures — new Import wired to References (or drop files on this card)';
   const openRefs = (e: React.MouseEvent) => {
     e.stopPropagation();
     usePipelineStore.getState().openInspectorTab(node.id, 'params');
     useBibleSections.getState().revealSection(node.id, 'refs');
+    // R15.2 blind Q10: land on References with the ★ buttons glowing ("Make hero").
+    useBibleSections.getState().flashStars(node.id);
   };
   const working = busy || picking;
 
@@ -54,14 +56,26 @@ export function BibleCardFace({ node }: { node: PipelineNode; active?: NodeVaria
         <button type="button" className={styles.faceHero} data-hero-approved={f.heroIsApproved ? '1' : '0'} data-bible-hero-add
           aria-label={heroLabel} title={heroLabel} onPointerDown={stop}
           onClick={(e) => { e.stopPropagation(); pickRefsThroughImport(node.id); }}>
-          {f.hero ? <img src={f.hero.url} alt="" draggable={false} /> : (
-            <span className={styles.faceHeroEmpty}><ImagePlus size={22} aria-hidden /><span>Add pictures</span></span>
+          {/* R15.2 E7: nothing is ever drawn ON the picture (no tags / marks / chips over the face). The add affordance
+              is a visible strip UNDER the picture, inside the same button (D4: one face button). */}
+          {f.hero ? <span className={styles.faceHeroPic}><img src={f.hero.url} alt="" draggable={false} /></span> : (
+            <span className={styles.faceHeroEmpty}><ImagePlus size={22} aria-hidden /><span>Add pictures</span><span className={styles.faceDropHint}>or drop files here</span></span>
+          )}
+          {f.hero && (
+            <span className={styles.faceAddStrip} data-bible-add-strip>
+              <span className={styles.faceAddLine}><ImagePlus size={12} aria-hidden /> Add pictures</span>
+              <span className={styles.faceDropLine}>or drop files here</span>
+            </span>
           )}
         </button>
-        {f.hero && f.heroIsApproved && <span className={styles.heroChip} aria-hidden>Hero master</span>}
       </div>
       <div className={styles.faceInfo}>
         <strong className={styles.faceName} title={f.name || 'Unnamed character'}>{f.name || 'Unnamed character'}</strong>
+        {f.hero && f.heroIsApproved && (
+          <span className={styles.heroChipInline} data-bible-hero-approved title="This picture is the hero master: every board receives it first">
+            <Star size={11} aria-hidden fill="currentColor" /> Hero master
+          </span>
+        )}
         {f.height
           ? <span className={styles.heightChip} data-bible-height data-cm={bible.heightCm}>{f.height}</span>
           : <span className={styles.faceMuted}>Height not set</span>}

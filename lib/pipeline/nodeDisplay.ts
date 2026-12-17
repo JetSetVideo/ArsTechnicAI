@@ -9,6 +9,7 @@
 
 import type { PipelineNode, PipelineNodeDef } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { bibleOf } from '@/lib/bible/legacy';
 
 /** The one W10 Import node's kinds (Import lane fills detection; core fixes the vocabulary). */
 export type ImportKind = 'picture' | 'pictures' | 'video' | 'audio' | 'document' | '3d';
@@ -115,4 +116,47 @@ export function matchesNodeSearch(def: PipelineNodeDef, query: string): boolean 
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return searchText(def).includes(q);
+}
+
+// ── R15.2 CH-13: one name + a short id per card (card header, inspector header, Explorer row) ─────────────
+
+/**
+ * The name a card shows everywhere. A Character shows its bible name (the one the user edits in the Character panel;
+ * `params.name` and `node.title` are legacy mirrors), "Unnamed character" when empty. Other cards = `displayTitle`.
+ */
+export function cardName(node: Pick<PipelineNode, 'type' | 'title' | 'params'>): string {
+  if (node.type === 'character-profile') {
+    const name = (bibleOf(node).name ?? '').replace(/\s+/g, ' ').trim();
+    return name || 'Unnamed character';
+  }
+  return displayTitle(node);
+}
+
+/**
+ * A short, stable id for a card: "#" + the first 4 letters/digits of its id, upper-case, lengthened until no other
+ * id in `ids` shares the prefix ("#EBE7", "#EBE74"…). `ids` = every card id on the canvas (the card's own id may be in it).
+ */
+export function shortCardId(id: string, ids: Iterable<string> = []): string {
+  const clean = (s: string) => s.replace(/[^a-z0-9]/gi, '').toUpperCase();
+  const own = clean(id);
+  if (!own) return '#?';
+  const others = [...new Set([...ids].map(String).filter((o) => o !== id).map(clean))];
+  let n = Math.min(4, own.length);
+  while (n < own.length && others.some((o) => o.startsWith(own.slice(0, n)))) n += 1;
+  return `#${own.slice(0, n)}`;
+}
+
+/**
+ * R15.2 CH-9b: a Character card's subtitle = its STATUS only (the face already says what a Character is):
+ * "2 reference pictures · 1 voice sample", "No reference pictures yet", plus "1 picture waiting for the library" while
+ * wired data-URL pictures are not library files yet (never a silent "0 references"). Zero counts other than the
+ * references are dropped.
+ */
+export function characterStatus(bible: { refs?: unknown[]; voice?: { samples?: unknown[] } }, waiting = 0): string {
+  const refs = bible.refs?.length ?? 0;
+  const voices = bible.voice?.samples?.length ?? 0;
+  const parts = [refs ? `${refs} reference picture${refs === 1 ? '' : 's'}` : 'No reference pictures yet'];
+  if (voices) parts.push(`${voices} voice sample${voices === 1 ? '' : 's'}`);
+  if (waiting) parts.push(`${waiting} picture${waiting === 1 ? '' : 's'} waiting for the library`);
+  return parts.join(' · ');
 }

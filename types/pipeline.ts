@@ -296,6 +296,8 @@ export interface PipelineNode {
   /** Custom user-resized dimensions (scene px); omitted uses default card size. */
   width?: number;
   height?: number;
+  /** R15.2 SP-2: the free size before 'fit to content' (the header icon toggles back to it). */
+  sizeBeforeFit?: { width?: number; height?: number };
   /** Order inside its stage lane (vertical slot); irrelevant once `x`/`y` are set. */
   slot: number;
   /**

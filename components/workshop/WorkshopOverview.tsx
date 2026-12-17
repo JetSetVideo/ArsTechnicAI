@@ -371,10 +371,10 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
                   key={viewer.id}
                   className={`${styles.viewerTile} ${viewer.cooked ? styles.cooked : ''} ${viewer.selected ? styles.selected : ''}`}
                   style={{ width: grid.width, height: grid.height }}
-                  title={viewer.title}
+                  title={`Pinned result of ${viewer.title} — the newest picture of that card`}
                 >
                   <img src={viewer.image} alt="" style={{ opacity: Math.max(0.25, Math.min(1, viewerOpacity)) }} />
-                  <span className={styles.viewerLabel}>{viewer.title}</span>
+                  <span className={styles.viewerLabel}>Pinned · {viewer.title}</span>
                 </div>
               ))}
             </div>

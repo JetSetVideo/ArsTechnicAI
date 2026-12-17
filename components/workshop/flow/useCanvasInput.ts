@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { usePipelineStore, NODE_H, NODE_W } from '@/stores/pipelineStore';
-import { ingestImage } from '@/lib/pipeline/ingest';
+import { autoTitleFor, isAutoTitle, nodeKindFor } from '@/lib/import/importKinds';
+import { filesFromDrop, importInto, pictureVariantMeta, uploadImportPicture } from '../nodePanels/importFlow';
+import { mountLegacyPromotion } from '../import/promotePicture';
 import {
   BUTTON_ZOOM_STEP, DOUBLE_CLICK_SLOP_PX, KEY_PAN_STEP, clampDoubleClickMs, isDoubleClick, type ClickStamp,
 } from '@/lib/canvas/gestures';
@@ -119,91 +121,116 @@ export function canvasKeyHandler(
 }
 
 /** Import nodes that hold pictures: a picture dropped on one fills it. */
-const IMAGE_IMPORT_TYPES = new Set(['image-import', 'moodboard-import']);
+const IMAGE_IMPORT_TYPES = new Set(['import', 'image-import', 'moodboard-import']);
 
-const ingestMeta = (result: Awaited<ReturnType<typeof ingestImage>>) => ({
-  ingest: {
-    bytes: result.bytes, width: result.width, height: result.height,
-    downscaled: result.downscaled, metadataStripped: result.metadataStripped,
-    source: result.sourceKind, warnings: result.warnings,
-  },
-});
+// R15.2 CH-9c: legacy data-URL pictures already on a canvas are moved into the library once (after load / edits).
+mountLegacyPromotion();
+
+/** A dropped Explorer asset: a library file is used AS IS (no re-encode, no new file); anything else is uploaded. */
+type DropSource = { kind: 'library'; url: string; name: string } | { kind: 'upload'; src: string; name: string } | { kind: 'file'; file: File; name: string };
+
+/** Explorer drag payload → sources. Exported for tests. */
+export function explorerDropSources(json: string): DropSource[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json) as Record<string, unknown> | Record<string, unknown>[];
+    const out: DropSource[] = [];
+    for (const asset of Array.isArray(parsed) ? parsed : [parsed]) {
+      const name = typeof asset.name === 'string' && asset.name ? asset.name : 'Explorer asset';
+      const path = typeof asset.path === 'string' ? asset.path : '';
+      if (path.startsWith('/generated/')) { out.push({ kind: 'library', url: path.split('?')[0], name }); continue; }
+      const src = [asset.dataUrl, asset.thumbnail, path.startsWith('/') ? path : ''].find((x): x is string => typeof x === 'string' && !!x);
+      if (src) out.push({ kind: 'upload', src, name });
+    }
+    return out;
+  } catch { return []; /* not an asset payload */ }
+}
+
+/** Natural size of a library picture (best effort, 3 s). */
+function pictureSize(url: string): Promise<{ width?: number; height?: number }> {
+  return new Promise((ok) => {
+    const img = new Image();
+    const done = (r: { width?: number; height?: number }) => { clearTimeout(t); ok(r); };
+    const t = setTimeout(() => done({}), 3000);
+    img.onload = () => done({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
+    img.onerror = () => done({});
+    img.src = url;
+  });
+}
+
+/** Explorer sources → library pictures (library files as is; others uploaded once). Failures are skipped. */
+type LibraryPicture = { url: string; name: string; meta: Record<string, unknown> };
+async function libraryPictures(sources: DropSource[]): Promise<LibraryPicture[]> {
+  const projectId = usePipelineStore.getState().currentProjectId ?? undefined;
+  const out = await Promise.all(sources.map(async (s): Promise<LibraryPicture | null> => {
+    try {
+      if (s.kind === 'library') {
+        const size = await pictureSize(s.url);
+        return { url: s.url, name: s.name, meta: { imported: true, name: s.name, path: s.url, sourceKind: 'explorer', ...size } };
+      }
+      const file = s.kind === 'file' ? s.file : await fetch(s.src).then((r) => r.blob()).then((b) => new File([b], s.name, { type: b.type }));
+      if (s.kind === 'upload' && !file.type.startsWith('image/')) return null;
+      const pic = await uploadImportPicture(file, projectId);
+      return { url: pic.url, name: pic.name || s.name, meta: { ...pictureVariantMeta(pic), sourceKind: 'explorer' } };
+    } catch { return null; }
+  }));
+  return out.filter((x): x is LibraryPicture => !!x);
+}
+
+/** Add library pictures to a card (first source in front) and, for the unified Import, set its kind + title. */
+function addLibraryPictures(nodeId: string, pics: LibraryPicture[]): void {
+  const st = () => usePipelineStore.getState();
+  for (const p of [...pics].reverse()) st().addVariant(nodeId, { label: p.name, image: p.url, meta: p.meta });
+  const node = st().nodes.find((n) => n.id === nodeId);
+  if (!node || !pics.length) return;
+  if (node.type !== 'import') { st().setParam(nodeId, 'file', pics[0].url); return; }
+  const title = autoTitleFor('picture', node.variants);
+  const keep = !isAutoTitle(node.title, node.params);
+  if (!keep) st().renameNode(nodeId, title);
+  st().retypeNode(nodeId, { kind: nodeKindFor('picture', node.variants.length), autoTitle: keep ? node.params.autoTitle : title });
+}
 
 /**
- * Explorer / OS drag-and-drop → a free picture. It joins a lane only when
- * released on one, or onto another picture (that opens the moodboard).
+ * Explorer / OS drag-and-drop → library pictures, never data URLs (R15.2 E3). Released on an Import card, the
+ * pictures land in it; elsewhere ONE unified Import card is made at the drop point (files of other kinds get their
+ * own cards, grouped — the Import card's own rules, importFlow.ts `importInto`).
  */
 export function useCanvasDrop(toScene: (clientX: number, clientY: number) => { x: number; y: number }) {
   return useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
     const pos = toScene(e.clientX, e.clientY);
-    const { addNode, addVariant } = usePipelineStore.getState();
-
-    const sources: { src: string; name: string; kind: 'explorer' | 'file' }[] = [];
-    const json = e.dataTransfer.getData('application/json');
-    if (json) {
-      try {
-        const parsed = JSON.parse(json) as
-          | { name?: string; dataUrl?: string; thumbnail?: string; path?: string; type?: string }
-          | { name?: string; dataUrl?: string; thumbnail?: string; path?: string; type?: string }[];
-        const assets = Array.isArray(parsed) ? parsed : [parsed];
-        for (const asset of assets) {
-          const src = asset.dataUrl || asset.thumbnail || (asset.path?.startsWith('/') ? asset.path : '');
-          if (src) sources.push({ src, name: asset.name ?? 'Explorer asset', kind: 'explorer' });
-        }
-      } catch { /* not an asset payload */ }
-    }
-    // Read all dropped files concurrently (each FileReader read is already async).
-    const imageFiles = Array.from(e.dataTransfer.files ?? []).filter((f) => f.type.startsWith('image/'));
-    const fileSources = await Promise.all(imageFiles.map((file) =>
-      new Promise<{ src: string; name: string; kind: 'file' }>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ src: reader.result as string, name: file.name, kind: 'file' });
-        reader.readAsDataURL(file);
-      })
-    ));
-    sources.push(...fileSources);
-    if (sources.length === 0) return;
-
-    // Dropped ON an image import node (Import Image, Import References): the pictures land in
-    // that node as versions, instead of spawning new free nodes beside it.
+    // Read everything the drag carries BEFORE the first await (the DataTransfer empties after the event).
+    const explorer = explorerDropSources(e.dataTransfer.getData('application/json'));
+    const picked = filesFromDrop(e.dataTransfer);
     const card = (e.target as Element | null)?.closest?.<HTMLElement>('[data-node][data-node-id]');
-    const target = card ? usePipelineStore.getState().nodes.find((n) => n.id === card.dataset.nodeId) : undefined;
+    const { files, folder } = await picked;
+    if (explorer.length === 0 && files.length === 0) return;
+
+    const st = () => usePipelineStore.getState();
+    const target = card ? st().nodes.find((n) => n.id === card.dataset.nodeId) : undefined;
     if (target && IMAGE_IMPORT_TYPES.has(target.type)) {
-      for (const source of sources) {
-        try {
-          const result = await ingestImage(source.src, { name: source.name, sourceKind: source.kind });
-          addVariant(target.id, { label: source.name, image: result.dataUrl, meta: ingestMeta(result) });
-          usePipelineStore.getState().setParam(target.id, 'file', result.dataUrl);
-        } catch { /* unreadable picture: the node keeps what it had */ }
+      if (explorer.length) addLibraryPictures(target.id, await libraryPictures(explorer));
+      if (files.length) {
+        if (target.type === 'import') await importInto(target.id, files, { folder });
+        else {
+          const pics = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|heic|tiff?|bmp)$/i.test(f.name));
+          addLibraryPictures(target.id, await libraryPictures(pics.map((f) => ({ kind: 'file' as const, file: f.file, name: f.name }))));
+        }
       }
-      usePipelineStore.getState().select(target.id);
+      st().select(target.id);
       return;
     }
 
-    // Create+slot every node up front (synchronous, order-sensitive), then ingest concurrently.
-    const created: { nodeId: string; source: (typeof sources)[number] }[] = [];
-    sources.forEach((source, index) => {
-      const node = addNode('image-import');
-      if (!node) return;
-      usePipelineStore.getState().renameNode(node.id, source.name.replace(/\.[a-z0-9]+$/i, ''));
-      usePipelineStore.getState().placeFree(
-        node.id,
-        pos.x - NODE_W / 2 + index * (NODE_W + 24),
-        pos.y - NODE_H / 2,
-      );
-      settleNode(node.id);
-      created.push({ nodeId: node.id, source });
-    });
-
-    await Promise.all(created.map(async ({ nodeId, source }) => {
-      try {
-        const result = await ingestImage(source.src, { name: source.name, sourceKind: source.kind });
-        addVariant(nodeId, { label: source.name, image: result.dataUrl, meta: ingestMeta(result) });
-        usePipelineStore.getState().setParam(nodeId, 'file', result.dataUrl);
-      } catch {
-        usePipelineStore.getState().removeNode(nodeId);
-      }
-    }));
+    // Library pictures are resolved first, so an Explorer drop is ONE undo step (card + its pictures).
+    const pics = explorer.length ? await libraryPictures(explorer) : [];
+    if (!pics.length && !files.length) return;
+    const node = st().addNode('import', { at: { x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 } });
+    if (!node) return;
+    settleNode(node.id);
+    if (pics.length) addLibraryPictures(node.id, pics);
+    if (files.length) await importInto(node.id, files, { folder });
+    const after = st().nodes.find((n) => n.id === node.id);
+    if (after && after.variants.length === 0) st().removeNode(node.id);
+    else st().select(node.id);
   }, [toScene]);
 }

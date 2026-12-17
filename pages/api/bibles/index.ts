@@ -1,7 +1,11 @@
 /**
  * R14 lane STUDIO-BRIDGE — saved Character Bibles as files (CB-12).
  * GET  /api/bibles          → { bibles: SavedBibleSummary[] } (this owner's only, newest first)
- * POST /api/bibles          { bible, name?, studio?, id? } → { id, file, name }
+ * GET  /api/bibles?projectId=<p> → { bibles, library, project, others } (R15.2 CH-12: `bibles` = the union, kept for
+ *   old callers; `library` = app-wide, `project` = saved in <p>, `others` = saved in other projects, with projectName)
+ * POST /api/bibles          { bible, name?, studio?, id?, scope?, projectId? } → { id, file, name, scope, projectId? }
+ *   scope 'project' needs a project of this workspace (`projectId`, else `x-ars-project`); an update keeps its scope
+ *   unless `scope` is sent. Absent scope on a new save = the library (Home Asset Creator, as before).
  *   Writes public/generated/bible-<slug>-<id>.json. Pictures / voices must already be library files (/generated/…),
  *   so the bible is small; a data URL or a path is refused (422, names listed). `id` of another owner → 403.
  *   `x-ars-project` adds the usual owner sidecar (the project it was saved from) — the bible stays loadable anywhere.
@@ -16,7 +20,7 @@ import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage
 import { normalizeBible } from '@/lib/bible';
 import {
   SAVED_BIBLE_VERSION, bibleFileProblems, bibleFiles, isSavedBibleId, newSavedBibleId, parseSavedBible, savedBibleFileName,
-  savedBibleIdOf, summaryOf, type SavedBible,
+  savedBibleIdOf, scopeOf, splitSaved, summaryOf, type BibleScope, type SavedBible,
 } from '@/lib/assets/bibleFiles';
 
 export const config = { api: { bodyParser: { sizeLimit: '2mb' } } };
@@ -61,12 +65,31 @@ export async function knownProjectId(header: unknown): Promise<string | null> {
   return (await fs.stat(draft).then(() => true).catch(() => false)) ? project : null;
 }
 
+/** A project's name from its draft (regex on the head of the file, no full parse); 'another project' when unknown. */
+export async function projectNameOf(projectId: string): Promise<string> {
+  const project = cleanProjectId(projectId);
+  if (!project) return 'another project';
+  const raw = await fs.readFile(path.join(process.cwd(), '.ars-data', `pipeline-${project}-draft.json`), 'utf8').catch(() => '');
+  const m = /"projectName"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(raw);
+  let name = '';
+  try { name = m ? (JSON.parse(`"${m[1]}"`) as string) : ''; } catch { name = ''; }
+  return name.trim() || (raw ? 'Untitled project' : 'another project');
+}
+
 async function handler(req: NextApiRequest, res: NextApiResponse, principal: Principal) {
   const owner = ownerKey(principal);
   if (req.method === 'GET') {
     const mine = (await readSavedBibles()).filter((x) => x.saved.owner === owner).map((x) => summaryOf(x.saved));
     mine.sort((a, b) => b.savedAt - a.savedAt);
-    return res.status(200).json({ bibles: mine });
+    const rawProject = Array.isArray(req.query?.projectId) ? req.query.projectId[0] : req.query?.projectId;
+    if (rawProject === undefined) return res.status(200).json({ bibles: mine });
+    const projectId = cleanProjectId(rawProject);
+    const split = splitSaved(mine, projectId);
+    // Other projects' rows say where they are saved ("in Holiday"); the name comes from that project's draft.
+    const names = new Map<string, string>();
+    for (const row of split.others) if (row.projectId && !names.has(row.projectId)) names.set(row.projectId, await projectNameOf(row.projectId));
+    const others = split.others.map((row) => ({ ...row, projectName: names.get(row.projectId!) ?? 'another project' }));
+    return res.status(200).json({ bibles: mine, library: split.library, project: split.project, others });
   }
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST');
@@ -85,10 +108,24 @@ async function handler(req: NextApiRequest, res: NextApiResponse, principal: Pri
   const previous = isSavedBibleId(body.id) ? await findSavedBible(body.id) : null;
   if (previous && previous.saved.owner !== owner) return res.status(403).json({ error: 'This saved bible belongs to someone else' });
   const id = previous?.saved.id ?? (isSavedBibleId(body.id) ? body.id : newSavedBibleId());
+  // R15.2 CH-12: where it is saved. 'project' needs a project of THIS workspace (its draft exists).
+  if (body.scope !== undefined && body.scope !== 'project' && body.scope !== 'library') return res.status(400).json({ error: 'Invalid scope' });
+  let where: { scope: BibleScope; projectId?: string } = previous ? scopeOf(previous.saved) : { scope: 'library' };
+  if (body.scope === 'library') where = { scope: 'library' };
+  if (body.scope === 'project') {
+    const target = await knownProjectId(body.projectId ?? req.headers['x-ars-project']);
+    if (!target) return res.status(400).json({ error: 'Open a saved project first: this project has no saved draft yet' });
+    where = { scope: 'project', projectId: target };
+  }
+  // The file never names its own id: the copy stays a plain bible when placed elsewhere.
+  const fileBible: typeof bible = { ...bible };
+  delete fileBible.savedId;
   const file = savedBibleFileName(name, id);
   const saved: SavedBible = {
-    v: SAVED_BIBLE_VERSION, id, name, owner, savedAt: Date.now(), bible,
+    v: SAVED_BIBLE_VERSION, id, name, owner, savedAt: Date.now(), bible: fileBible,
     ...(body.studio && typeof body.studio === 'object' ? { studio: body.studio as Record<string, unknown> } : {}),
+    // (an update without a studio record drops the old one: the Home studio would restore stale fields over the bible)
+    ...(where.scope === 'project' ? where : {}),
   };
   const dir = generatedDir();
   await fs.mkdir(dir, { recursive: true });
@@ -105,7 +142,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse, principal: Pri
   // BRK-06: the owner sidecar names a project of THIS workspace only (its draft exists), never any header value.
   const project = await knownProjectId(req.headers['x-ars-project']);
   if (project) await fs.writeFile(path.join(dir, ownerSidecarName(file)), JSON.stringify(makeOwnerRecord(project)), { flag: 'w' }).catch(() => {});
-  return res.status(200).json({ id, file, name });
+  return res.status(200).json({ id, file, name, ...where });
 }
 
 export default withPrincipal(handler, { allowLocal: true });

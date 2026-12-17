@@ -19,6 +19,8 @@ interface CommitTextProps {
   data?: Record<string, string | number>;
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
   className?: string;
+  /** Screen-reader name when the visible label is short ("Colour code" → "Eyes colour code"). */
+  ariaLabel?: string;
 }
 
 /**
@@ -26,7 +28,7 @@ interface CommitTextProps {
  * Commits go to the card the field was opened for: the panel is keyed by node id (NodeInspector), and a field that
  * unmounts dirty (the user picked another card mid-typing) commits its draft to its own card (ADVOCATE-07).
  */
-export function CommitText({ label, value, onCommit, placeholder, area, rows = 2, hint, data, inputMode, className }: CommitTextProps) {
+export function CommitText({ label, value, onCommit, placeholder, area, rows = 2, hint, data, inputMode, className, ariaLabel }: CommitTextProps) {
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState<string | null>(null);
   const live = useRef({ draft, value, onCommit, committed: value });
@@ -62,7 +64,7 @@ export function CommitText({ label, value, onCommit, placeholder, area, rows = 2
   };
   const dataAttrs = Object.fromEntries(Object.entries(data ?? {}).map(([k, v]) => [`data-${k}`, String(v)]));
   const common = {
-    value: draft, placeholder, onKeyDown, 'aria-label': label,
+    value: draft, placeholder, onKeyDown, 'aria-label': ariaLabel ?? label,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setDraft(e.target.value); if (error) setError(null); },
     onBlur: commit,
     'aria-invalid': error ? true : undefined,

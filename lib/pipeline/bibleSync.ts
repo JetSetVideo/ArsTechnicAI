@@ -21,16 +21,22 @@ interface GraphStore<S extends GraphSlice> {
 /** Wired items a Character did not take, per Character id (STW-03 / STW-09: shown, never silent). */
 export type RefusedByCharacter = Map<string, { name: string; refused: string[] }>;
 
-/** Nodes with every wired bible consistent (SAME array when nothing changes). `refused` collects what was not taken. */
-export function consistentBibleNodes(nodes: PipelineNode[], edges: PipelineEdge[], newId: () => string, refused?: RefusedByCharacter): PipelineNode[] {
+/**
+ * Nodes with every wired bible consistent (SAME array when nothing changes). `refused` collects what was not taken;
+ * `waiting` (R15.2 CH-9c) the wired data-URL pictures not stored YET — the workshop's promoter
+ * (components/workshop/import/promotePicture.ts) moves them into the library, then this sync adds / follows the ref.
+ * They are never toasted as refusals: only a failed upload is told (by the promoter).
+ */
+export function consistentBibleNodes(nodes: PipelineNode[], edges: PipelineEdge[], newId: () => string, refused?: RefusedByCharacter, waiting?: Map<string, string[]>): PipelineNode[] {
   let changed = false;
   const next = nodes.map((n) => {
     if (n.type !== BIBLE_NODE_TYPE) return n;
     const stored = hasStoredBible(n) ? bibleOf(n) : undefined;
     if (!hasWiredBible(n.id, stored, edges)) return n;
     const bible = bibleOf(n);
-    const { bible: out, refused: notTaken } = reconcileWiredOutcome(bible, wiredBibleInputs(n.id, nodes, edges));
+    const { bible: out, refused: notTaken, waiting: notYet } = reconcileWiredOutcome(bible, wiredBibleInputs(n.id, nodes, edges));
     if (notTaken.length) refused?.set(n.id, { name: bible.name.trim() || n.title || 'Character', refused: notTaken });
+    if (notYet.length) waiting?.set(n.id, notYet);
     if (out === bible) return n;
     changed = true;
     return withCharacterVersion(withBible(n, out), newId);

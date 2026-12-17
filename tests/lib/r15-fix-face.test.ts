@@ -180,7 +180,9 @@ describe('Card face (ADV-05 / ADV-08 / ADV-09 / ADV-12 / CH-1)', () => {
     expect(card).not.toMatch(/\n\s*<span className="sr-only">\{` — \$\{sub\.title\}`\}<\/span>/);
   });
   it('ADV-09: "+1 input" singular', () => {
-    expect(card).toMatch(/`\$\{row\.label\} input\$\{row\.hidden\.length === 1 \? '' : 's'\}`/);
+    // R15.2 CARD2 (E7): the slot's one text moved to the pure addSlotText (lib/pipeline/adaptivePorts.ts, singular
+    // tested in r152-card.test.ts); the card must use it and never build "+N inputs" itself.
+    expect(card).toMatch(/addSlotText\(row, collapse\)/);
     expect(card).not.toMatch(/`\$\{row\.label\} inputs`/);
   });
   it('ADV-05: the versions badge moves to the top-right when the version strip shows', () => {
