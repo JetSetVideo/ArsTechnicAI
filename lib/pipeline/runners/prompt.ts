@@ -107,7 +107,10 @@ export async function runPromptWriting(ctx: RunContext, fetchImpl: typeof fetch 
 
 registerRunner('prompt', (ctx) => runPromptWriting(ctx), {
   // Run pipeline lists a writing Prompt that cannot run yet (e.g. Continue/Refine with no text) as "Set up", never sends it.
-  blocker: (node, nodes, edges) => { const req = writingRequest(node, nodes, edges); return 'blocker' in req ? req.blocker : undefined; },
+  blocker: (node, nodes, edges, q) => {
+    if (q?.upstreamChanges) return undefined; // the upstream run may give it text
+    const req = writingRequest(node, nodes, edges); return 'blocker' in req ? req.blocker : undefined;
+  },
 });
 
 export interface ImproveInput {

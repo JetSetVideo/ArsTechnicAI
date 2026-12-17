@@ -13,5 +13,9 @@ import './GeneratePanel';
 import './CharacterPanel';
 // R13 (stub by lane core; lane UI fills it)
 import './FilmPanel';
+// R14 (stubs by lane core; BIBLE-PANEL / SHEET+STYLE fill them) — after CharacterPanel: re-registers character-profile
+import './CharacterBiblePanel';
+import './StyleDnaPanel';
+import '../voice/DialoguePanel';
 
 export { nodePanelFor } from './registry';

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, AlertCircle, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import { useToastStore, type Toast as ToastType, type ToastType as ToastVariant } from '@/stores';
 import styles from './Toast.module.css';
@@ -93,13 +93,37 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onRemove }) => {
   );
 };
 
+/**
+ * R14 FIX STUDIO (ADVOCATE-01/08): is the pointer over a toast's BODY (not its own buttons)? Then the click goes
+ * through to the control underneath (toasts are pointer-events none) and the stack fades so that control shows.
+ */
+export function pointerUnderToast(point: { x: number; y: number }, toasts: readonly DOMRectReadOnly[], buttons: readonly DOMRectReadOnly[]): boolean {
+  const inside = (r: DOMRectReadOnly) => point.x >= r.left && point.x <= r.right && point.y >= r.top && point.y <= r.bottom;
+  return toasts.some(inside) && !buttons.some(inside);
+}
+
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [under, setUnder] = useState(false);
+  const hasToasts = toasts.length > 0;
 
-  if (toasts.length === 0) return null;
+  useEffect(() => {
+    if (!hasToasts) { setUnder(false); return; }
+    const onMove = (e: PointerEvent) => {
+      const box = containerRef.current;
+      if (!box) return;
+      const rects = (sel: string) => Array.from(box.querySelectorAll(sel)).map((el) => el.getBoundingClientRect());
+      setUnder(pointerUnderToast({ x: e.clientX, y: e.clientY }, rects(`.${styles.toast}`), rects('button')));
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onMove);
+  }, [hasToasts]);
+
+  if (!hasToasts) return null;
 
   return (
-    <div className={styles.container} aria-label="Notifications">
+    <div ref={containerRef} className={styles.container} aria-label="Notifications" data-under={under ? '1' : undefined} data-toasts>
       {toasts.map((toast) => (
         <ToastItem
           key={toast.id}

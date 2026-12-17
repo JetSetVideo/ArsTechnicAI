@@ -5,13 +5,14 @@
 // (`from` = the wired picture, and the wired mask when there is one). Results mirror the
 // inspector tab's store action nb3Run: a layer split is ONE version (layer 0 = picture, the rest
 // = full-canvas image layers), a cut-out returns one version per object, Depth & Maps one per map.
-import { registerRunner, type LineageRef, type NodeRunner, type RunContext } from '@/lib/pipeline/runners';
+import { registerRunner, type LineageRef, type NodeRunner, type RunContext, type RunInput } from '@/lib/pipeline/runners';
 import { asDataUrl, createLayer } from '@/lib/pipeline/layers';
 import { buildBaseAndMask, callNb3, maskToCanvas, pictureSize } from '@/lib/nb3/client';
 import { MASK_PARAMS, NB3_NODE_TYPES, maskStatus, planNb3Node, type Nb3Call } from '@/lib/nb3/nodeOps';
 import { legacyColorGradePrompt, modeOf } from '@/lib/nb3/editModes';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
+import { BIBLE_NODE_TYPE, bibleFor, type BibleRequest, type LabelledRef } from '@/lib/bible';
 
 export interface Nb3RunnerDeps {
   call: typeof callNb3;
@@ -31,6 +32,71 @@ export const defaultNb3Deps: Nb3RunnerDeps = {
   },
   toDataUrl: (src) => asDataUrl(src),
   measure: (src) => pictureSize(src),
+};
+
+// ── R14 CONSUMERS: the wired cast (CB-03) — shared by Edit "Character & expression", Camera Angle and Light Room ──
+
+/** Nano Banana 3 takes at most 12 reference pictures after the source (lib/nb3/ops validateOp). */
+export const NB3_MAX_REFS = 12;
+/** A ref label stays under validateOp's 120 characters. */
+const shortLabel = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 110);
+
+export interface CastRef { url: string; label: string; nodeId: string; variantId: string; port: string; hero: boolean }
+export interface CastMember { nodeId: string; variantId: string; name: string; prompt: string; refs: LabelledRef[] }
+export interface Cast {
+  members: CastMember[];
+  /** Every member's labelled references in send order ("Reference n — {name} {tag}", numbered across the cast). */
+  refs: CastRef[];
+  /** One bible prompt per member ("Character: Mara Voss, 20 years old… Identity lock (never change): …"). */
+  text: string;
+  names: string[];
+}
+
+export const EMPTY_CAST: Cast = { members: [], refs: [], text: '', names: [] };
+
+/**
+ * The Character Bibles wired into `port` (one member per card, wire order) via `bibleFor`: compiled phrases + labelled
+ * references, `budget` pictures shared out evenly (hero masters first). `request` may differ per member.
+ */
+export function castFrom(
+  inputs: RunInput[] | undefined, port: string,
+  opts: { budget: number; request?: BibleRequest | ((nodeId: string) => BibleRequest) },
+): Cast {
+  const sources: RunInput[] = [];
+  for (const i of inputs ?? []) {
+    if (i.port === port && i.source.type === BIBLE_NODE_TYPE && !sources.some((x) => x.source.id === i.source.id)) sources.push(i);
+  }
+  if (!sources.length) return EMPTY_CAST;
+  const budget = Math.max(0, Math.floor(opts.budget));
+  const base = Math.floor(budget / sources.length);
+  const extra = budget % sources.length;
+  const members: CastMember[] = [];
+  const refs: CastRef[] = [];
+  sources.forEach((i, k) => {
+    const req = typeof opts.request === 'function' ? opts.request(i.source.id) : opts.request ?? {};
+    const r = bibleFor(i.source, { model: 'nb3', ...req, budget: base + (k < extra ? 1 : 0) }, { start: refs.length + 1 });
+    const variantId = i.variant?.id ?? '';
+    members.push({ nodeId: i.source.id, variantId, name: r.name.trim() || i.source.title, prompt: r.prompt, refs: r.refs });
+    for (const l of r.refs) refs.push({ url: l.url, label: shortLabel(l.label), nodeId: i.source.id, variantId, port, hero: l.hero });
+  });
+  return { members, refs, text: members.map((m) => m.prompt).filter(Boolean).join(' '), names: members.map((m) => m.name) };
+}
+
+/** The sentence every cast-aware edit ends with (identity kept from the references). */
+export const castKeepSentence = (cast: Cast): string => (cast.refs.length
+  ? `Keep ${cast.names.length === 1 ? `${cast.names[0]}'s face` : 'each character\'s face'} exactly as in the character references.`
+  : '');
+
+/** Cast refs → the `refs` body of /api/nb3/run (data URLs, labelled). */
+export async function castRefBodies(cast: Cast, toDataUrl: (src: string) => Promise<string>, room = NB3_MAX_REFS): Promise<{ src: string; label: string }[]> {
+  return Promise.all(cast.refs.slice(0, Math.max(0, room)).map(async (r) => ({ src: await toDataUrl(r.url), label: r.label })));
+}
+
+/** Lineage of the cast pictures actually sent. */
+export const castLineage = (cast: Cast, room = NB3_MAX_REFS): LineageRef[] => {
+  const out: LineageRef[] = [];
+  for (const m of cast.members) if (cast.refs.slice(0, room).some((r) => r.nodeId === m.nodeId)) out.push({ nodeId: m.nodeId, variantId: m.variantId, port: cast.refs[0].port });
+  return out;
 };
 
 export const STALE_MASK_ERROR = 'Mask is for a different picture — repaint it (Paint mask) or clear it.';
@@ -97,7 +163,11 @@ export function makeNb3Runner(type: string, deps: Nb3RunnerDeps = defaultNb3Deps
       if (m) { width = m.w; height = m.h; }
     }
     const legacyPrompt = type === 'color-grade' ? legacyColorGradePrompt(params, ctx.texts) : undefined;
-    const plan = planNb3Node(type, params, { hasPicture: !!pic, hasMask, wiredPrompt: ctx.texts.prompt, width, height, legacyPrompt });
+    // R14 (CB-03): Edit "Character & expression" reads the wired bibles — names, identity lock, labelled refs.
+    const cast = type === 'edit-character' ? castFrom(ctx.inputs, 'characters', { budget: NB3_MAX_REFS }) : EMPTY_CAST;
+    const who = typeof params.who === 'string' ? params.who.trim() : '';
+    const planParams = cast.members.length && (!who || who === 'the main character') ? { ...params, who: cast.names.join(' and ') } : params;
+    const plan = planNb3Node(type, planParams, { hasPicture: !!pic, hasMask, wiredPrompt: ctx.texts.prompt, width, height, legacyPrompt });
     if (!plan.ok) throw new Error(plan.error);
     if (!ctx.apiKey) throw new Error('Add your Google API key in Settings → AI Provider first.');
 
@@ -106,12 +176,15 @@ export function makeNb3Runner(type: string, deps: Nb3RunnerDeps = defaultNb3Deps
     if (wiredMask) from.push({ nodeId: wiredMask.nodeId, variantId: wiredMask.variantId, port: 'mask' });
     for (const p of ctx.pictures) if (p.port !== 'image' && p.port !== 'mask') from.push({ nodeId: p.nodeId, variantId: p.variantId, port: p.port });
     const title = pic?.title ?? 'Picture';
+    const castRefs = cast.refs.length ? await castRefBodies(cast, deps.toDataUrl) : [];
+    const castText = [cast.text, castKeepSentence(cast)].filter(Boolean).join(' ');
 
     let made = 0;
     for (let i = 0; i < plan.calls.length; i += 1) {
       if (i > 0 && ctx.stopped()) break;
       ctx.progress(i / plan.calls.length);
-      const call = plan.calls[i];
+      const planned = plan.calls[i];
+      const call = castText && planned.op.prompt ? { ...planned, op: { ...planned.op, prompt: `${planned.op.prompt} ${castText}` } } : planned;
       let image: string | undefined;
       let mask: string | undefined;
       if (call.useMask && pic) {
@@ -123,7 +196,7 @@ export function makeNb3Runner(type: string, deps: Nb3RunnerDeps = defaultNb3Deps
       } else if (!call.noImage && pic) {
         image = await deps.toDataUrl(pic.src);
       }
-      const result = await deps.call({ apiKey: ctx.apiKey, op: call.op, ...(image ? { image } : {}), ...(mask ? { mask } : {}) });
+      const result = await deps.call({ apiKey: ctx.apiKey, op: call.op, ...(image ? { image } : {}), ...(mask ? { mask } : {}), ...(castRefs.length ? { refs: castRefs } : {}) });
       made += addResult(ctx, type, call, result, from, title);
     }
     ctx.progress(1);

@@ -31,9 +31,39 @@ export interface FilmRenderOptions {
   size: FilmRenderSize;
   fps: number;
   outPath: string;
-  /** Optional soundtrack (muxed, cut to the film length). */
+  /** Optional soundtrack (muxed, cut to the film length). Legacy R13 `mix`: padded/cut only, never re-levelled. */
   audioPath?: string;
+  /**
+   * R14 (lane VOICE): several audio tracks (Film `mix` wires) — placed by `placeFilmAudio` (lines one after another,
+   * beds under from 0 s), mixed (amix, per-track gain), normalised to −16 LUFS, padded/cut to the film length.
+   * Wins over `audioPath`.
+   */
+  audioTracks?: FilmAudioTrack[];
+  /** R14 FIX (ADVOCATE-22): hold the last picture until the placed audio ends instead of cutting the audio. */
+  holdForAudio?: boolean;
 }
+
+/**
+ * How a track sits in the film (R14 FIX BRK-11, rule shown in the export UI):
+ *   • `line` — a spoken line (Dialogue / VO): lines play ONE AFTER ANOTHER in wire order, FILM_LINE_GAP_SEC apart,
+ *     from 0 s (or from their own `startSec`, the next line continuing after it);
+ *   • `bed`  — music / imported audio: plays UNDER from `startSec` (default 0 s), FILM_BED_UNDER_DB lower while lines
+ *     exist unless the track sets its own gain.
+ */
+export type FilmAudioRole = 'line' | 'bed';
+
+/** One audio track of a film export (a file the route resolved; `durationSec` probed by the route). */
+export interface FilmAudioTrack { path: string; gainDb?: number; label?: string; role?: FilmAudioRole; startSec?: number; durationSec?: number }
+
+/** Silence between two consecutive spoken lines. */
+export const FILM_LINE_GAP_SEC = 0.3;
+/** Level of music/imported audio under spoken lines (when the track sets no gain of its own). */
+export const FILM_BED_UNDER_DB = -12;
+
+/** Loudness of the exported soundtrack (dialogue standard, like the voice files). */
+export const FILM_MIX_LUFS = -16;
+/** Most audio tracks one export mixes. */
+export const MAX_FILM_MIXES = 8;
 
 export interface FilmDegraded { index: number; label?: string; transition: string }
 
@@ -47,6 +77,34 @@ export interface FilmRenderPlan {
   /** Applied transitions: out of clip `index`, `frames` long, xfade name. */
   transitions: { index: number; frames: number; xfade: string }[];
   degraded: FilmDegraded[];
+  /** R14 FIX: where each audio track starts (s), in track order. */
+  audioStarts: number[];
+  /** End of the last placed audio track (s); 0 without audio or when durations are unknown. */
+  audioSec: number;
+  /** Seconds of audio cut off at the film end (0 = nothing cut). */
+  audioCutSec: number;
+  /** Frames added after the last clip to hold it until the audio ends (`holdForAudio`). */
+  heldFrames: number;
+}
+
+/**
+ * Pure placement of audio tracks on the film clock (BRK-11). Lines in order, each after the previous line's end + gap
+ * (a line with an unknown duration counts as 0 s); beds at their `startSec` (default 0). Returns start seconds.
+ */
+export function placeFilmAudio(tracks: Pick<FilmAudioTrack, 'role' | 'startSec' | 'durationSec'>[], gapSec = FILM_LINE_GAP_SEC): number[] {
+  let next = 0;
+  return tracks.map((t) => {
+    const own = Number.isFinite(t.startSec) && (t.startSec as number) >= 0 ? (t.startSec as number) : undefined;
+    if ((t.role ?? 'bed') === 'bed') return own ?? 0;
+    const start = own ?? next;
+    next = Math.round((start + (Number.isFinite(t.durationSec) && (t.durationSec as number) > 0 ? (t.durationSec as number) : 0) + gapSec) * 1000) / 1000;
+    return start;
+  });
+}
+
+/** End (s) of the placed audio: max start + duration over tracks with a known duration. */
+export function placedAudioEnd(tracks: Pick<FilmAudioTrack, 'role' | 'startSec' | 'durationSec'>[], starts = placeFilmAudio(tracks)): number {
+  return tracks.reduce((end, t, k) => (Number.isFinite(t.durationSec) && (t.durationSec as number) > 0 ? Math.max(end, starts[k] + (t.durationSec as number)) : end), 0);
 }
 
 export const DEFAULT_TRANSITION_SEC = 0.5;
@@ -166,7 +224,12 @@ export function buildFilmRender(opts: FilmRenderOptions): FilmRenderPlan {
   const { clips, size: { width: W, height: H }, fps, outPath } = opts;
   if (clips.length === 0) throw new Error('A film needs at least one clip.');
   const frames = clips.map((c) => Math.max(1, Math.round(c.sec * fps)));
-  const totalFrames = frames.reduce((a, b) => a + b, 0);
+  const cutFrames = frames.reduce((a, b) => a + b, 0);
+  const mixTracks = opts.audioTracks?.length ? opts.audioTracks.slice(0, MAX_FILM_MIXES) : [];
+  const audioStarts = placeFilmAudio(mixTracks);
+  const audioSec = placedAudioEnd(mixTracks, audioStarts);
+  const heldFrames = opts.holdForAudio ? Math.max(0, Math.ceil(audioSec * fps - 1e-6) - cutFrames) : 0;
+  const totalFrames = cutFrames + heldFrames;
 
   // Transition OUT of clip i (none after the last clip).
   const degraded: FilmDegraded[] = [];
@@ -226,20 +289,80 @@ export function buildFilmRender(opts: FilmRenderOptions): FilmRenderPlan {
     cur = label;
     doneF += runs[r].reduce((a, i) => a + frames[i], 0);
   }
-  chains.push(`[${cur}]trim=end_frame=${totalFrames},setpts=PTS-STARTPTS[vout]`);
-  if (opts.audioPath) {
-    args.push('-i', opts.audioPath);
-    chains.push(`[${clips.length}:a:0]apad,atrim=end=${sec(totalFrames, fps)},asetpts=PTS-STARTPTS[aout]`);
-  }
+  chains.push(`[${cur}]${heldFrames ? `tpad=stop_mode=clone:stop=${heldFrames},` : ''}trim=end_frame=${totalFrames},setpts=PTS-STARTPTS[vout]`);
+  const tracks = mixTracks.length ? mixTracks : opts.audioPath ? [{ path: opts.audioPath }] : [];
+  if (tracks.length) chains.push(...audioChains(tracks, audioStarts, clips.length, sec(totalFrames, fps), (p) => args.push('-i', p), mixTracks.length > 0));
   const filtergraph = chains.join(';');
 
   args.push('-filter_complex', filtergraph, '-map', '[vout]');
-  if (opts.audioPath) args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '160k');
+  if (tracks.length) args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '160k');
   else args.push('-an');
   args.push(
     '-r', String(fps), '-frames:v', String(totalFrames),
     '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     outPath,
   );
-  return { args, filtergraph, frames, totalFrames, expectedSec: totalFrames / fps, transitions, degraded };
+  const audioCutSec = Math.max(0, Math.round((audioSec - totalFrames / fps) * 1000) / 1000);
+  return { args, filtergraph, frames, totalFrames, expectedSec: totalFrames / fps, transitions, degraded, audioStarts, audioSec, audioCutSec, heldFrames };
+}
+
+/**
+ * Audio part of the filtergraph. Legacy single `audioPath`: padded/cut only (R13 behaviour). Tracks (R14): each
+ * resampled to 48 kHz stereo with its gain (beds under lines: FILM_BED_UNDER_DB), delayed to its placed start
+ * (`adelay`), mixed (amix, no auto-attenuation), loudness-normalised to −16 LUFS, then padded/cut to the exact film
+ * length. `addInput` registers each file as the next ffmpeg input.
+ */
+function audioChains(tracks: FilmAudioTrack[], starts: number[], firstInput: number, totalSec: string, addInput: (p: string) => void, mix: boolean): string[] {
+  const end = `apad,atrim=end=${totalSec},asetpts=PTS-STARTPTS[aout]`;
+  tracks.forEach((t) => addInput(t.path));
+  if (!mix) return [`[${firstInput}:a:0]${end}`];
+  const hasLines = tracks.some((t) => t.role === 'line');
+  const chains = tracks.map((t, k) => {
+    const db = Number.isFinite(t.gainDb) && t.gainDb ? t.gainDb : hasLines && (t.role ?? 'bed') === 'bed' ? FILM_BED_UNDER_DB : 0;
+    const gain = db ? `,volume=${db}dB` : '';
+    const ms = Math.round((starts[k] ?? 0) * 1000);
+    const delay = ms > 0 ? `,adelay=${ms}:all=1` : '';
+    return `[${firstInput + k}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo${gain}${delay}[a${k}]`;
+  });
+  const mixed = tracks.length > 1
+    ? `${tracks.map((_, k) => `[a${k}]`).join('')}amix=inputs=${tracks.length}:duration=longest:dropout_transition=0:normalize=0,`
+    : '[a0]';
+  chains.push(`${mixed}loudnorm=I=${FILM_MIX_LUFS}:TP=-1.5:LRA=11,aresample=48000,${end}`);
+  return chains;
+}
+
+export interface FilmMixTrack { name: string; gainDb?: number; label?: string; role?: FilmAudioRole; startSec?: number }
+export type FilmMixCheck = { ok: true; tracks: FilmMixTrack[]; legacy?: string } | { ok: false; error: string };
+
+/**
+ * R14: the export's soundtrack — `mixes: [{ src: '/generated/<audio>', gainDb?, label?, role?, startSec? }]` (Film
+ * `mix` wires; library AUDIO files, at most 8) or the legacy R13 single `mix: '/generated/<file>'` → `legacy` name,
+ * which the route renders exactly as R13 did (`audioPath`: any library file with an audio stream, padded/cut only,
+ * no loudnorm — STW-05).
+ */
+export function checkFilmMixes(body: unknown, isName: (name: unknown) => boolean): FilmMixCheck {
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(b.mixes) && b.mix !== undefined && b.mix !== null) {
+    const legacy = generatedNameOf(b.mix, isName);
+    return legacy ? { ok: true, tracks: [], legacy } : { ok: false, error: 'mix must be a /generated/<file> audio file' };
+  }
+  const raw: unknown[] = Array.isArray(b.mixes) ? b.mixes : [];
+  if (raw.length > MAX_FILM_MIXES) return { ok: false, error: `mixes: at most ${MAX_FILM_MIXES} audio tracks` };
+  const tracks: FilmMixTrack[] = [];
+  for (const [i, m] of raw.entries()) {
+    const t = (typeof m === 'string' ? { src: m } : m ?? {}) as Record<string, unknown>;
+    const where = `audio track ${i + 1}${typeof t.label === 'string' ? ` (${t.label})` : ''}`;
+    const name = generatedNameOf(t.src, isName);
+    if (!name || !KIND_EXTENSIONS.audio.includes(fileExt(name))) return { ok: false, error: `${where}: must be a /generated/<file> audio file` };
+    const gainDb = t.gainDb === undefined ? undefined : Number(t.gainDb);
+    if (gainDb !== undefined && (!Number.isFinite(gainDb) || gainDb < -60 || gainDb > 24)) return { ok: false, error: `${where}: gainDb must be between -60 and 24` };
+    if (t.role !== undefined && t.role !== 'line' && t.role !== 'bed') return { ok: false, error: `${where}: role must be line or bed` };
+    const startSec = t.startSec === undefined ? undefined : Number(t.startSec);
+    if (startSec !== undefined && (!Number.isFinite(startSec) || startSec < 0 || startSec > MAX_FILM_SEC)) return { ok: false, error: `${where}: startSec must be between 0 and ${MAX_FILM_SEC}` };
+    tracks.push({
+      name, ...(gainDb ? { gainDb } : {}), ...(typeof t.label === 'string' ? { label: t.label.slice(0, 200) } : {}),
+      ...(t.role ? { role: t.role as FilmAudioRole } : {}), ...(startSec !== undefined ? { startSec } : {}),
+    });
+  }
+  return { ok: true, tracks };
 }

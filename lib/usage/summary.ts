@@ -31,6 +31,8 @@ export interface ModelSpend {
   outputText: number;
   outputImage: number;
   thoughts: number;
+  /** R14 FIX STW-08: speech (TTS) output tokens. */
+  outputAudio: number;
   totalTokens: number;
   /** Sum of the priced calls. */
   cost: number;
@@ -116,12 +118,13 @@ export function summarize(entries: UsageEntry[], since: number | null, until = D
     if (since !== null && e.at < since) continue;
     if (e.at > until) continue;
     const t = e.tokens ?? { input: 0, outputText: 0, outputImage: 0, thoughts: 0 };
-    const tokens = (t.input || 0) + (t.outputText || 0) + (t.outputImage || 0) + (t.thoughts || 0);
+    // R14 FIX STW-08: TTS audio tokens count too (priced at record time, now also summed).
+    const tokens = (t.input || 0) + (t.outputText || 0) + (t.outputImage || 0) + (t.thoughts || 0) + (t.outputAudio || 0);
     let row = rows.get(e.model);
     if (!row) {
       row = {
         model: e.model, label: priceOf(e.model)?.label ?? e.model, provider: e.provider,
-        calls: 0, images: 0, input: 0, outputText: 0, outputImage: 0, thoughts: 0, totalTokens: 0,
+        calls: 0, images: 0, input: 0, outputText: 0, outputImage: 0, thoughts: 0, outputAudio: 0, totalTokens: 0,
         cost: 0, unpricedCalls: 0, estimatedCalls: 0, lastAt: 0, features: {},
       };
       rows.set(e.model, row);
@@ -129,6 +132,7 @@ export function summarize(entries: UsageEntry[], since: number | null, until = D
     row.calls += 1; row.images += e.images || 0;
     row.input += t.input || 0; row.outputText += t.outputText || 0;
     row.outputImage += t.outputImage || 0; row.thoughts += t.thoughts || 0;
+    row.outputAudio += t.outputAudio || 0;
     row.totalTokens += tokens;
     if (typeof e.cost === 'number') row.cost += e.cost; else row.unpricedCalls += 1;
     if (e.estimated) row.estimatedCalls += 1;

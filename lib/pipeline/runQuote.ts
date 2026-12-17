@@ -23,6 +23,7 @@ import { estimateUsd } from '@/lib/nb3/estimate';
 import { normalizeImageSize } from '@/lib/pipeline/bananaModels';
 import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { runnerOptions } from '@/lib/pipeline/runners';
+import { CHARACTER_SHEET_TYPE, sheetPlan, sheetWiresFromGraph } from '@/lib/pipeline/runners/characterSheet';
 import { FILM_TYPE } from '@/lib/film/model';
 import { filmLayoutOf, layoutKey } from '@/lib/film/layout';
 
@@ -108,6 +109,8 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
   const exec = def?.execution;
   const factor = batchFactor(node, nodes, edges);
   const wired = edges.filter((e) => e.to === node.id).map((e) => nodes.find((n) => n.id === e.from)).filter(Boolean) as PipelineNode[];
+  const own = runnerOptions(node.type).estimate?.(node, nodes, edges);
+  if (own) return { usd: own.usd * factor, runs: own.runs * factor };
   if (isAiWritingPrompt(node)) {
     // One text call: the brief + the card's own text + the tagged Prompts it weaves (Gemini text price).
     const chars = 800 + String(node.params.text ?? '').length + wired.reduce((sum, n) => sum + (front(n)?.text ?? '').length, 0);
@@ -138,6 +141,13 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
     const per = clampCount(node.params.variantCount, 4);
     const call: PlanCall = { route: 'generate', kind: 'image', model: 'nb2', imageSize: '2K', masked: false };
     return { usd: runUsd(call, 400, 1) * jobs * per, runs: jobs * per };
+  }
+  if (node.type === CHARACTER_SHEET_TYPE) {
+    // R14 (SHEET P1): price the references the sheet really sends (up to the model cap), not one wired picture.
+    const count = clampCount(node.params.variantCount, 6);
+    const plan = sheetPlan(node, sheetWiresFromGraph(node, nodes, edges));
+    const call: PlanCall = { route: 'generate', kind: 'image', model: 'nb2', imageSize: (normalizeImageSize(node.params.imageSize) as PlanCall['imageSize']) ?? '1K', masked: false };
+    return { usd: runUsd(call, plan.prompt.length, plan.pictures.length) * count * factor, runs: count * factor };
   }
   if (exec === 'banana-image' || exec === 'banana-image-edit' || exec === 'banana-text') {
     const count = clampCount(node.params.variantCount, 6);
@@ -362,7 +372,8 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         const est = nodeRunEstimate(node, nodes, edges);
         q.usd = est.usd; q.runs = est.runs;
         // A runner may say why the card cannot run yet (L3: an AI writing Prompt with nothing to work on).
-        const setup = upstreamChanges ? undefined : runnerOptions(node.type).blocker?.(node, nodes, edges);
+        // R14: the runner decides whether an upstream change can lift its blocker (a lighting matrix never can).
+        const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
         if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
       }
       // R12 FIX: a card that would run but cannot — caught in a loop, or its model is out of reach — is blocked:
@@ -440,6 +451,16 @@ export function quoteKey(nodes: PipelineNode[], edges: PipelineEdge[]): string {
   }
   for (const e of edges) parts.push(`${e.from}:${e.fromPort}>${e.to}:${e.toPort}`);
   return parts.join('\n');
+}
+
+/**
+ * R14 FIX (BRK-13 / BRK-09): a spend confirm only takes a DELIBERATE press — not the second click of the double-click
+ * that opened it (`detail > 1`), and not any press in the first CONFIRM_ARM_MS after it appeared under the pointer.
+ * Keyboard presses (detail 0) count once the confirm is armed too.
+ */
+export const CONFIRM_ARM_MS = 400;
+export function isDeliberateConfirm(openedAt: number, now: number, detail: number): boolean {
+  return detail <= 1 && now - openedAt >= CONFIRM_ARM_MS;
 }
 
 /** A confirmed total still covers the run when it did not grow by more than 5 % (+ half a cent). */

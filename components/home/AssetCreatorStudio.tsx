@@ -14,22 +14,38 @@ import { useRouter } from 'next/router';
 import {
   Sparkles, Upload, Image as ImageIcon, RotateCcw, Undo2, Plus, Trash2, Copy, Check,
   User, Box, MapPin, Zap, GitBranch, FolderPlus, Download, Layers, ChevronDown, ChevronRight,
-  Sliders, X, AlertCircle, RefreshCw, ArrowLeft,
+  Sliders, X, AlertCircle, RefreshCw, ArrowLeft, Users, Mic, BookOpen, UserPlus,
 } from 'lucide-react';
 import {
   ANGLE_OPTIONS,
+  ANGLE_PRESETS,
   ASSET_ASPECT_PRESETS,
   BOARD_LAYOUTS,
   BOARD_STYLE_OPTIONS,
   CAMERA_OPTIONS,
   EMOTION_OPTIONS,
   LIGHTING_OPTIONS,
+  LIGHT_SETUP_OPTIONS,
   WORKFLOW_RECIPES,
+  bibleToStudio,
   compileAssetCreatorToBlueprint,
   compileAssetPrompt,
+  fieldLabel,
   resolveAspectDimensions,
+  sortStudioDrop,
+  studioFromRecord,
+  studioRecordForSave,
+  studioToBible,
   type AssetKind,
+  type StudioFile,
 } from '@/lib/assets/assetCreatorGraph';
+import { BUILDS, formatHeight } from '@/lib/bible';
+import type { SavedBible } from '@/lib/assets/bibleFiles';
+import { CastDialog } from './cast/CastDialog';
+import { SavedBibles } from './cast/SavedBibles';
+import {
+  catalogHasInput, dataUrlToLibrary, openBlueprintInWorkshop, saveBibleFile, uploadStudioPictures, uploadStudioVoices,
+} from './cast/studioBridge';
 import { useAssetCreatorStore, selectAssetCreatorData } from './assetCreatorStore';
 import { useHomeStore, patchHome, prependImages } from './homeStore';
 import {
@@ -43,12 +59,6 @@ import { useLibraryAssets } from '@/hooks/useLibraryAssets';
 import { useFileStore } from '@/stores/fileStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useToastStore } from '@/stores/toastStore';
-import { useBlueprintStore } from '@/stores/blueprintStore';
-import { useProjectsStore } from '@/stores/projectsStore';
-import { useUserStore } from '@/stores/userStore';
-import { saveProjectWorkspaceState } from '@/hooks/useProjectSync';
-import { projectPathFromName } from '@/utils/project';
-import { PENDING_BLUEPRINT_KEY } from '@/lib/pipeline/blueprintBridge';
 import { validateApiKey } from '@/services/generation';
 import type { ImageAsset } from '@/types';
 import styles from './AssetCreatorStudio.module.css';
@@ -91,6 +101,12 @@ export function AssetCreatorStudio({
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [showCompiled, setShowCompiled] = useState(true);
   const [copiedCompiled, setCopiedCompiled] = useState(false);
+  const [castOpen, setCastOpen] = useState(false);
+  const [showSaved, setShowSaved] = useState(false);
+  const [savedVersion, setSavedVersion] = useState(0);
+  const [savedId, setSavedId] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [dropOver, setDropOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -115,7 +131,8 @@ export function AssetCreatorStudio({
     [store.referenceAssetIds, libraryImageAssets],
   );
 
-  const totalRefs = selectedLibraryAssets.length + store.inlineReferenceUrls.length;
+  const totalRefs = store.refFiles.length + selectedLibraryAssets.length + store.inlineReferenceUrls.length;
+  const report = store.lastRecipeReport;
 
   const jumpToNode = useCallback((nodeId: string) => {
     setFocusedNode(nodeId);
@@ -125,33 +142,67 @@ export function AssetCreatorStudio({
     }
   }, []);
 
-  const handleUploadFiles = useCallback(
-    async (files: FileList | null) => {
-      if (!files || files.length === 0) return;
-      const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
-      for (const file of list.slice(0, 5)) {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            store.addInlineReference(file.name, reader.result);
-          }
-        };
-        reader.readAsDataURL(file);
+  // ADVOCATE-04 (§5): ONE zone / ONE picker for pictures and voice samples — sorted by kind, every refused file
+  // named with its reason in ONE summary toast (library files, never data URLs).
+  const handleStudioFiles = useCallback(
+    async (files: FileList | File[] | null) => {
+      const list = Array.from(files ?? []);
+      if (list.length === 0) return;
+      const plan = sortStudioDrop(list, { character: store.assetKind === 'character', voiceRoom: Math.max(0, 5 - store.voiceFiles.length) });
+      if (plan.pictures.length === 0 && plan.voices.length === 0) {
+        addToast({ type: 'warning', title: 'Nothing added', message: plan.rejected.map((r) => `${r.name} (${r.reason})`).join(' · '), duration: 6000 });
+        return;
       }
-      if (list.length > 0) {
-        addToast({
-          type: 'success',
-          title: `${list.length} reference photo${list.length > 1 ? 's' : ''} attached`,
-          message: 'Tip: enable Restore & Clean HD in Node 01 to enhance old archival photos.',
-          duration: 3500,
-        });
-      }
+      setBusy('Storing files…');
+      const pics = plan.pictures.length ? await uploadStudioPictures(plan.pictures) : { added: [], failed: [] };
+      const voices = plan.voices.length ? await uploadStudioVoices(plan.voices) : { added: [], failed: [] };
+      setBusy(null);
+      if (pics.added.length) store.addStudioFiles('refFiles', pics.added);
+      if (voices.added.length) store.addStudioFiles('voiceFiles', voices.added);
+      const added = [
+        pics.added.length ? `${pics.added.length} picture${pics.added.length > 1 ? 's' : ''}` : '',
+        voices.added.length ? `${voices.added.length} voice sample${voices.added.length > 1 ? 's' : ''}` : '',
+      ].filter(Boolean).join(' · ');
+      const notAdded = [
+        ...plan.rejected.map((r) => `${r.name} (${r.reason})`),
+        ...[...pics.failed, ...voices.failed].map((name) => `${name} (could not be stored)`),
+      ];
+      addToast({
+        type: notAdded.length ? 'warning' : 'success',
+        title: added ? `Added ${added}` : 'Nothing added',
+        message: notAdded.length
+          ? `Not added: ${notAdded.join(' · ')}`
+          : pics.added.length ? 'The first picture is the hero master; voices go to the bible’s voice profile.' : 'They go to the bible’s voice profile.',
+        duration: notAdded.length ? 6000 : 3500,
+      });
     },
     [store, addToast],
   );
 
-  const collectReferenceUrls = useCallback((): string[] => {
+  /** Every studio picture as a library URL (inline / data-URL library pictures are stored once, in order). */
+  const bibleRefUrls = useCallback(async (): Promise<string[]> => {
     const urls: string[] = [];
+    const stored: StudioFile[] = [];
+    const pending: { name: string; url: string }[] = [
+      ...store.inlineReferenceUrls.map((r) => ({ name: r.name, url: r.dataUrl })),
+      ...selectedLibraryAssets.map((a) => ({ name: a.name, url: getReferenceImageUrl(a) ?? '' })),
+    ];
+    for (const p of pending) {
+      if (!p.url) continue;
+      if (!p.url.startsWith('data:')) { urls.push(p.url); continue; }
+      const file = await dataUrlToLibrary(p.url, p.name);
+      stored.push(file);
+      urls.push(file.url);
+    }
+    if (stored.length) {
+      store.addStudioFiles('refFiles', stored);
+      for (const r of store.inlineReferenceUrls) store.removeInlineReference(r.id);
+    }
+    return urls;
+  }, [store, selectedLibraryAssets]);
+
+  const collectReferenceUrls = useCallback((): string[] => {
+    const urls: string[] = store.refFiles.map((f) => f.url);
     for (const item of store.inlineReferenceUrls) {
       if (item.dataUrl) urls.push(item.dataUrl);
     }
@@ -160,7 +211,7 @@ export function AssetCreatorStudio({
       if (url && !urls.includes(url)) urls.push(url);
     }
     return urls.slice(0, 5);
-  }, [store.inlineReferenceUrls, selectedLibraryAssets]);
+  }, [store.refFiles, store.inlineReferenceUrls, selectedLibraryAssets]);
 
   const handleGenerateBoard = useCallback(async () => {
     if (!compiledPrompt.trim()) {
@@ -304,74 +355,57 @@ export function AssetCreatorStudio({
     [store.assetName, store.assetKind, store.boardLayout, store.negativePrompt, dimensions, model, addToast],
   );
 
-  const handleSaveAssetPack = useCallback(() => {
-    const fileStore = useFileStore.getState();
-    const baseSlug = slugify(store.assetName || `${store.assetKind}-profile`);
-    const folderPath = `/library/assets/${store.assetKind}s/${baseSlug}`;
-    fileStore.ensureFolderExists('/library', 'library');
-    fileStore.ensureFolderExists('/library/assets', 'assets');
-    fileStore.ensureFolderExists(`/library/assets/${store.assetKind}s`, `${store.assetKind}s`);
-    fileStore.ensureFolderExists(folderPath, baseSlug);
-
-    const now = Date.now();
-    // Save structured asset specification (including character voice, age, proportions, evolution stages)
-    fileStore.addAssetToFolder(
-      {
-        id: `asset-spec-${now}`,
-        name: `${baseSlug}-spec.json`,
-        type: 'prompt',
-        path: `${folderPath}/${baseSlug}-spec.json`,
-        createdAt: now,
-        modifiedAt: now,
-        metadata: {
-          prompt: compiledPrompt,
-          negativePrompt: store.negativePrompt || undefined,
-          templateCategory: store.assetKind,
-          source: 'generated',
-        },
-      },
-      folderPath,
-    );
-
-    if (generatedImages[0]) {
-      saveImageToAssetLibrary(generatedImages[0], 0);
-    } else {
+  /** Save bible (CB-12): the bible + studio record as a file; pictures and voices are already library files. */
+  const handleSaveBible = useCallback(async () => {
+    if (store.assetKind !== 'character') {
+      addToast({ type: 'warning', title: 'Save bible is for characters', message: 'Switch Node 02 to Character to save a Character Bible.', duration: 4000 });
+      return;
+    }
+    if (busy) return;
+    setBusy('Saving bible…');
+    try {
+      const extra = await bibleRefUrls();
+      const bible = studioToBible(data, extra);
+      const saved = await saveBibleFile(bible, studioRecordForSave({ ...data, refFiles: bible.refs.map((r) => ({ url: r.url, name: r.name ?? r.url.split('/').pop() ?? 'picture', tags: r.tags })) }), savedId);
+      setSavedId(saved.id);
+      setSavedVersion((v) => v + 1);
       addToast({
-        type: 'success',
-        title: 'Asset specification saved',
-        message: `Saved ${baseSlug} profile to ${folderPath}. Generate a board to attach reference images.`,
+        type: 'success', title: `Saved bible “${saved.name}”`,
+        message: `${bible.refs.length} picture${bible.refs.length === 1 ? '' : 's'} · ${bible.voice.samples.length} voice sample${bible.voice.samples.length === 1 ? '' : 's'} — loadable in any project.`,
         duration: 3600,
       });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Bible not saved', message: err instanceof Error ? err.message : 'Save failed', duration: 5000 });
+    } finally {
+      setBusy(null);
     }
-  }, [store.assetName, store.assetKind, store.negativePrompt, compiledPrompt, generatedImages, saveImageToAssetLibrary, addToast]);
+  }, [busy, store.assetKind, data, bibleRefUrls, savedId, addToast]);
 
-  const handleOpenInWorkshopGraph = useCallback(() => {
-    const refs = collectReferenceUrls();
-    const bp = compileAssetCreatorToBlueprint(data, refs[0]);
-    useBlueprintStore.getState().addBlueprint(bp);
+  const handleLoadBible = useCallback((saved: SavedBible) => {
+    store.loadRecord(saved.studio ? studioFromRecord(saved.studio) : bibleToStudio(saved.bible), `load “${saved.name}”`);
+    setSavedId(saved.id);
+    setShowSaved(false);
+    addToast({ type: 'success', title: `Loaded “${saved.name}”`, message: 'Create character puts it in the current project.', duration: 3200 });
+  }, [store, addToast]);
 
-    const current = useUserStore.getState().currentProject;
-    void saveProjectWorkspaceState(current.id, current.name);
+  const handleListError = useCallback((message: string) => {
+    addToast({ type: 'error', title: 'Saved bibles', message, duration: 4500 });
+  }, [addToast]);
 
-    const project = useProjectsStore.getState().addProject({
-      name: bp.name,
-      description: bp.description,
-      tags: ['asset-creator', store.assetKind, store.boardLayout],
-    });
-    useProjectsStore.getState().openProject(project.id);
-    useUserStore.setState({
-      currentProject: {
-        id: project.id,
-        name: project.name,
-        createdAt: project.createdAt,
-        modifiedAt: project.modifiedAt,
-        path: projectPathFromName(project.name),
-      },
-    });
-    useFileStore.getState().switchToProject(project.name, project.id);
-    sessionStorage.setItem(PENDING_BLUEPRINT_KEY, bp.id);
-    router.push(`/project/${project.id}`);
-  }, [collectReferenceUrls, data, store.assetKind, store.boardLayout, router]);
+  /** Create character (`current` project) / Open in Workshop (`new` project): ONE bible card + its boards (CB-06). */
+  const handleOpenInWorkshopGraph = useCallback(async (target: 'new' | 'current') => {
+    if (busy) return;
+    setBusy('Preparing the graph…');
+    try {
+      const extraRefUrls = await bibleRefUrls();
+      const bp = compileAssetCreatorToBlueprint(data, { extraRefUrls, hasInput: catalogHasInput });
+      openBlueprintInWorkshop(bp, router, { target, tags: ['asset-creator', store.assetKind, store.boardLayout] });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Could not open the graph', message: err instanceof Error ? err.message : 'A picture could not be stored', duration: 5000 });
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, bibleRefUrls, data, store.assetKind, store.boardLayout, router, addToast]);
 
   const handleCopyCompiled = useCallback(async () => {
     try {
@@ -470,26 +504,69 @@ export function AssetCreatorStudio({
               <span>{store.lastUndoLabel ?? 'Undo'}</span>
             </button>
           )}
+          {busy && <span className={styles.fieldHint} role="status">{busy}</span>}
           <button
             type="button"
             className="gn-btn"
             data-variant="ghost"
             data-size="sm"
-            onClick={handleSaveAssetPack}
+            onClick={() => setCastOpen(true)}
+            title="Type several characters at once (names, heights, ages) and create them as one cast"
+            data-cast-open
           >
-            <FolderPlus size={13} />
-            <span>Save Asset Pack</span>
+            <Users size={13} />
+            <span>Cast…</span>
           </button>
           <button
             type="button"
             className="gn-btn"
             data-variant="ghost"
             data-size="sm"
-            onClick={handleOpenInWorkshopGraph}
-            title="Compile these nodes into a live editable Workshop node graph"
+            aria-expanded={showSaved}
+            onClick={() => setShowSaved((v) => !v)}
+            data-saved-bibles-toggle
+          >
+            <BookOpen size={13} />
+            <span>Saved bibles</span>
+          </button>
+          <button
+            type="button"
+            className="gn-btn"
+            data-variant="ghost"
+            data-size="sm"
+            onClick={() => void handleSaveBible()}
+            aria-disabled={Boolean(busy)}
+            title="Save this character as a bible file (pictures, voices, fields) — reloadable in any project"
+            data-save-bible
+          >
+            <FolderPlus size={13} />
+            <span>Save bible</span>
+          </button>
+          <button
+            type="button"
+            className="gn-btn"
+            data-variant="ghost"
+            data-size="sm"
+            onClick={() => void handleOpenInWorkshopGraph('new')}
+            aria-disabled={Boolean(busy)}
+            title="Open these nodes as a Workshop graph in a new project"
+            data-open-workshop
           >
             <GitBranch size={13} />
             <span>Open in Workshop</span>
+          </button>
+          <button
+            type="button"
+            className="gn-btn"
+            data-variant="ghost"
+            data-size="sm"
+            onClick={() => void handleOpenInWorkshopGraph('current')}
+            aria-disabled={Boolean(busy)}
+            title="Add this character (bible card + boards) to the project you were working on"
+            data-create-character
+          >
+            <UserPlus size={13} />
+            <span>Create character</span>
           </button>
           <button
             type="button"
@@ -505,9 +582,16 @@ export function AssetCreatorStudio({
         </div>
       </header>
 
+      <CastDialog open={castOpen} onClose={() => setCastOpen(false)} />
+
       {/* ── Native Scrollable Workspace Body ─────────────────────── */}
       <div className={styles.studioScroll}>
         <div className={styles.studioInner}>
+          {showSaved && (
+            <div className={styles.recipesBar} role="region" aria-label="Saved bibles">
+              <SavedBibles version={savedVersion} onLoad={handleLoadBible} onError={handleListError} />
+            </div>
+          )}
           {/* ── Non-Destructive Workflow Recipes Strip ───────────── */}
           <div className={styles.recipesBar} role="region" aria-label="Workflow recipes">
             <div className={styles.recipesTop}>
@@ -515,8 +599,8 @@ export function AssetCreatorStudio({
                 <span>Workflow Recipes</span>
                 <span className={styles.safetyNote}>
                   {store.recipeMode === 'fill-empty'
-                    ? 'Safe mode: keeps your existing prompt & text fields intact'
-                    : 'Replace mode: updates matching fields (1-click Undo enabled)'}
+                    ? 'Safe mode: a preset fills only the fields you left empty'
+                    : 'Replace mode: a preset sets every field it names (Undo restores)'}
                 </span>
               </div>
               <div className={styles.recipeControls}>
@@ -544,7 +628,7 @@ export function AssetCreatorStudio({
                   data-variant="ghost"
                   data-size="sm"
                   onClick={store.resetAll}
-                  title="Reset all fields (can be undone)"
+                  title="Reset every field to its default (Undo restores)"
                 >
                   <RotateCcw size={12} />
                   <span>Reset</span>
@@ -567,6 +651,12 @@ export function AssetCreatorStudio({
                 </button>
               ))}
             </div>
+            {report && (
+              <p className={styles.fieldHint} role="status" data-recipe-report data-changed={report.changed.length} data-kept={report.kept.length}>
+                “{report.recipe}”: {report.changed.length ? `changed ${report.changed.map(fieldLabel).join(', ')}` : 'changed nothing'}
+                {report.kept.length ? ` · kept yours: ${report.kept.map(fieldLabel).join(', ')}` : ''}
+              </p>
+            )}
           </div>
 
           {/* ── ComfyUI-Style Connected Pipeline Ribbon ──────────── */}
@@ -623,15 +713,24 @@ export function AssetCreatorStudio({
               </div>
 
               <div className={styles.nodeBody}>
+                <div
+                  className={styles.dropZone}
+                  data-studio-drop
+                  data-over={dropOver ? '1' : undefined}
+                  onDragOver={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setDropOver(true); }}
+                  onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false); }}
+                  onDrop={(e) => { e.preventDefault(); setDropOver(false); void handleStudioFiles(e.dataTransfer.files); }}
+                >
                 <div className={styles.uploadBar}>
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept={store.assetKind === 'character' ? 'image/*,audio/*,.wav,.mp3,.m4a,.aif,.aiff' : 'image/*'}
                     multiple
                     className={styles.hiddenInput}
+                    data-studio-file-input
                     onChange={(e) => {
-                      void handleUploadFiles(e.target.files);
+                      void handleStudioFiles(e.target.files);
                       e.target.value = '';
                     }}
                   />
@@ -640,10 +739,12 @@ export function AssetCreatorStudio({
                     className="gn-btn"
                     data-variant="ghost"
                     data-size="sm"
+                    data-studio-add-files
                     onClick={() => fileInputRef.current?.click()}
+                    title={store.assetKind === 'character' ? 'Add pictures and voice samples (or drop them here)' : 'Add pictures (or drop them here)'}
                   >
                     <Upload size={13} />
-                    <span>Upload Photo(s)</span>
+                    <span>{store.assetKind === 'character' ? 'Add pictures & voices…' : 'Add pictures…'}</span>
                   </button>
                   <button
                     type="button"
@@ -656,7 +757,48 @@ export function AssetCreatorStudio({
                     <ImageIcon size={13} />
                     <span>Library References ({selectedLibraryAssets.length})</span>
                   </button>
-                  <span className={styles.fieldHint}>{totalRefs}/5 attached</span>
+                  <span className={styles.fieldHint} data-studio-drop-hint>
+                    {dropOver ? 'Drop to add' : store.assetKind === 'character' ? 'or drop pictures and voice samples here' : 'or drop pictures here'}
+                  </span>
+                  <span className={styles.fieldHint}>
+                    {totalRefs} picture{totalRefs === 1 ? '' : 's'}{store.assetKind === 'character' ? ` · ${store.voiceFiles.length}/5 voice samples` : ''} · all go to the bible
+                  </span>
+                </div>
+
+                {(store.refFiles.length > 0 || store.voiceFiles.length > 0) && (
+                  <div className={styles.refStrip} data-studio-refs={store.refFiles.length} data-studio-voices={store.voiceFiles.length}>
+                    {store.refFiles.map((ref, i) => (
+                      <div key={ref.url} className={styles.refThumbCard} data-studio-ref={ref.url}>
+                        <img src={ref.url} alt={ref.name} className={styles.refThumbImg} />
+                        <span className={styles.refThumbName}>{i === 0 ? `Hero · ${ref.name}` : ref.name}</span>
+                        <button
+                          type="button"
+                          className={styles.refRemoveBtn}
+                          aria-label={`Remove ${ref.name}`}
+                          title={`Remove ${ref.name}`}
+                          onClick={() => store.removeStudioFile('refFiles', ref.url)}
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    ))}
+                    {store.voiceFiles.map((v) => (
+                      <div key={v.url} className={styles.refThumbCard} data-studio-voice={v.url}>
+                        <audio src={v.url} controls preload="none" className={styles.refThumbImg} aria-label={`Voice sample ${v.name}`} />
+                        <span className={styles.refThumbName}>{v.name}{v.durationSec ? ` · ${Math.round(v.durationSec)} s` : ''}</span>
+                        <button
+                          type="button"
+                          className={styles.refRemoveBtn}
+                          aria-label={`Remove ${v.name}`}
+                          title={`Remove ${v.name}`}
+                          onClick={() => store.removeStudioFile('voiceFiles', v.url)}
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 </div>
 
                 {(store.inlineReferenceUrls.length > 0 || selectedLibraryAssets.length > 0) && (
@@ -862,8 +1004,72 @@ export function AssetCreatorStudio({
                     <div className={styles.fieldRow}>
                       <label className={styles.field}>
                         <span className={styles.fieldLabel}>
+                          <span>Height (cm)</span>
+                          <span className={styles.fieldHint} data-studio-height={store.heightCm ?? ''}>
+                            {store.heightCm ? formatHeight(store.heightCm) : 'Not set — nothing is sent'}
+                          </span>
+                        </span>
+                        <input
+                          type="number"
+                          min={40}
+                          max={250}
+                          className={styles.textInput}
+                          value={store.heightCm ?? ''}
+                          onChange={(e) => { const cm = Math.round(Number(e.target.value)); store.patch({ heightCm: e.target.value !== '' && cm > 0 ? cm : null }); }}
+                          placeholder="e.g. 172"
+                          data-studio-field="heightCm"
+                        />
+                      </label>
+                      <label className={styles.field}>
+                        <span className={styles.fieldLabel}>Build</span>
+                        <select
+                          className={styles.selectInput}
+                          value={store.build}
+                          onChange={(e) => store.patch({ build: e.target.value })}
+                          data-studio-field="build"
+                        >
+                          <option value="">Not set</option>
+                          {BUILDS.map((b) => <option key={b} value={b}>{b[0].toUpperCase() + b.slice(1)}</option>)}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className={styles.fieldRow}>
+                      <label className={styles.field}>
+                        <span className={styles.fieldLabel}>
+                          <span>Ages</span>
+                          <span className={styles.fieldHint}>First = the bible age; more = age stages</span>
+                        </span>
+                        <input
+                          type="text"
+                          className={styles.textInput}
+                          value={store.ages}
+                          onChange={(e) => store.patch({ ages: e.target.value })}
+                          placeholder="e.g. 20, 45, 70"
+                          data-studio-field="ages"
+                        />
+                      </label>
+                      <label className={styles.field}>
+                        <span className={styles.fieldLabel}>
+                          <span>Looks</span>
+                          <span className={styles.fieldHint}>The first look wears the clothes above</span>
+                        </span>
+                        <input
+                          type="text"
+                          className={styles.textInput}
+                          value={store.looks}
+                          onChange={(e) => store.patch({ looks: e.target.value })}
+                          placeholder="e.g. Natural, Smoky"
+                          data-studio-field="looks"
+                        />
+                      </label>
+                    </div>
+
+                    <div className={styles.fieldRow}>
+                      <label className={styles.field}>
+                        <span className={styles.fieldLabel}>
                           <span>Voice &amp; Speech</span>
-                          <span className={styles.fieldHint}>Saved in Asset Pack</span>
+                          <span className={styles.fieldHint}>Saved in the bible (never sent to pictures)</span>
                         </span>
                         <input
                           type="text"
@@ -874,7 +1080,10 @@ export function AssetCreatorStudio({
                         />
                       </label>
                       <label className={styles.field}>
-                        <span className={styles.fieldLabel}>Distinguishing Marks</span>
+                        <span className={styles.fieldLabel}>
+                          <span>Distinguishing Marks</span>
+                          <span className={styles.fieldHint}>Identity lock: separate with ;</span>
+                        </span>
                         <input
                           type="text"
                           className={styles.textInput}
@@ -1208,6 +1417,51 @@ export function AssetCreatorStudio({
                   </div>
                 </div>
 
+                {store.assetKind === 'character' && (
+                  <>
+                    <div className={styles.field}>
+                      <span className={styles.fieldLabel}>
+                        <span>Angles board</span>
+                        <span className={styles.fieldHint}>More than one view adds a Camera Angle board</span>
+                      </span>
+                      <div className={styles.chipWrap} role="group" aria-label="Angles board">
+                        {ANGLE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={styles.chip}
+                            aria-pressed={store.anglePreset === preset.id}
+                            onClick={() => store.patch({ anglePreset: preset.id })}
+                            data-angle-preset={preset.id}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className={styles.field}>
+                      <span className={styles.fieldLabel}>
+                        <span>Light set-ups</span>
+                        <span className={styles.fieldHint}>One Light Room board per set-up</span>
+                      </span>
+                      <div className={styles.chipWrap} role="group" aria-label="Light set-ups">
+                        {LIGHT_SETUP_OPTIONS.map((light) => (
+                          <button
+                            key={light.id}
+                            type="button"
+                            className={styles.chip}
+                            aria-pressed={store.lightSetups.includes(light.id)}
+                            onClick={() => store.toggleLightSetup(light.id)}
+                            data-light-setup={light.id}
+                          >
+                            {light.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
                 <div className={styles.field}>
                   <span className={styles.fieldLabel}>
                     <span>Visual Styles</span>
@@ -1467,17 +1721,19 @@ export function AssetCreatorStudio({
                       className="gn-btn"
                       data-variant="ghost"
                       data-size="sm"
-                      onClick={handleSaveAssetPack}
+                      onClick={() => void handleSaveBible()}
+                      aria-disabled={Boolean(busy)}
                     >
                       <FolderPlus size={13} />
-                      <span>Save Asset Pack</span>
+                      <span>Save bible</span>
                     </button>
                     <button
                       type="button"
                       className="gn-btn"
                       data-variant="ghost"
                       data-size="sm"
-                      onClick={handleOpenInWorkshopGraph}
+                      onClick={() => void handleOpenInWorkshopGraph('new')}
+                      aria-disabled={Boolean(busy)}
                     >
                       <GitBranch size={13} />
                       <span>Open as Workshop Graph</span>
@@ -1521,11 +1777,14 @@ export function AssetCreatorStudio({
                               type="button"
                               className={styles.resultActionBtn}
                               title="Feed this clean HD image back into Node 01 to generate turnarounds or style boards"
-                              onClick={() => {
-                                store.addInlineReference(
-                                  `${store.assetName.trim() || 'Restored'}-${idx + 1}.png`,
-                                  img.dataUrl,
-                                );
+                              onClick={async () => {
+                                try {
+                                  const file = await dataUrlToLibrary(img.dataUrl, `${slugify(store.assetName.trim() || 'restored')}-${idx + 1}.png`);
+                                  store.addStudioFiles('refFiles', [file]);
+                                } catch (err) {
+                                  addToast({ type: 'error', title: 'Not attached', message: err instanceof Error ? err.message : 'Could not store the picture', duration: 4500 });
+                                  return;
+                                }
                                 jumpToNode('node-1');
                                 addToast({
                                   type: 'success',

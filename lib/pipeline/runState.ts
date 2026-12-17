@@ -13,6 +13,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { PipelineNode } from '@/types/pipeline';
+import { DEFAULT_TTS_MODEL, TTS_MODELS } from '@/lib/voice/gemini';
+import { resolveVoiceEngine } from '@/lib/voice/engine';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { GENERATE_MODELS, TEXT_MODEL, type GenerateModel } from '@/lib/pipeline/generatePlan';
 import { BANANA_TEXT_MODEL_NAMES, BANANA_TEXT_MODELS, textModelOf } from '@/lib/pipeline/bananaModels';
@@ -142,6 +144,12 @@ export function cardModel(node: Pick<PipelineNode, 'type' | 'params'>): CardMode
     const id = String(node.params?.model ?? 'nb2') as GenerateModel;
     const m = GENERATE_MODELS[id] ?? GENERATE_MODELS.nb2;
     return cardModelFor(m.apiModel, m.label);
+  }
+  // R14 (VOICE P3): Dialogue / VO speaks — the local macOS voice calls no model, else its Gemini TTS model.
+  if (node.type === 'dialogue-tts') {
+    if (resolveVoiceEngine(node.params?.engine).engine === 'say') return undefined;
+    const tts = typeof node.params?.ttsModel === 'string' && node.params.ttsModel ? node.params.ttsModel : DEFAULT_TTS_MODEL;
+    return cardModelFor(tts, TTS_MODELS.find((m) => m.id === tts)?.label.replace(/ \(.*\)$/, ''));
   }
   if (exec === 'nb3') return cardModelFor(GENERATE_MODELS.nb3.apiModel);
   if (exec === 'banana-text') return cardModelFor(TEXT_MODEL.apiModel);

@@ -231,15 +231,7 @@ const FieldWidget: React.FC<{
         </>
       );
     case 'tags':
-      return (
-        <input
-          {...a11y}
-          className={styles.input}
-          value={Array.isArray(value) ? (value as string[]).join(', ') : (value as string) ?? ''}
-          placeholder="comma, separated, tags"
-          onChange={(e) => onChange(e.target.value.split(',').map((t) => t.trim()).filter(Boolean))}
-        />
-      );
+      return <TagsInput a11y={a11y} value={value} onChange={onChange} />;
     default:
       return (
         <input
@@ -252,6 +244,29 @@ const FieldWidget: React.FC<{
       );
   }
 };
+
+const parseTags = (text: string) => text.split(',').map((t) => t.trim()).filter(Boolean);
+
+/**
+ * R14 FIX (ADVOCATE-15): the field shows what the user TYPES (spaces, a trailing comma) and stores the parsed list;
+ * it re-syncs from the stored value only when that value changes to something the text does not already say.
+ */
+function TagsInput({ a11y, value, onChange }: { a11y: Record<string, unknown>; value: unknown; onChange: (v: string[]) => void }) {
+  const stored = Array.isArray(value) ? (value as string[]).join(', ') : typeof value === 'string' ? value : '';
+  const [text, setText] = useState(stored);
+  useEffect(() => {
+    setText((t) => (parseTags(t).join(', ') === parseTags(stored).join(', ') ? t : stored));
+  }, [stored]);
+  return (
+    <input
+      {...a11y}
+      className={styles.input}
+      value={text}
+      placeholder="comma, separated, tags"
+      onChange={(e) => { setText(e.target.value); onChange(parseTags(e.target.value)); }}
+    />
+  );
+}
 
 export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const def = PIPELINE_NODE_DEFS[node.type];
@@ -757,7 +772,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
 
       {tab === 'params' && !importNode && customPanel && (
         <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel?.replaceForm ? panelProps('params') : {})}>
-          <customPanel.Panel node={node} apiKey={apiKey} />
+          {/* R14 FIX (ADVOCATE-07): one panel instance per card — a field never carries its draft into another card. */}
+          <customPanel.Panel key={node.id} node={node} apiKey={apiKey} />
         </div>
       )}
 

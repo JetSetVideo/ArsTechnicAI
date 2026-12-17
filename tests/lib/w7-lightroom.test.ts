@@ -261,7 +261,7 @@ describe('node def + registration', () => {
     const def = PIPELINE_NODE_DEFS['light-room'];
     expect(def).toBeDefined();
     expect(def.stage).toBe('visual');
-    expect(def.inputs.map((p) => [p.id, p.type])).toEqual([['image', 'image'], ['reference', 'image']]);
+    expect(def.inputs.map((p) => [p.id, p.type])).toEqual([['image', 'image'], ['reference', 'image'], ['character', 'character']]);
     expect(def.outputs.map((p) => [p.id, p.type])).toEqual([['image', 'image']]);
     expect(defaultParams(def)).toMatchObject({ lights: [], existing: 'reduce', guide: true, size: '2K', thinking: 'high', variantCount: 1 });
     expect(def.tags).toEqual(expect.arrayContaining(['relight', 'lightroom', 'key light']));

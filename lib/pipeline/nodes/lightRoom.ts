@@ -1,4 +1,4 @@
-// Light Room node (U8 / D5) — OWNER: W7 lane `lightroom`.
+// Light Room node (U8 / D5) — OWNER: W7 lane `lightroom`; R14 lane CONSUMERS (Character input, light presets).
 // Image in → place lights on the picture → Relight via Nano Banana 3 (edit op, light plan sent
 // as a labelled reference picture) → new versions. The rig lives in params.lights (saved in the draft).
 import type { ParamWidget } from '@/types/pipeline';
@@ -19,6 +19,8 @@ export const lightRoomNodeDefs: NodeDefBuilder = (kit) => ({
     inputs: [
       { id: 'image', label: 'Image', type: 'image' },
       { id: 'reference', label: 'Light reference', type: 'image', optional: true },
+      // R14 (CB-03): a Character Bible — its labelled references + phrases ride on every relight (identity kept).
+      { id: 'character', label: 'Character', type: 'character', optional: true },
     ],
     outputs: [{ id: 'image', label: 'Relit', type: 'image' }],
     params: [
@@ -27,6 +29,11 @@ export const lightRoomNodeDefs: NodeDefBuilder = (kit) => ({
       // with Retouch's wording; once a light is on, the rig wins. '' = no quick setup (pre-W9 behaviour).
       { id: 'setup', label: 'Quick setup (when no light is placed)', widget: 'select', section: 'Lights', default: '',
         options: [{ value: '', label: 'None — place lights' }, ...kit.LIGHTING] },
+      // R14 (CB-10): light presets picked → Relight = the lighting matrix (set-ups × picked ages × looks of the
+      // wired Character), quoted once in the panel (lib/pipeline/runners/lightRoom.ts lightMatrixPlan).
+      { id: 'lightPresets', label: 'Light presets', widget: LIGHTS_WIDGET, section: 'Lights', default: [] },
+      { id: 'matrixLooks', label: 'Matrix looks', widget: LIGHTS_WIDGET, section: 'Lights', default: [] },
+      { id: 'matrixAges', label: 'Matrix ages', widget: LIGHTS_WIDGET, section: 'Lights', default: [] },
       { id: 'existing', label: 'Existing light', widget: 'select', section: 'Lights', default: 'reduce',
         options: kit.opts(['keep', 'Keep it, add mine'], ['reduce', 'Dim it (−1 stop)'], ['kill', 'Lights out — only mine']) },
       { id: 'notes', label: 'Notes for the gaffer', widget: 'textarea', section: 'Lights',

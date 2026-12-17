@@ -9,6 +9,12 @@
  * Pure TypeScript (no DOM/React/Node dependencies) for deterministic unit testing.
  */
 import type { Blueprint, BlueprintConnection, BlueprintNode } from '@/types/blueprint';
+import {
+  BIBLE_NODE_TYPE, BUILDS, EXPRESSIONS, LIGHT_SETUPS, VIEWS, emptyBible, lightPhrase, viewOf,
+  type CharacterBible, type Look, type RefTags, type ViewId,
+} from '@/lib/bible';
+import { wrapYaw, type CameraShot } from '@/lib/camera/shots';
+import { classifyFile } from '@/lib/import/importKinds';
 
 export type AssetKind = 'character' | 'object' | 'place' | 'action';
 
@@ -93,18 +99,19 @@ export const ANGLE_OPTIONS = [
   'Full body',
 ] as const;
 
-export const EMOTION_OPTIONS = [
-  'Neutral',
-  'Determined',
-  'Calm',
-  'Melancholic',
-  'Stern',
-  'Warm',
-  'Tense',
-  'Joyful',
-  'Weary',
-  'Alert',
-] as const;
+/** The 8 core expressions of the bible (lib/bible EXPRESSIONS) — ONE list for the studio and the workshop. */
+export const EMOTION_OPTIONS: readonly string[] = EXPRESSIONS.map((e) => e[0].toUpperCase() + e.slice(1));
+
+/** Angle presets (bible views). More than one view → a Camera Angle board in the workshop. */
+export const ANGLE_PRESETS: { id: string; label: string; views: ViewId[] }[] = [
+  { id: 'front', label: 'Front only', views: ['front'] },
+  { id: 'face-5', label: 'Face sheet ×5', views: ['front', 'front-left', 'left', 'front-right', 'right'] },
+  { id: 'turnaround-5', label: 'Turnaround ×5', views: ['front', 'front-left', 'left', 'back', 'right'] },
+  { id: 'turnaround-8', label: 'Turnaround ×8', views: VIEWS.map((v) => v.id) },
+];
+
+/** Bible light set-ups offered as a multi-pick (one Light Room board per set-up). */
+export const LIGHT_SETUP_OPTIONS = LIGHT_SETUPS.map((l) => ({ id: l.id, label: l.label[0].toUpperCase() + l.label.slice(1) }));
 
 export const BOARD_STYLE_OPTIONS = [
   'Archival Photo HD',
@@ -193,6 +200,17 @@ export interface ProportionCastItem {
   refAssetId?: string;
 }
 
+/** A file the studio already stored in the library (picture route / file route) — never a data URL. */
+export interface StudioFile {
+  url: string;
+  name: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  format?: string;
+  tags?: RefTags;
+}
+
 export interface AssetCreatorData {
   assetKind: AssetKind;
   assetName: string;
@@ -230,6 +248,24 @@ export interface AssetCreatorData {
   lighting: string;
   camera: string;
   imageCount: number;
+
+  // R14 Character Bible fields (lib/bible) — the studio is the bible's front door.
+  /** Pictures stored through /api/import/picture (order kept; the first is the hero master). */
+  refFiles: StudioFile[];
+  /** Voice samples stored through /api/import/file. */
+  voiceFiles: StudioFile[];
+  /** cm; null = not set (nothing is sent). */
+  heightCm: number | null;
+  /** '' or one of lib/bible BUILDS. */
+  build: string;
+  /** "20, 45, 70" → age stages (the first is the bible age). */
+  ages: string;
+  /** "Natural, Smoky" → looks (Look A wears `character.clothes`). */
+  looks: string;
+  /** ANGLE_PRESETS id. */
+  anglePreset: string;
+  /** LIGHT_SETUPS ids — one Light Room board each. */
+  lightSetups: string[];
 }
 
 export interface WorkflowRecipe {
@@ -303,8 +339,20 @@ export const ASSET_CREATOR_DEFAULTS: AssetCreatorData = {
   lighting: 'neutral-studio',
   camera: 'ortho-sheet',
   imageCount: 1,
+  refFiles: [],
+  voiceFiles: [],
+  heightCm: null,
+  build: '',
+  ages: '',
+  looks: '',
+  anglePreset: 'front',
+  lightSetups: [],
 };
 
+/**
+ * Recipes are bible PRESETS: every key they set is a studio field (board, aspect, angle preset, light set-ups,
+ * styles…). In Safe mode a preset only fills what the user left empty (`applyRecipe`).
+ */
 export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
   {
     id: 'historical-restore',
@@ -315,9 +363,11 @@ export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
       assetKind: 'character',
       boardLayout: 'hd-portrait',
       aspectPreset: '4:5',
+      anglePreset: 'front',
       selectedAngles: ['Front view', 'Close-up face'],
       selectedStyles: ['Archival Photo HD'],
       lighting: 'overcast-archival',
+      lightSetups: ['flat'],
       camera: '85mm-portrait',
       restore: {
         enabled: true,
@@ -333,14 +383,16 @@ export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
     id: 'character-turnaround',
     label: 'Character Multi-Angle Sheet',
     badge: 'Turnaround',
-    description: 'Consistent front, 3/4, profile & back turnaround board on a neutral reference background.',
+    description: 'Consistent turnaround (8 views, orthographic) on a neutral reference background.',
     patch: {
       assetKind: 'character',
       boardLayout: 'turnaround',
       aspectPreset: '16:9',
+      anglePreset: 'turnaround-8',
       selectedAngles: ['Front view', '3/4 left', 'Side profile', 'Back view'],
       selectedStyles: ['Photorealistic Studio'],
       lighting: 'neutral-studio',
+      lightSetups: ['flat'],
       camera: 'ortho-sheet',
     },
   },
@@ -348,12 +400,13 @@ export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
     id: 'time-style-board',
     label: 'Time & Multi-Style Evolution',
     badge: 'Evolution',
-    description: 'Generate the same figure evolving across decades and visual styles for reusable project references.',
+    description: 'The same figure at several ages (age stages) and in several visual styles.',
     patch: {
       assetKind: 'character',
       boardLayout: 'time-evolution',
       aspectPreset: '16:9',
       evolutionEnabled: true,
+      ages: '20, 45, 70',
       selectedStyles: ['Archival Photo HD', 'Historical Oil Painting', 'Ligne Claire'],
       lighting: 'natural-window',
       camera: '50mm-natural',
@@ -363,14 +416,27 @@ export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
     id: 'multi-asset-scale',
     label: 'Multi-Asset Proportion Lineup',
     badge: 'Scale',
-    description: 'Combine multiple characters & objects on one calibrated height chart to lock relative proportions.',
+    description: 'Several characters on one baseline, heights proportional (free lineup picture from their own pictures).',
     patch: {
       boardLayout: 'proportion-lineup',
       aspectPreset: '21:9',
       proportionsEnabled: true,
+      anglePreset: 'front',
       selectedAngles: ['Front view', 'Full body'],
       lighting: 'neutral-studio',
       camera: 'ortho-sheet',
+    },
+  },
+  {
+    id: 'lighting-matrix',
+    label: 'Lighting Matrix',
+    badge: 'Light',
+    description: 'The hero master under several light set-ups (one Light Room board per set-up).',
+    patch: {
+      assetKind: 'character',
+      boardLayout: 'hd-portrait',
+      aspectPreset: '4:5',
+      lightSetups: ['three-point', 'rembrandt', 'low-key'],
     },
   },
   {
@@ -402,44 +468,101 @@ export const WORKFLOW_RECIPES: WorkflowRecipe[] = [
   },
 ];
 
-function fillString(current: string, incoming: string | undefined, mode: 'fill-empty' | 'replace'): string {
-  if (incoming === undefined) return current;
-  if (mode === 'replace') return incoming;
-  return current.trim() ? current : incoming;
+// ── Recipes: Safe mode (fill what the user left empty) and Replace ─────────────────────────────────────────────
+
+/** Studio fields a recipe can set: top-level keys, `restore.<flag>` for the Restore switches. */
+export type StudioField = string;
+
+/** Plain-words names of the fields (the recipe report says exactly which changed and which were kept). */
+export const FIELD_LABELS: Record<string, string> = {
+  assetKind: 'Asset kind', assetName: 'Name', prompt: 'Creative direction', sourceText: 'Source notes', negativePrompt: 'Avoid',
+  boardLayout: 'Board', aspectPreset: 'Aspect', anglePreset: 'Angles preset', selectedAngles: 'Angles', selectedStyles: 'Styles',
+  lighting: 'Lighting', lightSetups: 'Light set-ups', camera: 'Camera', evolutionEnabled: 'Age timeline', proportionsEnabled: 'Lineup',
+  ages: 'Ages', looks: 'Looks', heightCm: 'Height', build: 'Build', imageCount: 'Boards per run',
+  'restore.enabled': 'Restore', 'restore.removeScratches': 'Remove scratches', 'restore.recoverFace': 'Recover face',
+  'restore.colorize': 'Colorize', 'restore.lockIdentity': 'Identity lock', 'restore.upscaleHD': 'Upscale',
+};
+
+export const fieldLabel = (field: StudioField) => FIELD_LABELS[field] ?? field;
+
+/** Flat read of a field (`restore.enabled` → data.restore.enabled). */
+export function fieldValue(data: AssetCreatorData, field: StudioField): unknown {
+  if (field.startsWith('restore.')) return data.restore[field.slice(8) as keyof RestoreConfig];
+  return (data as unknown as Record<string, unknown>)[field];
+}
+
+/** The fields a recipe patch sets (restore flags one by one). */
+export function recipeFields(recipe: WorkflowRecipe): StudioField[] {
+  const out: StudioField[] = [];
+  for (const [key, value] of Object.entries(recipe.patch)) {
+    if (key === 'restore' && value && typeof value === 'object') out.push(...Object.keys(value).map((k) => `restore.${k}`));
+    else out.push(key);
+  }
+  return out;
 }
 
 /**
- * Apply a workflow recipe safely.
- * - `fill-empty` (default): NEVER overwrites non-empty text fields or user prompt!
- *   Updates structural pipeline controls (boardLayout, restore flags, enabled switches)
- *   while preserving every character of text the user already wrote.
- * - `replace`: replaces recipe-supplied fields explicitly (caller saves an Undo snapshot first).
+ * Empty = nothing the user set: a blank text / empty list / null, or any field the user never touched
+ * (defaults and earlier recipes are not the user's choices). `touched` = fields the user edited by hand.
  */
-export function applyRecipeNonDestructive(
+export function isFieldEmpty(data: AssetCreatorData, field: StudioField, touched: ReadonlySet<StudioField>): boolean {
+  const v = fieldValue(data, field);
+  if (v === null || v === undefined) return true;
+  if (typeof v === 'string' && !v.trim()) return true;
+  if (Array.isArray(v) && v.length === 0) return true;
+  return !touched.has(field);
+}
+
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export interface RecipeResult {
+  next: AssetCreatorData;
+  /** Fields whose value changed. */
+  changed: StudioField[];
+  /** Fields the recipe wanted but the user had set (Safe mode). */
+  kept: StudioField[];
+}
+
+/**
+ * Apply a recipe preset. `fill-empty` (Safe): only fields the user left empty change; `replace`: every field the
+ * recipe sets (the caller keeps an Undo snapshot). Pure; `changed`/`kept` are measured, not promised.
+ */
+export function applyRecipe(
   current: AssetCreatorData,
   recipe: WorkflowRecipe,
-  mode: 'fill-empty' | 'replace' = 'fill-empty',
-): AssetCreatorData {
-  const p = recipe.patch;
-  return {
-    ...current,
-    assetKind: p.assetKind ?? current.assetKind,
-    assetName: fillString(current.assetName, p.assetName, mode),
-    prompt: fillString(current.prompt, p.prompt, mode),
-    sourceText: fillString(current.sourceText, p.sourceText, mode),
-    negativePrompt: fillString(current.negativePrompt, p.negativePrompt, mode),
-    restore: p.restore ? { ...current.restore, ...p.restore } : current.restore,
-    proportionsEnabled: p.proportionsEnabled !== undefined ? p.proportionsEnabled : current.proportionsEnabled,
-    boardLayout: p.boardLayout ?? current.boardLayout,
-    aspectPreset: p.aspectPreset ?? current.aspectPreset,
-    selectedAngles: p.selectedAngles ? [...p.selectedAngles] : current.selectedAngles,
-    selectedStyles: p.selectedStyles
-      ? (mode === 'replace' || current.selectedStyles.length === 0 ? [...p.selectedStyles] : Array.from(new Set([...current.selectedStyles, ...p.selectedStyles])))
-      : current.selectedStyles,
-    evolutionEnabled: p.evolutionEnabled !== undefined ? p.evolutionEnabled : current.evolutionEnabled,
-    lighting: p.lighting ?? current.lighting,
-    camera: p.camera ?? current.camera,
-  };
+  mode: 'fill-empty' | 'replace',
+  touched: ReadonlySet<StudioField> = new Set(),
+): RecipeResult {
+  const next: AssetCreatorData = { ...current, restore: { ...current.restore } };
+  const changed: StudioField[] = [];
+  const kept: StudioField[] = [];
+  for (const field of recipeFields(recipe)) {
+    const incoming = field.startsWith('restore.')
+      ? (recipe.patch.restore as Record<string, unknown> | undefined)?.[field.slice(8)]
+      : (recipe.patch as Record<string, unknown>)[field];
+    const before = fieldValue(current, field);
+    if (sameValue(before, incoming)) continue;
+    if (mode === 'fill-empty' && !isFieldEmpty(current, field, touched)) { kept.push(field); continue; }
+    const value = Array.isArray(incoming) ? [...incoming] : incoming;
+    if (field.startsWith('restore.')) (next.restore as unknown as Record<string, unknown>)[field.slice(8)] = value;
+    else (next as unknown as Record<string, unknown>)[field] = value;
+    changed.push(field);
+  }
+  return { next, changed, kept };
+}
+
+/** Fields whose values differ between two states (the measured before/after diff). */
+export function changedFields(before: AssetCreatorData, after: AssetCreatorData): StudioField[] {
+  const keys = new Set<string>([...Object.keys(before), ...Object.keys(after)]);
+  const out: StudioField[] = [];
+  for (const key of keys) {
+    if (key === 'restore') {
+      for (const flag of Object.keys({ ...before.restore, ...after.restore })) {
+        if (!sameValue(fieldValue(before, `restore.${flag}`), fieldValue(after, `restore.${flag}`))) out.push(`restore.${flag}`);
+      }
+    } else if (!sameValue((before as unknown as Record<string, unknown>)[key], (after as unknown as Record<string, unknown>)[key])) out.push(key);
+  }
+  return out;
 }
 
 /** Stage 04 framing — board/sheet layout lead-in so image models obey the layout. */
@@ -616,135 +739,308 @@ export function resolveAspectDimensions(presetId: AspectPresetId): { width: numb
   return { width: found.width, height: found.height, label: found.label };
 }
 
+/** sessionStorage: how the pending blueprint lands — 'insert' (Create character: the CURRENT project) or 'replace'. */
+export const PENDING_BLUEPRINT_MODE_KEY = 'ars:pending-blueprint-mode';
+
+/** Studio / cast blueprints are one-off carriers (removed after insert, cards get their versions). */
+export const isStudioBlueprint = (bp: Pick<Blueprint, 'id'>) => bp.id.startsWith('bp-asset-creator-') || bp.id.startsWith('bp-cast-');
+
 /**
- * Compile the Asset Creator configuration into a real connected Workshop Blueprint
- * so users can continue refining their asset graph on the infinite node canvas.
+ * R14 FIX STUDIO (STW-13): a studio / cast carrier travels to the workshop in sessionStorage under this key — never
+ * in the saved-graphs store, so an aborted navigation cannot leave a one-off \"bp-cast-…\" in Saved graphs.
+ */
+export const PENDING_STUDIO_BLUEPRINT_KEY = 'ars:pending-studio-blueprint';
+type SessionLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export function stashStudioBlueprint(storage: SessionLike, bp: Blueprint): void {
+  storage.setItem(PENDING_STUDIO_BLUEPRINT_KEY, JSON.stringify(bp));
+}
+
+/** The carrier stashed for `id` (read once: removed whatever it holds), else null. */
+export function takeStudioBlueprint(storage: SessionLike, id: string): Blueprint | null {
+  const raw = storage.getItem(PENDING_STUDIO_BLUEPRINT_KEY);
+  storage.removeItem(PENDING_STUDIO_BLUEPRINT_KEY);
+  if (!raw) return null;
+  try {
+    const bp = JSON.parse(raw) as Blueprint;
+    return bp && bp.id === id && Array.isArray(bp.nodes) ? bp : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * R14 FIX STUDIO (STW-12): the history label of a studio / cast insert — \"Added cast: Mara, Tom, Ada\",
+ * \"Added character Ada Quill\", \"Added the lineup picture\" — instead of the generic \"Added 5 cards\".
+ */
+export function studioInsertLabel(bp: Pick<Blueprint, 'id' | 'name' | 'nodes'>): string {
+  const names = bp.nodes
+    .filter((n) => n.moduleId === BIBLE_NODE_TYPE)
+    .map((n) => {
+      const bible = n.parameters?.bible as { name?: unknown } | undefined;
+      return String((typeof bible?.name === 'string' && bible.name.trim()) || n.parameters?.name || n.title || '').trim();
+    })
+    .filter(Boolean);
+  if (bp.id.startsWith('bp-cast-lineup-')) return 'Added the lineup picture';
+  if (bp.id.startsWith('bp-cast-')) return names.length ? `Added cast: ${names.join(', ')}` : `Added ${bp.name}`;
+  if (names.length === 1) return `Added character ${names[0]}`;
+  return names.length ? `Added characters: ${names.join(', ')}` : `Added ${bp.name}`;
+}
+
+/** A dropped / picked file as the studio sees it (a DOM File fits). */
+export interface StudioDropFile { name: string; type?: string; size?: number }
+export interface StudioDropPlan<F extends StudioDropFile> { pictures: F[]; voices: F[]; rejected: { name: string; reason: string }[] }
+
+/**
+ * R14 FIX STUDIO (ADVOCATE-04, §5 \"drop 5 files in one zone\"): sort ONE drop / pick into pictures and voice samples;
+ * every other file is named with the reason it was not added (nothing dropped silently). Kind by extension first
+ * (lib/import/importKinds `classifyFile`), voices only for characters and up to `voiceRoom`.
+ */
+export function sortStudioDrop<F extends StudioDropFile>(files: readonly F[], opts: { character: boolean; voiceRoom: number }): StudioDropPlan<F> {
+  const plan: StudioDropPlan<F> = { pictures: [], voices: [], rejected: [] };
+  for (const file of files) {
+    const c = classifyFile(file);
+    if ('skip' in c) { plan.rejected.push({ name: file.name, reason: c.skip }); continue; }
+    if (c.kind === 'picture') { plan.pictures.push(file); continue; }
+    if (c.kind !== 'audio') { plan.rejected.push({ name: file.name, reason: `${c.kind} — only pictures and voice samples` }); continue; }
+    if (!opts.character) { plan.rejected.push({ name: file.name, reason: 'voice samples are for characters' }); continue; }
+    if (plan.voices.length >= opts.voiceRoom) { plan.rejected.push({ name: file.name, reason: 'over the limit of 5 voice samples' }); continue; }
+    plan.voices.push(file);
+  }
+  return plan;
+}
+
+// ── Studio → Character Bible → workshop graph (CB-06) ──────────────────────────────────────────────────────────
+
+/** "20, 45, 70" → [20, 45, 70] (integers 0-110, order kept, duplicates dropped, at most 8). */
+export function parseAges(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/\d+(?:\.\d+)?/g)) {
+    const n = Math.round(Number(m[0]));
+    if (n >= 0 && n <= 110 && !out.includes(n)) out.push(n);
+  }
+  return out.slice(0, 8);
+}
+
+/** "Natural, Smoky" → ['Natural', 'Smoky'] (commas, semicolons or new lines). */
+export function parseList(text: string): string[] {
+  return text.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+}
+
+/** Identity lock from the distinguishing marks: "a; b; c" (or a comma list), 12 at most. */
+export function identityLockOf(marks: string): string[] {
+  const parts = marks.split(/[;\n]/).map((x) => x.trim()).filter(Boolean);
+  const list = parts.length === 1 && parts[0].includes(',') ? parseList(parts[0]) : parts;
+  return list.slice(0, 12);
+}
+
+const lookIdAt = (i: number) => `look-${String.fromCharCode(97 + (i % 26))}`;
+
+/** The studio record as ONE Character Bible (no second data model: what the workshop card holds). Pure. */
+export function studioToBible(state: AssetCreatorData, extraRefUrls: string[] = []): CharacterBible {
+  const c = state.character;
+  const bible = emptyBible();
+  bible.name = state.assetName.trim().slice(0, 60) || `New ${state.assetKind}`;
+  const lock = identityLockOf(c.distinguishingMarks);
+  if (lock.length) bible.identityLock = lock;
+  if (state.heightCm && state.heightCm > 0) bible.heightCm = Math.round(state.heightCm);
+  if ((BUILDS as readonly string[]).includes(state.build)) bible.build = state.build;
+  const ages = parseAges(state.ages);
+  const firstAge = ages[0] ?? parseAges(c.age)[0];
+  if (firstAge !== undefined) bible.ageYears = firstAge;
+  if (ages.length > 1) bible.ageStages = ages.map((years, i) => ({ id: `age-${i + 1}`, years }));
+  const appearance = [c.proportions.trim(), state.prompt.trim()].filter(Boolean).join('. ');
+  if (appearance) bible.appearance = appearance;
+  const lookNames = parseList(state.looks);
+  const looks: Look[] = (lookNames.length ? lookNames : c.clothes.trim() ? ['Natural'] : [])
+    .map((name, i) => ({ id: lookIdAt(i), name, ...(i === 0 && c.clothes.trim() ? { wardrobe: c.clothes.trim() } : {}) }));
+  if (looks.length) { bible.looks = looks; bible.activeLookId = looks[0].id; }
+  if (c.voice.trim()) bible.voice = { ...bible.voice, style: c.voice.trim() };
+  bible.voice = {
+    ...bible.voice,
+    samples: state.voiceFiles.slice(0, 5).map((f, i) => ({
+      id: `voice-${i + 1}`, url: f.url, label: f.name,
+      ...(f.durationSec ? { durationSec: f.durationSec } : {}), ...(f.format ? { format: f.format } : {}),
+    })),
+  };
+  const seen = new Set<string>();
+  const pictures = [
+    ...state.refFiles.map((f) => ({ url: f.url, name: f.name, width: f.width, height: f.height, tags: f.tags })),
+    ...extraRefUrls.map((url) => ({ url, name: undefined, width: undefined, height: undefined, tags: undefined })),
+  ].filter((p) => p.url && !p.url.startsWith('data:') && !seen.has(p.url) && seen.add(p.url));
+  bible.refs = pictures.map((p, i) => ({
+    id: `studio-ref-${i + 1}`, url: p.url, tags: { ...(p.tags ?? {}) }, source: 'studio' as const,
+    ...(i === 0 ? { approved: true } : {}), ...(p.name ? { name: p.name } : {}),
+    ...(p.width ? { width: p.width } : {}), ...(p.height ? { height: p.height } : {}),
+  }));
+  if (bible.refs[0]) bible.heroRefId = bible.refs[0].id;
+  return bible;
+}
+
+/**
+ * A saved bible back into the studio (CB-12 load when the file holds no studio record). Only the bible's own
+ * fields are restored; the rest of the studio keeps its defaults. Pure; `studioToBible(bibleToStudio(b))` keeps
+ * name, height, build, ages, looks (+ first wardrobe), identity lock, voice samples and every picture.
+ */
+export function bibleToStudio(bible: CharacterBible): AssetCreatorData {
+  const firstLook = bible.looks[0];
+  const ages = bible.ageStages.length ? bible.ageStages.map((a) => a.years) : bible.ageYears !== undefined ? [bible.ageYears] : [];
+  const hero = bible.refs.find((r) => r.id === bible.heroRefId);
+  const refs = hero ? [hero, ...bible.refs.filter((r) => r !== hero)] : bible.refs;
+  return {
+    ...ASSET_CREATOR_DEFAULTS,
+    assetKind: 'character',
+    assetName: bible.name,
+    prompt: bible.appearance ?? '',
+    character: {
+      ...ASSET_CREATOR_DEFAULTS.character,
+      clothes: firstLook?.wardrobe ?? '',
+      voice: bible.voice.style ?? '',
+      distinguishingMarks: bible.identityLock.join('; '),
+    },
+    refFiles: refs.map((r) => ({
+      url: r.url, name: r.name ?? r.url.split('/').pop() ?? 'picture', tags: { ...r.tags },
+      ...(r.width ? { width: r.width } : {}), ...(r.height ? { height: r.height } : {}),
+    })),
+    voiceFiles: bible.voice.samples.map((s) => ({
+      url: s.url, name: s.label ?? s.url.split('/').pop() ?? 'voice',
+      ...(s.durationSec ? { durationSec: s.durationSec } : {}), ...(s.format ? { format: s.format } : {}),
+    })),
+    heightCm: bible.heightCm ?? null,
+    build: bible.build ?? '',
+    ages: ages.join(', '),
+    looks: bible.looks.map((l) => l.name).join(', '),
+  };
+}
+
+/** The studio record as stored inside a saved bible: no data URLs (pictures are already the bible's files). */
+export function studioRecordForSave(state: AssetCreatorData): Record<string, unknown> {
+  return { ...state, inlineReferenceUrls: [], referenceAssetIds: [] };
+}
+
+/** A stored studio record (saved bible) read back tolerantly over the defaults. */
+export function studioFromRecord(record: Record<string, unknown>): AssetCreatorData {
+  const r = record as Partial<AssetCreatorData>;
+  return {
+    ...ASSET_CREATOR_DEFAULTS, ...r,
+    restore: { ...ASSET_CREATOR_DEFAULTS.restore, ...(r.restore ?? {}) },
+    character: { ...ASSET_CREATOR_DEFAULTS.character, ...(r.character ?? {}) },
+    object: { ...ASSET_CREATOR_DEFAULTS.object, ...(r.object ?? {}) },
+    place: { ...ASSET_CREATOR_DEFAULTS.place, ...(r.place ?? {}) },
+    action: { ...ASSET_CREATOR_DEFAULTS.action, ...(r.action ?? {}) },
+    inlineReferenceUrls: [], referenceAssetIds: [],
+    refFiles: Array.isArray(r.refFiles) ? r.refFiles.filter((f) => f && typeof f.url === 'string' && !f.url.startsWith('data:')) : [],
+    voiceFiles: Array.isArray(r.voiceFiles) ? r.voiceFiles.filter((f) => f && typeof f.url === 'string' && !f.url.startsWith('data:')) : [],
+  };
+}
+
+/** Sheet layout for a studio board. */
+const SHEET_LAYOUT: Record<BoardLayoutId, string> = {
+  'hd-portrait': 'closeup', turnaround: 'turnaround', expressions: 'expressions',
+  'style-board': 'turnaround', 'time-evolution': 'turnaround', 'proportion-lineup': 'turnaround',
+};
+
+/** Bible light set-up → Light Room quick setup (catalog LIGHTING ids). */
+const LIGHT_ROOM_SETUP: Record<string, string> = {
+  flat: 'overcast', 'three-point': 'three-point', rembrandt: 'rembrandt', butterfly: 'three-point',
+  split: 'low-key', 'high-key': 'high-key', 'low-key': 'low-key', rim: 'rim',
+};
+
+/** Camera Angle shots for bible views (Camera Angle's own turnaround convention: yaw −180…180, 50 mm). */
+export function viewShots(views: ViewId[]): CameraShot[] {
+  return views.map((id) => {
+    const v = viewOf(id)!;
+    return { id: `view-${id}`, label: v.label[0].toUpperCase() + v.label.slice(1), yaw: wrapYaw(v.yaw), pitch: 0, roll: 0, distance: 1, lens: '50mm', shot: 'auto', preset: 'turnaround' };
+  });
+}
+
+const capital = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+
+function styleDnaParams(state: AssetCreatorData): Record<string, unknown> {
+  const first = state.selectedStyles[0]?.toLowerCase() ?? '';
+  return {
+    artStyle: first.includes('oil') ? 'oil-painting' : first.includes('ink') ? 'ink' : first.includes('water') ? 'watercolor' : 'photorealistic',
+    keywords: state.selectedStyles.join(', '),
+    avoid: state.negativePrompt,
+  };
+}
+
+/** Wire ids/ports in one place (the blueprint's connections). */
+const wire = (from: string, fromPort: string, to: string, toPort: string): BlueprintConnection =>
+  ({ id: `ac-e-${from}-${fromPort}-${to}-${toPort}`, fromNodeId: from, fromPort, toNodeId: to, toPort });
+
+/** Does the catalog give `type` an input `port`? (Light Room gains `character` from lane CONSUMERS.) */
+export type HasInput = (type: string, port: string) => boolean;
+
+/**
+ * Compile the studio into a Workshop Blueprint. Character: ONE bible card (`params.bible`: every ref, height,
+ * ages, looks, voice samples) wired to its boards — Character Sheet (layout, aspect, count), Camera Angle (angle
+ * preset of more than one view), one Light Room per light set-up, Upscale when Restore is on. Style lives only in
+ * Style DNA. No legacy image-import: pictures are refs of the bible (stored files, never data URLs).
  */
 export function compileAssetCreatorToBlueprint(
   state: AssetCreatorData,
-  referenceUrl?: string,
+  opts: { extraRefUrls?: string[]; hasInput?: HasInput; now?: number } = {},
 ): Blueprint {
-  const now = Date.now();
+  const now = opts.now ?? Date.now();
   const nodes: BlueprintNode[] = [];
   const connections: BlueprintConnection[] = [];
   const name = state.assetName.trim() || `New ${state.assetKind}`;
   const compiledPrompt = compileAssetPrompt(state);
+  const hasInput = opts.hasInput ?? (() => false);
 
-  // 1. Source image import node (if user has a reference or enabled restoration)
-  let sourceNodeId: string | null = null;
-  if (referenceUrl || state.restore.enabled) {
-    sourceNodeId = 'ac-import';
-    nodes.push({
-      id: sourceNodeId,
-      moduleId: 'image-import',
-      x: 40,
-      y: 80,
-      parameters: referenceUrl ? { file: referenceUrl } : {},
-    });
-  }
-
-  // 2. Optional restoration / upscale node
-  let upstreamImageId = sourceNodeId;
-  if (state.restore.enabled && sourceNodeId) {
-    const restoreId = 'ac-restore';
-    nodes.push({
-      id: restoreId,
-      moduleId: 'upscale',
-      x: 420,
-      y: 80,
-      parameters: {
-        factor: '2',
-        detailBoost: state.restore.upscaleHD ? 0.75 : 0.45,
-        sharpen: 0.35,
-        denoise: state.restore.removeScratches ? 0.45 : 0.15,
-        faceRestore: state.restore.recoverFace,
-      },
-    });
-    connections.push({
-      id: 'ac-e-import-restore',
-      fromNodeId: sourceNodeId,
-      fromPort: 'image',
-      toNodeId: restoreId,
-      toPort: 'image',
-    });
-    upstreamImageId = restoreId;
-  }
-
-  // 3. Style DNA node
   const styleId = 'ac-style';
-  nodes.push({
-    id: styleId,
-    moduleId: 'style-dna',
-    x: 420,
-    y: 340,
-    parameters: {
-      artStyle: state.selectedStyles[0]?.toLowerCase().includes('oil')
-        ? 'oil-painting'
-        : state.selectedStyles[0]?.toLowerCase().includes('ink')
-          ? 'ink'
-          : state.selectedStyles[0]?.toLowerCase().includes('water')
-            ? 'watercolor'
-            : 'photorealistic',
-      keywords: state.selectedStyles.join(', '),
-      avoid: state.negativePrompt,
-    },
-  });
+  nodes.push({ id: styleId, moduleId: 'style-dna', x: 40, y: 420, parameters: styleDnaParams(state) });
 
-  // 4. Asset identity & sheet generation nodes based on assetKind
   if (state.assetKind === 'character') {
+    const bible = studioToBible(state, opts.extraRefUrls);
     const charId = 'ac-character';
     nodes.push({
-      id: charId,
-      moduleId: 'character-profile',
-      x: 40,
-      y: 340,
-      parameters: {
-        name,
-        age: Number.parseInt(state.character.age, 10) || 35,
-        gender: state.character.genderBuild,
-        appearance: [state.character.proportions, state.character.distinguishingMarks, state.sourceText].filter(Boolean).join('. '),
-        wardrobe: state.character.clothes,
-        accent: state.character.voice,
-      },
+      id: charId, moduleId: BIBLE_NODE_TYPE, x: 40, y: 80, title: bible.name,
+      parameters: { name: bible.name, bible, refs: bible.refs.map((r) => r.url) },
     });
-
+    const emotion = (state.character.emotions[0] ?? '').toLowerCase();
     const sheetId = 'ac-sheet';
     nodes.push({
-      id: sheetId,
-      moduleId: 'character-sheet-gen',
-      x: 840,
-      y: 180,
+      id: sheetId, moduleId: 'character-sheet-gen', x: 420, y: 80, title: `${bible.name} · sheet`,
       parameters: {
-        name,
-        appearance: compiledPrompt,
-        layout: state.boardLayout === 'expressions' ? 'expressions' : state.boardLayout === 'hd-portrait' ? 'closeup' : 'turnaround',
-        emotion: (state.character.emotions[0] || 'neutral').toLowerCase(),
-        extra: state.prompt,
+        layout: SHEET_LAYOUT[state.boardLayout] ?? 'turnaround',
+        ...((EXPRESSIONS as readonly string[]).includes(emotion) ? { emotion } : {}),
+        aspectRatio: state.aspectPreset,
+        variantCount: Math.max(1, Math.min(6, state.imageCount)),
       },
     });
+    connections.push(wire(charId, 'character', sheetId, 'character'), wire(styleId, 'style', sheetId, 'style'));
 
-    connections.push({
-      id: 'ac-e-char-sheet',
-      fromNodeId: charId,
-      fromPort: 'character',
-      toNodeId: sheetId,
-      toPort: 'character',
-    });
-    connections.push({
-      id: 'ac-e-style-sheet',
-      fromNodeId: styleId,
-      fromPort: 'style',
-      toNodeId: sheetId,
-      toPort: 'style',
-    });
-    if (upstreamImageId) {
-      connections.push({
-        id: 'ac-e-ref-sheet',
-        fromNodeId: upstreamImageId,
-        fromPort: 'image',
-        toNodeId: sheetId,
-        toPort: 'ref',
+    const preset = ANGLE_PRESETS.find((p) => p.id === state.anglePreset);
+    if (preset && preset.views.length > 1) {
+      const camId = 'ac-angles';
+      nodes.push({
+        id: camId, moduleId: 'camera-angle', x: 800, y: 80, title: `${bible.name} · ${preset.label}`,
+        parameters: { angles: viewShots(preset.views), subject: bible.name, aspect: 'same' },
       });
+      connections.push(wire(sheetId, 'sheet', camId, 'image'));
+      if (hasInput('camera-angle', 'character')) connections.push(wire(charId, 'character', camId, 'character'));
+    }
+
+    state.lightSetups.filter((id) => LIGHT_ROOM_SETUP[id]).forEach((id, i) => {
+      const lightId = `ac-light-${id}`;
+      const label = LIGHT_SETUP_OPTIONS.find((l) => l.id === id)?.label ?? id;
+      nodes.push({
+        id: lightId, moduleId: 'light-room', x: 800, y: 340 + i * 260, title: `${bible.name} · ${label} light`,
+        parameters: { setup: LIGHT_ROOM_SETUP[id], notes: capital(lightPhrase({ light: id })) },
+      });
+      connections.push(wire(sheetId, 'sheet', lightId, 'image'));
+      if (hasInput('light-room', 'character')) connections.push(wire(charId, 'character', lightId, 'character'));
+    });
+
+    if (state.restore.enabled) {
+      const restoreId = 'ac-restore';
+      nodes.push({
+        id: restoreId, moduleId: 'upscale', x: 1180, y: 80, title: `${bible.name} · HD master`,
+        parameters: { mode: state.restore.recoverFace ? 'enhance' : 'upscale', target: state.restore.upscaleHD ? '4K' : '2K', strength: state.restore.removeScratches ? 0.7 : 0.5 },
+      });
+      connections.push(wire(sheetId, 'sheet', restoreId, 'image'));
     }
   } else if (state.assetKind === 'object') {
     const propId = 'ac-prop';
@@ -810,7 +1106,7 @@ export function compileAssetCreatorToBlueprint(
 
   return {
     id: `bp-asset-creator-${now}`,
-    name: `${name} — Asset Graph`,
+    name: `${name} — Character Bible`,
     description: `Generated from Asset Creator (${state.assetKind}, ${state.boardLayout}).`,
     category: 'image',
     nodes,

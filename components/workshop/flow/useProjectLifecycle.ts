@@ -4,8 +4,50 @@ import { useSettingsStore, useLogStore } from '@/stores';
 import { useBlueprintStore } from '@/stores/blueprintStore';
 import { PENDING_BLUEPRINT_KEY } from '@/lib/pipeline/blueprintBridge';
 import { CLUSTER_GAP_MIN_X, packCluster, plateAround } from '@/lib/pipeline/clusterLayout';
+import { withCharacterVersion } from '@/lib/pipeline/characterRefs';
+import { PENDING_BLUEPRINT_MODE_KEY, isStudioBlueprint, studioInsertLabel, takeStudioBlueprint } from '@/lib/assets/assetCreatorGraph';
+import { BIBLE_NODE_TYPE } from '@/lib/bible';
 import { matchShortcut } from '@/lib/shortcuts';
+import type { Blueprint } from '@/types/blueprint';
 import type { PipelineNode } from '@/types/pipeline';
+
+const newId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `v-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * R14 STUDIO-BRIDGE: insert a studio / cast blueprint as ONE undo step — the cards (applyBlueprint) and, in the
+ * same tick, each bible card's Character version + the lineup picture as the Lineup Import's version (blueprints
+ * copy params, never versions). Returns the inserted node ids.
+ */
+/** STW-12: name the insert's history step (store action `labelLastEdit`, see artifacts/r14-assets/fix-studio/proposals.md). */
+function labelInsert(label: string): void {
+  usePipelineStore.getState().labelLastEdit(label);
+}
+
+export function insertStudioBlueprint(blueprint: Blueprint, mode: 'replace' | 'insert'): string[] {
+  const before = new Set(usePipelineStore.getState().nodes.map((n) => n.id));
+  usePipelineStore.getState().applyBlueprint(blueprint, mode);
+  const now = Date.now();
+  const inserted: string[] = [];
+  usePipelineStore.setState((s) => ({
+    nodes: s.nodes.map((n) => {
+      if (mode === 'insert' && before.has(n.id)) return n;
+      inserted.push(n.id);
+      if (n.type === BIBLE_NODE_TYPE) return withCharacterVersion(n, newId, now);
+      const lineup = n.params.lineup as { width?: number; height?: number } | undefined;
+      if (n.type === 'import' && lineup && typeof n.params.file === 'string' && n.variants.length === 0) {
+        const id = newId();
+        const name = n.params.file.split('/').pop() ?? 'lineup.png';
+        return {
+          ...n, activeVariantId: id,
+          variants: [{ id, label: name, createdAt: now, image: n.params.file, meta: { imported: true, name, width: lineup.width, height: lineup.height, sourceKind: 'file', board: 'lineup' } }],
+        };
+      }
+      return n;
+    }),
+  }));
+  labelInsert(studioInsertLabel(blueprint));
+  return inserted;
+}
 
 interface Project { id: string; name: string }
 
@@ -40,12 +82,22 @@ export function useProjectLifecycle(
     if (typeof window === 'undefined') return;
     if (isLoadingProject || loadedProjectId !== currentProject.id) return;
     const applyPending = () => {
+      // STW-13: carriers left in Saved graphs by older builds (or an aborted navigation) are not saved graphs.
+      for (const leftover of useBlueprintStore.getState().blueprints.filter(isStudioBlueprint)) useBlueprintStore.getState().removeBlueprint(leftover.id);
       const blueprintId = sessionStorage.getItem(PENDING_BLUEPRINT_KEY);
       if (!blueprintId) return;
+      const mode = sessionStorage.getItem(PENDING_BLUEPRINT_MODE_KEY) === 'insert' ? 'insert' : 'replace';
+      sessionStorage.removeItem(PENDING_BLUEPRINT_KEY);
+      sessionStorage.removeItem(PENDING_BLUEPRINT_MODE_KEY);
+      if (isStudioBlueprint({ id: blueprintId })) {
+        // Studio / cast graphs are one-off carriers (sessionStorage): drop them once on the canvas.
+        const carrier = takeStudioBlueprint(sessionStorage, blueprintId);
+        if (carrier) insertStudioBlueprint(carrier, mode);
+        return;
+      }
       useBlueprintStore.getState().ensureStarters();
       const blueprint = useBlueprintStore.getState().blueprints.find((item) => item.id === blueprintId);
-      sessionStorage.removeItem(PENDING_BLUEPRINT_KEY);
-      if (blueprint) usePipelineStore.getState().applyBlueprint(blueprint, 'replace');
+      if (blueprint) usePipelineStore.getState().applyBlueprint(blueprint, mode);
     };
     if (useBlueprintStore.persist.hasHydrated()) {
       applyPending();

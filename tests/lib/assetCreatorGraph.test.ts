@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ASSET_CREATOR_DEFAULTS,
   WORKFLOW_RECIPES,
-  applyRecipeNonDestructive,
+  applyRecipe,
   compileAssetCreatorToBlueprint,
   compileAssetPrompt,
   resolveAspectDimensions,
@@ -10,7 +10,7 @@ import {
 } from '@/lib/assets/assetCreatorGraph';
 
 describe('assetCreatorGraph', () => {
-  it('applyRecipeNonDestructive in fill-empty mode NEVER overwrites user prompt, name, or sourceText', () => {
+  it('applyRecipe in fill-empty (Safe) mode NEVER overwrites user prompt, name, or sourceText', () => {
     const custom: AssetCreatorData = {
       ...ASSET_CREATOR_DEFAULTS,
       assetName: 'Marie Curie (1911)',
@@ -20,7 +20,7 @@ describe('assetCreatorGraph', () => {
     };
 
     const recipe = WORKFLOW_RECIPES.find((r) => r.id === 'historical-restore')!;
-    const merged = applyRecipeNonDestructive(custom, recipe, 'fill-empty');
+    const { next: merged } = applyRecipe(custom, recipe, 'fill-empty', new Set(['negativePrompt']));
 
     expect(merged.assetName).toBe(custom.assetName);
     expect(merged.prompt).toBe(custom.prompt);
@@ -130,7 +130,7 @@ describe('assetCreatorGraph', () => {
     expect(placePrompt).toContain('cobblestone slope, gas lamps');
   });
 
-  it('compiles a connected Workshop Blueprint for character with restoration', () => {
+  it('compiles a connected Workshop Blueprint for character with restoration (bible card, no image-import)', () => {
     const bp = compileAssetCreatorToBlueprint(
       {
         ...ASSET_CREATOR_DEFAULTS,
@@ -138,17 +138,19 @@ describe('assetCreatorGraph', () => {
         assetName: 'Victor Hugo',
         restore: { ...ASSET_CREATOR_DEFAULTS.restore, enabled: true },
       },
-      'data:image/png;base64,abc',
+      { extraRefUrls: ['data:image/png;base64,abc', '/generated/imp-0123456789abcdef-hugo.webp'] },
     );
 
     expect(bp.name).toContain('Victor Hugo');
     const moduleIds = bp.nodes.map((n) => n.moduleId);
-    expect(moduleIds).toContain('image-import');
+    expect(moduleIds).not.toContain('image-import');
+    const bible = bp.nodes.find((n) => n.moduleId === 'character-profile')!.parameters.bible as { refs: { url: string }[] };
+    expect(bible.refs.map((r) => r.url)).toEqual(['/generated/imp-0123456789abcdef-hugo.webp']);
     expect(moduleIds).toContain('upscale');
     expect(moduleIds).toContain('character-profile');
     expect(moduleIds).toContain('style-dna');
     expect(moduleIds).toContain('character-sheet-gen');
-    expect(bp.connections.length).toBeGreaterThanOrEqual(4);
+    expect(bp.connections.length).toBeGreaterThanOrEqual(3);
   });
 
   it('resolves aspect presets within /api/generate bounds (256..2048)', () => {

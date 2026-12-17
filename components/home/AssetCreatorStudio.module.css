@@ -602,6 +602,22 @@
   display: none;
 }
 
+/* R14 FIX STUDIO (ADVOCATE-04): one drop zone for pictures + voice samples (§5). */
+.dropZone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.dropZone[data-over='1'] {
+  border-color: rgba(124, 92, 255, 0.85);
+  background: rgba(124, 92, 255, 0.08);
+}
+
 .refStrip {
   display: flex;
   flex-wrap: wrap;
@@ -706,18 +722,12 @@
   flex: 1;
 }
 
-/* ── Node 03: Multi-Asset Scale & Proportions SVG Chart ─────────── */
+/* ── Node 03: Multi-Asset Scale & Proportions lineup ─────────── */
 .scaleChartBox {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 10px 12px;
-}
-
-.scaleSvg {
-  width: 100%;
-  height: 132px;
-  display: block;
 }
 
 .castList {

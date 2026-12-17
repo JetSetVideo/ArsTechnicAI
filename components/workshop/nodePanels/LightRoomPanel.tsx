@@ -1,7 +1,16 @@
-// Inspector panel for the Light Room node (U8 / D5) — OWNER: W7 lane `lightroom`.
+// Inspector panel for the Light Room node (U8 / D5) — OWNER: W7 lane `lightroom`; R14 lane CONSUMERS (lighting matrix).
 // Thumb of the wired picture with the rig drawn on it, rigs, lights list + selected-light fields,
-// existing light, gaffer notes, render options, the prompt that will be sent, and Relight (= the node run).
-import React, { useMemo, useState } from 'react';
+// existing light, gaffer notes, the lighting matrix (light presets × ages × looks of a wired Character, CB-10),
+// render options, the prompt that will be sent, and Relight (= the node run; a matrix above the user's limit asks once).
+// R14 FIX (BRK-13): only the confirm's own button spends, and only on a deliberate press (never the 2nd click of the
+// double-click that opened it); BRK-10: the limit is the project's (lowest Generate "Ask before spending more than").
+import React, { useMemo, useRef, useState } from 'react';
+import type { PipelineNode } from '@/types/pipeline';
+import type { RunInput } from '@/lib/pipeline/runners';
+import { bibleOf } from '@/lib/bible';
+import {
+  LIGHT_CHARACTER_PORT, LIGHT_PRESETS, approveLightMatrix, lightMatrixPlan, presetPhrase, type LightMatrixPlan,
+} from '@/lib/pipeline/runners/lightRoom';
 import { Lamp, Maximize2, Play, Loader2, Copy, Square } from 'lucide-react';
 import { requestExpandStop } from '@/lib/expand/client';
 import { registerNodePanel, type NodePanelProps } from './registry';
@@ -12,6 +21,7 @@ import { buildRelightPrompt } from '@/lib/lightroom/prompt';
 import { estimateRelightUsd } from '@/lib/lightroom/estimate';
 import { lightRoomSettings } from '@/lib/lightroom/run';
 import { formatUsd } from '@/lib/usage/pricing';
+import { isDeliberateConfirm, projectLimit } from '@/lib/pipeline/runQuote';
 import { useLightRoom, useWiredPicture } from '../lightroom/useLightRoom';
 import { useRigActions } from '../lightroom/useRigActions';
 import { LightOverlay } from '../lightroom/LightOverlay';
@@ -20,14 +30,97 @@ import { LightProps } from '../lightroom/LightProps';
 import { LightStage } from '../lightroom/LightStage';
 import wf from '../WorkshopFlow.module.css';
 import s from '../lightroom/LightRoom.module.css';
+import ep from './EditNodePanels.module.css';
+const matrixKey = (plan: LightMatrixPlan) => `${plan.formula}|${plan.cells.map((c) => c.label).join(',')}`;
+const toggled = <T,>(list: T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const numList = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter((x) => Number.isFinite(x)) : []);
+
+/** The wires the matrix plan reads (Character + Light reference), built from single store selections. */
+function useMatrixInputs(nodeId: string): { inputs: RunInput[]; character?: PipelineNode } {
+  const charEdge = usePipelineStore((st) => st.edges.find((e) => e.to === nodeId && e.toPort === LIGHT_CHARACTER_PORT));
+  const character = usePipelineStore((st) => (charEdge ? st.nodes.find((n) => n.id === charEdge.from) : undefined));
+  const refEdge = usePipelineStore((st) => st.edges.find((e) => e.to === nodeId && e.toPort === 'reference'));
+  const refNode = usePipelineStore((st) => (refEdge ? st.nodes.find((n) => n.id === refEdge.from) : undefined));
+  return useMemo(() => {
+    const inputs: RunInput[] = [];
+    if (refEdge && refNode) inputs.push({ edge: refEdge, port: 'reference', type: refEdge.type, source: refNode, variants: [] });
+    if (charEdge && character) inputs.push({ edge: charEdge, port: LIGHT_CHARACTER_PORT, type: charEdge.type, source: character, variants: [] });
+    return { inputs, character };
+  }, [charEdge, character, refEdge, refNode]);
+}
+
+interface MatrixProps { node: PipelineNode; plan: LightMatrixPlan; character?: PipelineNode; set: (key: string, value: unknown) => void }
+
+/** CB-10: light presets × ages × looks of the wired Character, with the formula and price shown before any spend. */
+const LightMatrix: React.FC<MatrixProps> = ({ node, plan, character, set }) => {
+  const presets = strList(node.params.lightPresets);
+  const looks = strList(node.params.matrixLooks);
+  const ages = numList(node.params.matrixAges);
+  const bible = character ? bibleOf(character) : undefined;
+  const ageOptions = bible ? [...new Set([bible.ageYears, ...bible.ageStages.map((a) => a.years)].filter((a): a is number => typeof a === 'number'))] : [];
+  const name = plan.character?.name ?? bible?.name ?? '';
+  return (
+    <fieldset data-light-matrix data-runs={plan.runs} data-usd={plan.usd.toFixed(4)}
+      style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <legend className={s.sectionHead} style={{ width: '100%' }}><span>Lighting matrix</span></legend>
+      <div role="group" aria-label="Light set-ups" data-light-matrix-axis="presets" className={ep.matrixGrid}>
+        {LIGHT_PRESETS.map((p) => (
+          <label key={p.id} className={ep.matrixCheck} title={presetPhrase(p)}>
+            <input type="checkbox" checked={presets.includes(p.id)} data-light-preset={p.id}
+              aria-label={`Light set-up ${p.label}: ${presetPhrase(p)}`} onChange={() => set('lightPresets', toggled(presets, p.id))} />
+            {p.label}
+          </label>
+        ))}
+      </div>
+      {bible ? (
+        <>
+          {ageOptions.length > 0 && (
+            <div role="group" aria-label={`Ages of ${name}`} data-light-matrix-axis="ages" className={ep.matrixRow}>
+              {ageOptions.map((a) => (
+                <label key={a} className={ep.matrixCheck}>
+                  <input type="checkbox" checked={ages.includes(a)} data-light-age={a} aria-label={`Age ${a} — ${name}`}
+                    onChange={() => set('matrixAges', toggled(ages, a))} />
+                  {`Age ${a}`}
+                </label>
+              ))}
+            </div>
+          )}
+          {bible.looks.length > 0 && (
+            <div role="group" aria-label={`Looks of ${name}`} data-light-matrix-axis="looks" className={ep.matrixRow}>
+              {bible.looks.map((l) => (
+                <label key={l.id} className={ep.matrixCheck}>
+                  <input type="checkbox" checked={looks.includes(l.id)} data-light-look={l.id} aria-label={`Look ${l.name || l.id} — ${name}`}
+                    onChange={() => set('matrixLooks', toggled(looks, l.id))} />
+                  {`Look ${l.name || l.id}`}
+                </label>
+              ))}
+            </div>
+          )}
+          <p className={s.muted}>{`${name}: ${plan.refs} reference picture${plan.refs === 1 ? '' : 's'} ride on every relight; identity kept.`}</p>
+        </>
+      ) : (
+        <p className={s.muted}>Wire a Character to add its ages and looks to the matrix.</p>
+      )}
+      {plan.active && (
+        <p className={s.muted} data-light-matrix-formula aria-live="polite">{`${plan.formula} · ≈ ${formatUsd(plan.usd)}`}</p>
+      )}
+    </fieldset>
+  );
+};
 
 export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const runNode = usePipelineStore((st) => st.runNode);
   const { lights, existing, commit, set } = useLightRoom(node);
   const picture = useWiredPicture(node.id, 'image');
   const reference = useWiredPicture(node.id, 'reference');
+  const { inputs: matrixInputs, character } = useMatrixInputs(node.id);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [stageOpen, setStageOpen] = useState(false);
+  const limit = usePipelineStore((st) => projectLimit(st.nodes));
+  /** The quoted matrix waiting for its confirm + when it appeared (a press before it is armed is ignored). */
+  const [confirmAsk, setConfirmAsk] = useState<{ key: string; at: number } | null>(null);
+  const relightRef = useRef<HTMLButtonElement>(null);
   const selected = lights.find((l) => l.id === selectedId) ?? null;
   const actions = useRigActions(lights, commit, selected?.id ?? null, setSelectedId);
   const settings = lightRoomSettings(node.params);
@@ -37,9 +130,29 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const prompt = useMemo(() => buildRelightPrompt({
     lights, existing: settings.existing, notes: settings.notes, guide: settings.guide, reference: !!reference,
   }), [lights, settings.existing, settings.notes, settings.guide, reference]);
-  const usd = estimateRelightUsd({ size: settings.size, thinking: settings.thinking, versions: settings.versions, guide: settings.guide, reference: !!reference });
-  const blocked = !picture ? 'Wire a picture into Image' : !prompt.ok ? prompt.error : null;
+  const matrix = useMemo(() => lightMatrixPlan(node.params, matrixInputs, !!picture), [node.params, matrixInputs, picture]);
+  const usd = matrix.active ? matrix.usd
+    : estimateRelightUsd({ size: settings.size, thinking: settings.thinking, versions: settings.versions, guide: settings.guide, reference: !!reference });
+  const blocked = matrix.active ? matrix.blockers[0] ?? null : !picture ? 'Wire a picture into Image' : !prompt.ok ? prompt.error : null;
+  const confirming = matrix.active && confirmAsk?.key === matrixKey(matrix);
   const savedRigs = node.variants.filter((v) => Array.isArray(v.meta?.lights));
+  const relightLabel = matrix.active ? `Relight ${matrix.runs} · ≈ ${formatUsd(usd)}` : `Relight · ≈ ${formatUsd(usd)}`;
+
+  const closeConfirm = () => { setConfirmAsk(null); setTimeout(() => relightRef.current?.focus(), 0); };
+
+  /** The matrix approval is what lets the runner spend (spend guard). */
+  const spend = () => {
+    if (matrix.active) approveLightMatrix(node.id, matrix);
+    setConfirmAsk(null);
+    void runNode(node.id, apiKey);
+  };
+
+  /** Relight: a matrix above the limit asks once and never spends from here — only the confirm's own button does. */
+  const relight = () => {
+    if (confirming) return;
+    if (matrix.active && matrix.usd > limit) { setConfirmAsk({ key: matrixKey(matrix), at: Date.now() }); return; }
+    spend();
+  };
 
   const applyRig = (id: string) => {
     const rig = rigById(id);
@@ -51,7 +164,7 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   };
 
   return (
-    <div className={s.panel} data-light-room-panel onKeyDown={(e) => { actions.onKey(e); }}>
+    <div className={s.panel} data-light-room-panel data-matrix-active={matrix.active ? '1' : '0'} onKeyDown={(ev) => { actions.onKey(ev); }}>
       <div className={s.thumb} data-light-thumb>
         {picture ? (
           <div className={s.thumbPicWrap}>
@@ -119,6 +232,8 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
           placeholder="haze in the air, wet street reflections, keep the neon sign as is…" onChange={(e) => set('notes', e.target.value)} />
       </div>
 
+      <LightMatrix node={node} plan={matrix} character={character} set={set} />
+
       <div className={s.sectionHead}><span>Render</span></div>
       <div className={s.renderRow}>
         <label>Output
@@ -164,13 +279,30 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
           <Square size={11} />
         </button>
       ) : (
-        <button type="button" className={`${wf.tbtn} ${wf.runBtn} ${s.relight}`} data-relight
-          disabled={!!blocked}
-          title={blocked ?? `${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''} · ${onCount} light${onCount === 1 ? '' : 's'}`}
-          onClick={() => void runNode(node.id, apiKey)}>
-          <Play size={13} />
-          {blocked ?? `Relight · ≈ ${formatUsd(usd)}`}
-        </button>
+        <>
+          {confirming && (
+            <div role="group" aria-label="Confirm the lighting matrix" data-light-matrix-confirm className={ep.matrixConfirm}
+              onKeyDown={(ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closeConfirm(); } }}>
+              {`${matrix.formula} · ≈ ${formatUsd(matrix.usd)} on your Google key — above your ${formatUsd(limit)} limit. Nothing is sent until you confirm.`}
+              <span className={ep.matrixConfirmRow}>
+                <button type="button" className={`${wf.tbtn} ${wf.runBtn}`} data-light-matrix-go
+                  onClick={(ev) => { if (confirmAsk && isDeliberateConfirm(confirmAsk.at, Date.now(), ev.detail)) spend(); }}>
+                  {`Confirm · Relight ${matrix.runs}`}
+                </button>
+                <button type="button" className={wf.tbtn} data-light-matrix-cancel autoFocus onClick={closeConfirm}>Cancel</button>
+              </span>
+            </div>
+          )}
+          <button ref={relightRef} type="button" className={`${wf.tbtn} ${wf.runBtn} ${s.relight}`} data-relight
+            aria-disabled={confirming} disabled={!!blocked}
+            title={blocked ?? (matrix.active
+              ? `${matrix.runs} Banana 3 call${matrix.runs === 1 ? '' : 's'} · ${matrix.formula}`
+              : `${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''} · ${onCount} light${onCount === 1 ? '' : 's'}`)}
+            onClick={relight}>
+            <Play size={13} />
+            {blocked ?? relightLabel}
+          </button>
+        </>
       )}
 
       {stageOpen && (

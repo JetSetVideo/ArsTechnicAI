@@ -1,0 +1,110 @@
+/* R14 lane VOICE — audio player, voice profile, Dialogue / VO panel. */
+.player {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.compact { padding: 4px 6px; gap: 6px; }
+.play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: linear-gradient(135deg, #7c5cff, #4aa8ff);
+  color: #fff;
+  cursor: pointer;
+}
+.compact .play { width: 24px; height: 24px; }
+.play:focus-visible, .wave:focus-visible { outline: 2px solid #9fd0ff; outline-offset: 2px; }
+.wave {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 32px;
+  min-width: 0;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.compact .wave { height: 26px; }
+.bar {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.32);
+}
+.barOn { background: #8fc6ff; }
+.waveEmpty { flex: 1; height: 1px; background: rgba(255, 255, 255, 0.25); }
+.clock {
+  font: 11px/1 Menlo, ui-monospace, monospace;
+  color: rgba(255, 255, 255, 0.75);
+  white-space: nowrap;
+}
+
+/* Voice profile (bible inspector) */
+.profile { display: grid; gap: 10px; }
+.row { display: grid; gap: 4px; }
+.rowInline { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.label { font-size: 11px; color: rgba(255, 255, 255, 0.7); }
+.field {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.25);
+  color: #fff;
+  font-size: 12px;
+}
+.range { width: 100%; }
+.value { font: 11px/1.2 Menlo, ui-monospace, monospace; color: rgba(255, 255, 255, 0.8); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+/* R14 FIX A11Y-04: darker ends so white 12 px text stays ≥ 4.5:1 everywhere (#6044e0 6.2:1, #2f62c9 5.7:1). */
+.primary { background: linear-gradient(135deg, #6044e0, #2f62c9); border-color: transparent; }
+.note { font-size: 11px; color: rgba(255, 255, 255, 0.65); }
+.error { font-size: 11px; color: #ff9b9b; }
+.spin { animation: voiceSpin 1s linear infinite; }
+@keyframes voiceSpin { to { transform: rotate(360deg); } }
+
+/* Dialogue / VO card face */
+.face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px;
+  background: #1d1d24;
+}
+.faceLine {
+  flex: 1;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.85);
+}
+.faceMeta { font-size: 11px; color: rgba(255, 255, 255, 0.7); }

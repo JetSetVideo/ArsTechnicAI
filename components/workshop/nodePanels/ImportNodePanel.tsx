@@ -11,6 +11,7 @@ import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { importSummary, formatBytes, formatDuration, variantFormat, type FileKind } from '@/lib/import/importKinds';
 import { registerNodePanel, type NodePanelProps } from './registry';
+import { AudioPlayer } from '../voice/AudioPlayer';
 import {
   dragHasFiles, filesFromDrop, importInto, pickInto, progressOf, removeImported, subscribeProgress,
 } from './importFlow';
@@ -161,6 +162,9 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
               <img className={styles.poster} src={poster} alt="" draggable={false} />
               <span className={styles.playMark} aria-hidden><FileVideo size={18} /></span>
             </>
+          ) : s.kind === 'audio' && typeof meta.url === 'string' ? (
+            <AudioPlayer src={meta.url} label={String(meta.name ?? front?.label ?? 'audio')} compact
+              peaks={Array.isArray(meta.peaks) ? (meta.peaks as number[]) : undefined} durationSec={numOf(meta.durationSec)} />
           ) : s.kind === 'document' && front?.text ? (
             <pre className={styles.docText}>{front.text.slice(0, 600)}</pre>
           ) : (
@@ -248,7 +252,9 @@ function ItemRow({ node, v }: { node: PipelineNode; v: NodeVariant }) {
       {kind === 'video' && typeof meta.url === 'string' && (
         <video className={styles.media} src={meta.url} controls preload="metadata" poster={typeof meta.poster === 'string' ? meta.poster : undefined} />
       )}
-      {kind === 'audio' && typeof meta.url === 'string' && <audio className={styles.audio} src={meta.url} controls preload="metadata" />}
+      {kind === 'audio' && typeof meta.url === 'string' && (
+        <AudioPlayer src={meta.url} label={v.label} peaks={Array.isArray(meta.peaks) ? (meta.peaks as number[]) : undefined} durationSec={numOf(meta.durationSec)} />
+      )}
       {kind === 'document' && meta.textStatus === 'unread' && (
         <div className={styles.unread}>No text layer could be read (a scanned PDF?). The file is kept; nothing is sent as text.</div>
       )}

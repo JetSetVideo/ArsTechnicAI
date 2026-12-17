@@ -26,13 +26,31 @@
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg, 10px);
   box-shadow: var(--shadow-lg);
-  pointer-events: auto;
+  /* R14 FIX STUDIO (ADVOCATE-01/08): a toast never eats a click on the content under it — only its own buttons
+     take the pointer; the rest of the card lets clicks through to the form field / inspector button below. */
+  pointer-events: none;
   position: relative;
+  transition: opacity 0.12s ease;
   overflow: hidden;
   
   /* Animation */
   animation: slideIn 0.25s ease-out;
   transform-origin: bottom right;
+}
+
+.actionButton,
+.closeButton {
+  pointer-events: auto;
+}
+
+/* The pointer is over a toast's body: fade it so the control underneath (which gets the click) is visible. */
+.container[data-under='1'] .toast {
+  opacity: 0.18;
+}
+
+/* Workshop: the inspector column (312 px + insets) is on the right — keep toasts left of it. */
+:global(body:has([data-inspector='open'])) .container {
+  right: 340px;
 }
 
 .toast.exiting {

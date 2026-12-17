@@ -93,10 +93,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { kind, prompt, system, images, aspectRatio: rawAspect, imageSize: rawSize, model, temperature, apiKey } =
+  const { kind, prompt, system, images, aspectRatio: rawAspect, imageSize: rawSize, model, temperature, apiKey, negative } =
     (req.body ?? {}) as {
       kind?: string; prompt?: string; system?: string; images?: string[];
       aspectRatio?: string; imageSize?: string; model?: string; temperature?: number; apiKey?: string;
+      /** R14: negative channel (Style DNA "Always avoid"), sent as its own "Avoid:" part after the prompt. */
+      negative?: string;
     };
   // W7 D12: saved projects may hold ratios Gemini refuses ('2.39:1') — send the closest real one.
   const aspectRatio = normalizeAspectRatio(rawAspect);
@@ -119,13 +121,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   const parts: GeminiPart[] = [];
-  const refImages = Array.isArray(images) ? images.slice(0, 6) : [];
+  // R14: up to 14 references (Gemini 3 image models; callers cap per model with lib/bible refCap).
+  const refImages = Array.isArray(images) ? images.slice(0, 14) : [];
   for (const img of refImages) {
     if (typeof img !== 'string') continue;
     const part = dataUrlToPart(img);
     if (part) parts.push(part);
   }
   parts.push({ text: prompt.trim() });
+  if (typeof negative === 'string' && negative.trim()) parts.push({ text: `Avoid: ${negative.trim().slice(0, 2000)}.` });
 
   const isImage = kind === 'image' || kind === 'image-edit';
   const candidates = model

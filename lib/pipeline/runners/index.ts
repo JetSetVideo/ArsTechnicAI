@@ -11,3 +11,7 @@ import './generate';
 import './character';
 // R13 (lane core)
 import './film';
+// R14 (lane core; SHEET+STYLE owns both files from now)
+import './styleDna';
+import './characterSheet';
+import './dialogueTts'; // VOICE fills it

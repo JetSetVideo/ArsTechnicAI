@@ -33,7 +33,9 @@ export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) 
   const edges = usePipelineStore((st) => st.edges);
   const setup = typeof node.params.setup === 'string' ? node.params.setup : '';
   const lights = readLights(node.params.lights);
-  const quick = lightRoomUsesQuickSetup(lights, setup);
+  // R14 FIX: a picked lighting matrix runs first — the quick setup (and its hint/price) does not apply.
+  const matrixOn = Array.isArray(node.params.lightPresets) && node.params.lightPresets.length > 0;
+  const quick = !matrixOn && lightRoomUsesQuickSetup(lights, setup);
   const hasPicture = edges.some((e) => e.to === node.id && e.toPort === 'image');
   const hasReference = edges.some((e) => e.to === node.id && e.toPort === 'reference');
   const settings = lightRoomSettings(node.params);

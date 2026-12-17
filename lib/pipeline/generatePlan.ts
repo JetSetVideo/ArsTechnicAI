@@ -36,7 +36,8 @@ import {
   type OutputFormat,
 } from '@/lib/files/outputName';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
-import { CHARACTER_TYPE, characterRefs, characterVersion } from '@/lib/pipeline/characterRefs';
+import { CHARACTER_TYPE, characterName, characterRefs, characterVersion } from '@/lib/pipeline/characterRefs';
+import { STYLE_DNA_TYPE, bibleFor, hasStoredBible, negativeText, refCap, styleFromNode, styleRefsOf } from '@/lib/bible';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
@@ -84,8 +85,8 @@ export const TEXT_PRESETS: Record<TextPreset, { label: string; task: string; fie
 
 export const ALT_TEXT_MAX = 125;
 export const MAX_RUNS = 500;
-/** /api/pipeline/generate sends at most 6 pictures; Nano Banana 3 takes the source + 12 references. */
-export const MAX_PICTURES: Record<'generate' | 'nb3', number> = { generate: 6, nb3: 13 };
+/** /api/pipeline/generate takes 14 pictures (R14: refCap of Gemini 3.x image); Nano Banana 3 takes the source + 12 references. */
+export const MAX_PICTURES: Record<'generate' | 'nb3', number> = { generate: refCap(GENERATE_MODELS.nb2.apiModel), nb3: 13 };
 const PROMPT_TOKENS_PER_CHAR = 0.25;
 const IMAGE_INPUT_TOKENS = 1120;
 const TEXT_OUTPUT_TOKENS = 600;
@@ -143,6 +144,8 @@ export interface PlanItem {
   lossless: boolean;
   /** Documents attached to this run (file names / titles). */
   docs: string[];
+  /** R14: the negative channel of this run (Prompt negatives + Style DNA "Always avoid"), also the prompt's "Avoid:" line. */
+  negative: string;
 }
 
 export interface GeneratePlan {
@@ -169,6 +172,8 @@ export interface GeneratePlan {
   cardNotes: string[];
   textFormat: 'plain' | 'json';
   jsonFields: string[];
+  /** R14: what each wired Character Bible sends (name, labelled pictures, its bible phrases). */
+  cast: { nodeId: string; name: string; pictures: number; labels: string[] }[];
   ok: boolean;
 }
 
@@ -304,6 +309,14 @@ function payloadOf(input: RunInput): { pics: NodeVariant[]; text: string } {
   return { pics, text };
 }
 
+/** R14 (CB-02): a wired Style DNA is compiled LIVE from its params (no Run needed); its pictures come from its refs wires. */
+function styleDnaPayload(i: RunInput, graph?: { nodes: PipelineNode[]; edges: PipelineEdge[] }): { pics: NodeVariant[]; text: string; negatives: string[] } {
+  const style = styleFromNode(i.source);
+  const pics = (graph ? styleRefsOf(i.source.id, graph.nodes, graph.edges) : [])
+    .map((r) => ({ id: r.variantId, label: r.title, image: r.url, createdAt: 0 } as NodeVariant));
+  return { pics, text: style.positive.replace(/^Style:\s*/, '').replace(/\.$/, ''), negatives: style.negatives };
+}
+
 /** Version labels that say nothing about the picture ("v2", Annotate's "Notes"). */
 const GENERIC_LABEL = /^(v\d+|notes|picture|image|untitled)$/i;
 const ownName = (v?: NodeVariant): string =>
@@ -400,10 +413,13 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const label = (i: RunInput) => `“${i.source.title}”`;
   const nodesOf = ctx.graph?.nodes;
   const cardNotes: string[] = [];
+  const liveStyleOf = (i: RunInput) => styleDnaPayload(i, ctx.graph);
+  /** What a wire carries, with a Style DNA read live (CB-02). */
+  const carried = (i: RunInput) => (i.source.type === STYLE_DNA_TYPE ? liveStyleOf(i) : payloadOf(i));
 
   // 1. Input checks: a wire that carries nothing blocks (never pay for a run that silently drops an input).
   for (const i of inputs) {
-    const { pics, text } = payloadOf(i);
+    const { pics, text } = carried(i);
     const wantsPicture = ['pictures', 'sketch', 'annotated'].includes(i.port);
     const wantsText = ['prompt', 'documents'].includes(i.port);
     const empty = wantsPicture ? pics.length === 0 : wantsText ? !text : pics.length === 0 && !text;
@@ -467,7 +483,9 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     return vs.filter((v) => str(v.text).trim())
       .map((v) => ({ title: ownName(v) || i.source.title, name: ownName(v), text: str(v.text).trim() }));
   });
-  const textOf = (port: string) => by(port).map((i) => payloadOf(i).text).filter(Boolean).join('; ');
+  const textOf = (port: string) => by(port).map((i) => carried(i).text).filter(Boolean).join('; ');
+  // Style DNA "Always avoid" → the negative channel (with the Prompt negatives), never positive text.
+  const styleNegatives = inputs.filter((i) => i.source.type === STYLE_DNA_TYPE).flatMap((i) => liveStyleOf(i).negatives);
 
   // 3. Pictures by role.
   const pictureWires = by('pictures');
@@ -490,8 +508,27 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     nodeId: i.source.id, variantId: v.id, port: i.port,
   });
   for (const i of by('sketch')) for (const v of payloadOf(i).pics.slice(0, 1)) fixed.push(pic(v, 'sketch', i, `${i.source.title} (sketch)`));
-  for (const i of by('characters')) {
-    // A Character's model sheet: its main picture (the version) + its other reference pictures (params.refs), up to 4.
+  // R14 (CB-03, DR-5): a Character Bible sends its labelled references (hero master first, `bibleFor`) up to its share
+  // of the model cap; each picture is labelled by the character's NAME + tag ("Mara Voss — hero master"). A legacy
+  // card without a stored bible keeps the W10 behaviour (version picture + params.refs, up to 4).
+  const cast: GeneratePlan['cast'] = [];
+  const charWires = by('characters');
+  const bibleWires = charWires.filter((i) => i.source.type === CHARACTER_TYPE && hasStoredBible(i.source));
+  const charModel = mode === 'image' && paramOf<string>(params, 'model') === 'nb3' ? GENERATE_MODELS.nb3 : GENERATE_MODELS.nb2;
+  const capOf = charModel === GENERATE_MODELS.nb3 ? MAX_PICTURES.nb3 : MAX_PICTURES.generate;
+  const charRoom = Math.max(bibleWires.length, capOf - 1 - by('sketch').length);
+  const bibleText = new Map<string, string>();
+  bibleWires.forEach((i, k) => {
+    const share = Math.floor(charRoom / bibleWires.length) + (k < charRoom % bibleWires.length ? 1 : 0);
+    const r = bibleFor(i.source, { budget: share, model: charModel.apiModel });
+    const who = r.name.trim() || i.source.title;
+    bibleText.set(i.source.id, r.prompt);
+    const variantId = i.variant?.id ?? `${i.source.id}-bible`;
+    r.refs.forEach((ref) => fixed.push({ src: ref.url, role: 'character', label: `${who} — ${ref.tag}`, nodeId: i.source.id, variantId: ref.hero ? variantId : `${variantId}:${ref.refId}`, port: i.port }));
+    cast.push({ nodeId: i.source.id, name: who, pictures: r.refs.length, labels: r.refs.map((ref) => `${who} — ${ref.tag}`) });
+  });
+  for (const i of charWires) {
+    if (bibleWires.includes(i)) continue;
     const sent = new Set<string>();
     const sheet: NodeVariant[] = [];
     for (const v of payloadOf(i).pics) if (v.image && !sent.has(v.image)) { sent.add(v.image); sheet.push(v); }
@@ -500,7 +537,10 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
       sent.add(url);
       sheet.push({ id: `${i.source.id}-ref-${sheet.length}`, label: 'ref', image: url, createdAt: 0 } as NodeVariant);
     }
-    sheet.slice(0, 4).forEach((v, k) => fixed.push(pic(v, 'character', i, `${i.source.title} (character${k ? ` ref ${k + 1}` : ''})`)));
+    const who = (i.source.type === CHARACTER_TYPE ? characterName(i.source) : '') || i.source.title;
+    const labels = sheet.slice(0, 4).map((v, k) => `${who} — ${k ? `reference ${k + 1}` : 'character'}`);
+    sheet.slice(0, 4).forEach((v, k) => fixed.push(pic(v, 'character', i, labels[k])));
+    if (i.source.type === CHARACTER_TYPE) cast.push({ nodeId: i.source.id, name: who, pictures: labels.length, labels });
   }
   for (const w of roleWires) {
     if (w.role === 'subject') {
@@ -510,7 +550,11 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     for (const v of w.pics) fixed.push(pic(v, w.role, w.input));
   }
   for (const port of ['location', 'style', 'palette'] as const) {
-    for (const i of by(port)) for (const v of payloadOf(i).pics.slice(0, 1)) fixed.push(pic(v, port === 'palette' ? 'style' : port, i));
+    for (const i of by(port)) {
+      // A Style DNA sends every picture wired into its refs (CB-02); other sources their front picture.
+      const pics = i.source.type === STYLE_DNA_TYPE ? liveStyleOf(i).pics : payloadOf(i).pics.slice(0, 1);
+      for (const v of pics) fixed.push(pic(v, port === 'palette' ? 'style' : port, i));
+    }
   }
 
   // The picture each run works on: the set item, else the annotated picture, else the first subject.
@@ -589,13 +633,22 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
       : ROLE_PHRASE[p.role as PictureRole] ?? p.role,
   }))).replace(/^Reference pictures, in order:/, 'Pictures attached, in order:');
 
+  /** Prompt negatives + Style DNA negatives, deduped (the "Avoid:" line and `PlanItem.negative`). */
+  const negativeFor = (vars: Record<string, string>): string => {
+    const own = negatives.map((n) => fillVars(n, vars));
+    const extra = negativeText(styleNegatives.filter((n) => !own.some((o) => o.toLowerCase().includes(n.toLowerCase()))));
+    return [...own, ...(extra ? [extra] : [])].join('; ');
+  };
   const sharedLines = (vars: Record<string, string>, regionMode: 'none' | 'masked' | 'words' = 'none'): string[] => {
     const regions = regionMode === 'none' ? { lines: [] as string[], change: 0 } : regionInstructions(annotatedPic?.layers, regionMode === 'masked');
     const lines: string[] = [];
     if (instruction) lines.push(fillVars(instruction, vars));
     for (const t of promptTexts) lines.push(fillVars(t, vars));
-    const chars = by('characters').map((i) => payloadOf(i).text).filter(Boolean);
+    // Legacy cards: the W10 "Characters:" roster line. Bibles: one compiled prompt per character (identity lock, height,
+    // look…) — each fact typed once in the bible (CB-11).
+    const chars = by('characters').filter((i) => !bibleText.has(i.source.id)).map((i) => payloadOf(i).text).filter(Boolean);
     if (chars.length) lines.push(`Characters: ${chars.join('; ')}.`);
+    for (const t of bibleText.values()) if (t) lines.push(t);
     for (const [port, name] of [['location', 'Location'], ['style', 'Style'], ['palette', 'Palette']] as const) {
       const t = textOf(port);
       if (t) lines.push(`${name}: ${t}.`);
@@ -608,7 +661,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
           : 'Leave everything outside the numbered regions as it is.');
       }
     }
-    if (negatives.length) lines.push(`Avoid: ${negatives.map((n) => fillVars(n, vars)).join('; ')}.`);
+    const avoid = negativeFor(vars);
+    if (avoid) lines.push(`Avoid: ${avoid}.`);
     return lines;
   };
 
@@ -716,6 +770,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
           name: nextName(stem), masked: itemMasked, regions: hasRegions,
           lossless: mode === 'image' && (isLossless(it.v) || (!!nodesOf && !ownName(it.v) && isLossless(lineageSource(it.v, nodesOf)))),
           docs: itemDocs.map((d) => d.name || d.title),
+          negative: negativeFor(vars),
         });
       }
     }
@@ -741,7 +796,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     formula: `${sets} × ${combos.length} × ${count} = ${runs} run${runs === 1 ? '' : 's'}`,
     items, usdPerRun: items[0]?.usd ?? 0, usdTotal,
     names: { first: stems[0] ?? '', last: stems[stems.length - 1] ?? '', repeats },
-    folderLabel, cardNotes, textFormat, jsonFields, ok: blockers.length === 0 && items.length > 0,
+    folderLabel, cardNotes, textFormat, jsonFields, cast, ok: blockers.length === 0 && items.length > 0,
   };
 }
 

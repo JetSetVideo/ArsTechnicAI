@@ -28,7 +28,7 @@ describe('R13 film · catalog', () => {
   it('Film def: assembly/compose, media multi + optional mix, timeline out, wide card; sequence legacy', () => {
     const def = PIPELINE_NODE_DEFS.film;
     expect(def).toMatchObject({ stage: 'assembly', execution: 'compose' });
-    expect(def.inputs.map((p) => [p.id, p.type, !!p.multi, !!p.optional])).toEqual([['media', 'media', true, false], ['mix', 'audio', false, true]]);
+    expect(def.inputs.map((p) => [p.id, p.type, !!p.multi, !!p.optional])).toEqual([['media', 'media', true, false], ['mix', 'audio', true, true]]);
     expect(def.outputs.map((p) => p.type)).toEqual(['timeline']);
     expect(def.defaultWidth).toBeGreaterThanOrEqual(520);
     expect(PIPELINE_NODE_DEFS.sequence.legacy).toBe(true);

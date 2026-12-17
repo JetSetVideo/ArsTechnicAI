@@ -2,10 +2,11 @@
  * POST /api/video/create
  *
  * Film export (R13 D9) — body `{ clips: [{ src: '/generated/<file>', kind: 'image'|'video', sec, inSec?, outSec?,
- * transition?, transitionSec?, label? }], fps?, size?: {width,height} | format?: '9:16'…, name?, mix?: '/generated/<audio>' }`.
+ * transition?, transitionSec?, label? }], fps?, size?: {width,height} | format?: '9:16'…, name?, mixes?: [{ src: '/generated/<audio>', gainDb?, label?, role?: 'line'|'bed', startSec? }] (R14: placed — lines one after another, beds under —, mixed at −16 LUFS, ≤ 8) | mix?: '/generated/<audio>' (R13 legacy: padded/cut only), holdForAudio? }`.
  * Plan = lib/media/filmRender.ts (exact total, xfade cut/dissolve/fade-black/fade-white, others → cut + `degraded`).
  * Output `public/generated/film-<slug>-<n>.mp4` written with no overwrite (wx), owner sidecar from `x-ars-project`.
- * Answers `{ url, name, width, height, fps, frames, durationSec, probedSec, degraded }`.
+ * Answers `{ url, name, width, height, fps, frames, durationSec, probedSec, degraded, audioSec, audioCutSec, heldSec }`
+ * (R14 FIX: audioCutSec > 0 = that much audio was cut at the film end; heldSec = last picture held for the audio).
  *
  * Legacy: an array of base64 image data URLs assembled into an MP4 slideshow (public/exports).
  *
@@ -28,7 +29,9 @@ import { v4 as uuidv4 } from 'uuid';
 import Ffmpeg from 'fluent-ffmpeg';
 import { execFile } from 'child_process';
 import { getFfmpegPath, getFfprobePath } from '@/lib/media/ffmpegPath';
-import { buildFilmRender, checkFilmBody, filmOutputName, filmSlug, generatedNameOf, scrubPaths, type FilmRenderClip } from '@/lib/media/filmRender';
+import {
+  buildFilmRender, checkFilmBody, checkFilmMixes, filmOutputName, filmSlug, scrubPaths, type FilmAudioTrack, type FilmRenderClip,
+} from '@/lib/media/filmRender';
 import { generatedDir, generatedPath, isGeneratedName } from '@/lib/storage/generatedFiles';
 import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
 
@@ -171,6 +174,12 @@ function run(bin: string, args: string[]): Promise<string> {
   });
 }
 
+/** Seconds of a media file (ffprobe), NaN when unknown. */
+function probeSec(file: string): Promise<number> {
+  return run(getFfprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file])
+    .then((out) => Number(out.trim())).catch(() => NaN);
+}
+
 /** Copy the finished render to the first free `film-<slug>-<n>.mp4` (COPYFILE_EXCL = wx: never overwrites). */
 async function saveFilm(tmpFile: string, slug: string): Promise<string> {
   for (let n = 1; n < 10000; n++) {
@@ -188,7 +197,7 @@ async function saveFilm(tmpFile: string, slug: string): Promise<string> {
 async function filmExport(req: NextApiRequest, res: NextApiResponse) {
   const check = checkFilmBody(req.body, isGeneratedName);
   if (!check.ok) return res.status(400).json({ error: check.error });
-  const body = req.body as { name?: unknown; mix?: unknown };
+  const body = req.body as { name?: unknown; holdForAudio?: unknown };
   const missing: string[] = [];
   const clips: FilmRenderClip[] = [];
   for (const [i, c] of check.clips.entries()) {
@@ -197,12 +206,25 @@ async function filmExport(req: NextApiRequest, res: NextApiResponse) {
     if (!st?.isFile()) missing.push(`clip ${i + 1}${c.label ? ` (${c.label})` : ''}`);
     clips.push({ ...c, path: file });
   }
+  // R14 (lane VOICE): `mixes[]` (every Film `mix` wire) → placed + mixed soundtrack; the legacy single `mix` keeps
+  // the R13 path (`audioPath`, padded/cut only — STW-05).
+  const mixCheck = checkFilmMixes(req.body, isGeneratedName);
+  if (!mixCheck.ok) return res.status(400).json({ error: mixCheck.error });
   let audioPath: string | undefined;
-  if (body.mix !== undefined && body.mix !== null) {
-    const name = generatedNameOf(body.mix, isGeneratedName);
-    if (!name) return res.status(400).json({ error: 'mix must be a /generated/<file> audio file' });
-    audioPath = generatedPath(name);
+  if (mixCheck.legacy) {
+    audioPath = generatedPath(mixCheck.legacy);
     if (!(await fs.stat(audioPath).catch(() => null))?.isFile()) missing.push('soundtrack');
+  }
+  const audioTracks: FilmAudioTrack[] = [];
+  for (const t of mixCheck.tracks) {
+    const file = generatedPath(t.name);
+    if (!(await fs.stat(file).catch(() => null))?.isFile()) { missing.push(`soundtrack ${t.label ?? t.name}`); continue; }
+    // Durations place the lines one after another and tell the user what the film end cuts (BRK-11, ADVOCATE-22).
+    const durationSec = await probeSec(file);
+    audioTracks.push({
+      path: file, ...(t.gainDb ? { gainDb: t.gainDb } : {}), ...(t.label ? { label: t.label } : {}), ...(t.role ? { role: t.role } : {}),
+      ...(t.startSec !== undefined ? { startSec: t.startSec } : {}), ...(Number.isFinite(durationSec) ? { durationSec } : {}),
+    });
   }
   if (missing.length) return res.status(404).json({ error: `File not found for ${missing.join(', ')}.` });
 
@@ -211,7 +233,10 @@ async function filmExport(req: NextApiRequest, res: NextApiResponse) {
     await fs.mkdir(tmpDir, { recursive: true });
     await fs.mkdir(generatedDir(), { recursive: true });
     const tmpOut = path.join(tmpDir, 'film.mp4');
-    const plan = buildFilmRender({ clips, size: check.size, fps: check.fps, outPath: tmpOut, audioPath });
+    const plan = buildFilmRender({
+      clips, size: check.size, fps: check.fps, outPath: tmpOut,
+      ...(audioTracks.length ? { audioTracks, holdForAudio: body.holdForAudio === true } : audioPath ? { audioPath } : {}),
+    });
     await run(getFfmpegPath(), ['-v', 'error', ...plan.args]);
     const probed = await run(getFfprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', tmpOut])
       .then((out) => Number(out.trim())).catch(() => NaN);
@@ -224,6 +249,7 @@ async function filmExport(req: NextApiRequest, res: NextApiResponse) {
       url: `/generated/${name}`, name, width: check.size.width, height: check.size.height, fps: check.fps,
       frames: plan.totalFrames, durationSec: plan.expectedSec, ...(Number.isFinite(probed) ? { probedSec: probed } : {}),
       degraded: plan.degraded,
+      ...(audioTracks.length ? { audioSec: plan.audioSec, audioCutSec: plan.audioCutSec, heldSec: plan.heldFrames / check.fps } : {}),
     });
   } catch (err) {
     console.error('[video/create film]', err);

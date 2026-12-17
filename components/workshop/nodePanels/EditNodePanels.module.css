@@ -5,9 +5,12 @@
   margin-bottom: 8px;
 }
 
-/* Quick setup active: the rig's Relight button and rig prompt would only say "Add at least one light". */
-.quickOn [data-relight],
-.quickOn [data-light-room-panel] details {
+/* Quick setup active: the rig's Relight button and rig prompt would only say "Add at least one light".
+   R14 FIX (ADVOCATE-13): a lighting matrix wins over the quick setup (the runner runs the matrix), so its Relight
+   stays visible and the quick button, whose price would contradict the matrix quote, steps aside. */
+.quickOn [data-light-room-panel]:not([data-matrix-active='1']) [data-relight],
+.quickOn [data-light-room-panel] details,
+.quickOn:has([data-light-room-panel][data-matrix-active='1']) [data-quick-relight] {
   display: none;
 }
 
@@ -16,4 +19,48 @@
   margin: 4px 0 0;
   font-size: 11px;
   opacity: 0.85;
+}
+
+/* R14 FIX (A11Y-09/A11Y-10): lighting matrix rows ≥ 24 px tall, text ≥ 11 px, confirm text ≥ 11 px. */
+.matrixGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 8px;
+}
+
+.matrixRow {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+
+.matrixCheck {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.matrixCheck input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.matrixConfirm {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid rgba(232, 196, 90, 0.45);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #e8e4c9;
+}
+
+.matrixConfirmRow {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
 }

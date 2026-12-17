@@ -407,6 +407,8 @@ export interface BananaRequest {
   imageSize?: string;
   model?: string;
   temperature?: number;
+  /** R14 CORE: negative channel (Style DNA "Always avoid") — the route appends it as an "Avoid:" part, never mixed into `prompt`. */
+  negative?: string;
   apiKey: string;
 }
 

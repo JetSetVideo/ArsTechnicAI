@@ -39,6 +39,7 @@ import { useToastStore } from '@/stores/toastStore';
 import { applyBlueprintGroups, shiftInserted } from '@/lib/pipeline/insertGroups';
 import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import '@/lib/pipeline/runners/index';
+import { LIGHT_ROOM_VARIANT_CAP } from '@/lib/pipeline/runners/lightRoom';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
@@ -59,6 +60,10 @@ import { projectFilmSeed, seedFilmDoc, type FilmSeed } from '@/lib/film/format';
 import { clipsLabel } from '@/lib/film/header';
 import { useProjectsStore } from '@/stores/projectsStore';
 import { installFilmSync } from '@/lib/pipeline/filmSync';
+// R14 lane CORE — Character Bible (docs/r14-assets/CONTRACT.md §3)
+import { BIBLE_NODE_TYPE, STYLE_DNA_TYPE, addRefs, addVoices, approveHero, bibleOf, negativeText, styleFromNode, withBible, type CharacterBible, type NewRef, type NewVoice } from '@/lib/bible';
+import { installBibleSync } from '@/lib/pipeline/bibleSync';
+import { withCharacterVersion } from '@/lib/pipeline/characterRefs';
 
 export { nodeSize };
 /** 'retouch' and 'nb3' are old ids (merged into 'edit' in W9); still accepted and opened as Edit. */
@@ -295,6 +300,18 @@ interface PipelineState {
   /** R13 FIX DF5: an export's video version on its Film — ONE step "Exported <Film title> to <file name>". */
   addFilmExport: (filmId: string, variant: Omit<NodeVariant, 'id' | 'createdAt'>) => NodeVariant | null;
 
+  // ── R14 Character Bible (docs/r14-assets/CONTRACT.md §3) — each call = ONE undo step with its label ──
+  /** Edit a Character's bible (legacy cards are converted on this first edit); false + no step when `fn` returns the same bible. */
+  bibleEdit: (nodeId: string, label: string, fn: (bible: CharacterBible) => CharacterBible) => boolean;
+  /** Add reference pictures (unique URLs). Returns how many were added. Label "Added N picture(s) to <name>" unless given. */
+  addRefsToBible: (nodeId: string, refs: NewRef[], label?: string) => number;
+  /** Add voice samples (≤ 5). Returns { added, refused } (names over the cap). Label "Added N voice sample(s) to <name>". */
+  addVoiceToBible: (nodeId: string, samples: NewVoice[], label?: string) => { added: number; refused: string[] };
+  /** Approve a reference as THE hero master (boards made from another hero turn stale). "Approved hero master of <name>". */
+  approveHeroMaster: (nodeId: string, refId: string) => boolean;
+  /** R14 FIX STUDIO (STW-12): name the history step of the graph as it is NOW (multi-card inserts made outside the store). */
+  labelLastEdit: (label: string) => void;
+
   // prompt templates — reproducible parameter recipes per node type
   paramTemplates: ParamTemplate[];
   saveTemplate: (nodeId: string, name: string) => void;
@@ -391,7 +408,8 @@ function normalizeLoadedNode(node: PipelineNode): PipelineNode {
 /** Generated results keep the 24 newest; an import node holds a whole folder. */
 export const IMPORT_VARIANT_CAP = 300;
 function variantCap(node: PipelineNode): number {
-  return PIPELINE_NODE_DEFS[node.type]?.execution === 'import' ? IMPORT_VARIANT_CAP : 24;
+  // R14: a Light Room matrix keeps every relight of one Relight (MATRIX_MAX_RUNS in runners/lightRoom.ts).
+  return PIPELINE_NODE_DEFS[node.type]?.execution === 'import' ? IMPORT_VARIANT_CAP : node.type === 'light-room' ? LIGHT_ROOM_VARIANT_CAP : 24;
 }
 
 function activeVariant(node: PipelineNode): NodeVariant | undefined {
@@ -461,6 +479,12 @@ function seededFilms(nodes: PipelineNode[], seed: FilmSeed): PipelineNode[] {
 
 // R13: the history label of the next edit when it is exactly this graph (filmEdit / addToFilm / removeFilmEntry).
 let pendingEditLabel: { nodes: PipelineNode[]; edges: PipelineEdge[]; label: string } | null = null;
+/** R14: set the label of the edit just made (the count is known only after the pure op ran). */
+function relabelLast(label: string): void {
+  if (pendingEditLabel) pendingEditLabel = { ...pendingEditLabel, label };
+}
+/** R14: a Character's name for history labels ("Mara Voss", else the card title). */
+const bibleName = (card: PipelineNode) => bibleOf(card).name.trim() || card.title;
 /** R13 D10: the Film the user last added to or edited ("last used" target). */
 let lastFilmId: string | null = null;
 
@@ -1926,6 +1950,53 @@ export const usePipelineStore = create<PipelineState>()(
         return v;
       },
 
+      // ── R14 Character Bible ──
+      labelLastEdit: (label) => {
+        const { nodes, edges } = get();
+        pendingEditLabel = { nodes, edges, label };
+      },
+      bibleEdit: (nodeId, label, fn) => {
+        const { nodes, edges } = get();
+        const card = nodes.find((n) => n.id === nodeId && n.type === BIBLE_NODE_TYPE);
+        if (!card) return false;
+        const bible = bibleOf(card);
+        const next = fn(bible);
+        if (next === bible) return false;
+        const nextNodes = nodes.map((n) => (n.id === nodeId ? withCharacterVersion(withBible(n, next), uuidv4) : n));
+        pendingEditLabel = { nodes: nextNodes, edges, label };
+        set({ nodes: nextNodes });
+        return true;
+      },
+
+      addRefsToBible: (nodeId, refs, label) => {
+        const card = get().nodes.find((n) => n.id === nodeId);
+        if (!card) return 0;
+        const before = bibleOf(card).refs.length;
+        let added = 0;
+        get().bibleEdit(nodeId, label ?? '', (b) => { const out = addRefs(b, refs); added = out.refs.length - before; return out; });
+        if (added && !label) relabelLast(`Added ${added} picture${added === 1 ? '' : 's'} to ${bibleName(card)}`);
+        return added;
+      },
+
+      addVoiceToBible: (nodeId, samples, label) => {
+        const card = get().nodes.find((n) => n.id === nodeId);
+        if (!card) return { added: 0, refused: [] };
+        let result = { added: 0, refused: [] as string[] };
+        get().bibleEdit(nodeId, label ?? '', (b) => {
+          const out = addVoices(b, samples);
+          result = { added: out.bible.voice.samples.length - b.voice.samples.length, refused: out.refused };
+          return out.bible;
+        });
+        if (result.added && !label) relabelLast(`Added ${result.added} voice sample${result.added === 1 ? '' : 's'} to ${bibleName(card)}`);
+        return result;
+      },
+
+      approveHeroMaster: (nodeId, refId) => {
+        const card = get().nodes.find((n) => n.id === nodeId);
+        if (!card) return false;
+        return get().bibleEdit(nodeId, `Approved hero master of ${bibleName(card)}`, (b) => approveHero(b, refId));
+      },
+
       paramTemplates: [],
 
       saveTemplate: (nodeId, name) => {
@@ -2336,9 +2407,12 @@ export const usePipelineStore = create<PipelineState>()(
           const maskDirectives: string[] = [];
           const lineage: { nodeId: string; variantId: string; port: string }[] = [];
           const pictureRefs: { title: string; portLabel?: string; sourceType?: string }[] = [];
+          // R14 CORE (CB-02): a wired Style DNA's "Always avoid" travels in the request's negative channel.
+          const negatives: string[] = [];
           for (const e of inEdges) {
             const src = state.nodes.find((n) => n.id === e.from);
             if (!src) continue;
+            if (src.type === STYLE_DNA_TYPE) negatives.push(...styleFromNode(src).negatives);
             const v = pickFrom(src, pick);
             // R12 fix L2: a Prompt sends its words with @tags expanded and {variables} filled, never raw tokens.
             const resolvedText = wireText(src, v, state.nodes, state.edges);
@@ -2389,6 +2463,7 @@ export const usePipelineStore = create<PipelineState>()(
               aspectRatio: normalizeAspectRatio(node.params.aspectRatio),
               imageSize: kind !== 'text' && typeof node.params.imageSize === 'string' ? node.params.imageSize : undefined,
               temperature: typeof node.params.temperature === 'number' ? node.params.temperature : undefined,
+              ...(negatives.length && kind !== 'text' ? { negative: negativeText(negatives) } : {}),
               apiKey,
             });
             get().addVariant(id, {
@@ -2798,3 +2873,7 @@ installPromptGraphSync(usePipelineStore, {
 // R13 lane CORE: every Film's entries follow its `media` wires and group links, same tick = same undo step
 // (lib/pipeline/filmSync.ts).
 installFilmSync(usePipelineStore, { warn: (message) => console.warn(message) });
+
+// R14 lane CORE: Imports wired into a Character's `refs` / `voice` inputs ⇔ the bible's wired references / voice
+// samples, same tick = same undo step; never on load (lib/pipeline/bibleSync.ts).
+installBibleSync(usePipelineStore, { newId: uuidv4, warn: (message) => console.warn(message) });

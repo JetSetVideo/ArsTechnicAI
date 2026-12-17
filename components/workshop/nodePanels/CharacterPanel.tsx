@@ -12,6 +12,7 @@ import {
   isCharacterVersion,
 } from '@/lib/pipeline/characterRefs';
 import { uploadPicture } from '../import/ImportPictures';
+import { applyLegacyPatch, hasStoredBible } from '@/lib/bible';
 import wf from '../WorkshopFlow.module.css';
 import styles from './AuthoringPanels.module.css';
 import { registerNodePanel, type NodePanelProps } from './registry';
@@ -41,6 +42,12 @@ export function syncCharacterVersion(nodeId: string): void {
 
 /** One edit = params in ONE set (retypeNode merges + re-checks wires) + the version. Exported for tests. */
 export function writeCharacter(nodeId: string, patch: Record<string, unknown>): void {
+  // R14 CORE: a card that already stores a Character Bible is edited through it (one undo step, version included).
+  const card = usePipelineStore.getState().nodes.find((n) => n.id === nodeId);
+  if (card && hasStoredBible(card)) {
+    usePipelineStore.getState().bibleEdit(nodeId, `Edited ${characterLine(card).split(' — ')[0] || 'character'}`, (b) => applyLegacyPatch(b, patch));
+    return;
+  }
   usePipelineStore.getState().retypeNode(nodeId, patch);
   syncCharacterVersion(nodeId);
 }

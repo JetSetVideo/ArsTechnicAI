@@ -9,7 +9,8 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import {
   ASSET_CREATOR_DEFAULTS,
-  applyRecipeNonDestructive,
+  applyRecipe,
+  changedFields,
   type ActionTraits,
   type AssetCreatorData,
   type CharacterTraits,
@@ -18,16 +19,24 @@ import {
   type PlaceTraits,
   type ProportionCastItem,
   type RestoreConfig,
+  type StudioField,
+  type StudioFile,
   type WorkflowRecipe,
 } from '@/lib/assets/assetCreatorGraph';
 
 export type RecipeApplyMode = 'fill-empty' | 'replace';
+
+/** What the last recipe did — measured (before/after diff), shown in the recipe bar. */
+export interface RecipeReport { recipe: string; mode: RecipeApplyMode; changed: StudioField[]; kept: StudioField[] }
 
 interface AssetCreatorStore extends AssetCreatorData {
   recipeMode: RecipeApplyMode;
   activeRecipeId: string | null;
   undoStack: AssetCreatorData[];
   lastUndoLabel: string | null;
+  /** Fields the user set by hand (Safe mode never changes them). Recipes and resets do not count. */
+  touched: StudioField[];
+  lastRecipeReport: RecipeReport | null;
 
   patch: (partial: Partial<AssetCreatorData>) => void;
   patchRestore: (partial: Partial<RestoreConfig>) => void;
@@ -55,6 +64,12 @@ interface AssetCreatorStore extends AssetCreatorData {
   addEvolutionStage: () => void;
   updateEvolutionStage: (id: string, patch: Partial<EvolutionStage>) => void;
   removeEvolutionStage: (id: string) => void;
+
+  addStudioFiles: (kind: 'refFiles' | 'voiceFiles', files: StudioFile[]) => void;
+  removeStudioFile: (kind: 'refFiles' | 'voiceFiles', url: string) => void;
+  toggleLightSetup: (id: string) => void;
+  /** Replace the whole record (a saved bible loaded back); one Undo step. */
+  loadRecord: (data: AssetCreatorData, label: string) => void;
 }
 
 function extractData(s: AssetCreatorStore): AssetCreatorData {
@@ -82,7 +97,21 @@ function extractData(s: AssetCreatorStore): AssetCreatorData {
     lighting: s.lighting,
     camera: s.camera,
     imageCount: s.imageCount,
+    refFiles: s.refFiles.map((f) => ({ ...f })),
+    voiceFiles: s.voiceFiles.map((f) => ({ ...f })),
+    heightCm: s.heightCm,
+    build: s.build,
+    ages: s.ages,
+    looks: s.looks,
+    anglePreset: s.anglePreset,
+    lightSetups: [...s.lightSetups],
   };
+}
+
+/** Mark hand-edited fields (`restore` flags one by one). */
+function touch(s: AssetCreatorStore, partial: Record<string, unknown>, prefix = ''): StudioField[] {
+  const add = Object.keys(partial).map((k) => `${prefix}${k}`).filter((k) => !s.touched.includes(k));
+  return add.length ? [...s.touched, ...add] : s.touched;
 }
 
 export const useAssetCreatorStore = create<AssetCreatorStore>()(
@@ -93,9 +122,11 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
       activeRecipeId: null,
       undoStack: [],
       lastUndoLabel: null,
+      touched: [],
+      lastRecipeReport: null,
 
-      patch: (partial) => set((s) => ({ ...s, ...partial })),
-      patchRestore: (partial) => set((s) => ({ restore: { ...s.restore, ...partial } })),
+      patch: (partial) => set((s) => ({ ...s, ...partial, touched: touch(s, partial) })),
+      patchRestore: (partial) => set((s) => ({ restore: { ...s.restore, ...partial }, touched: touch(s, partial, 'restore.') })),
       patchCharacter: (partial) => set((s) => ({ character: { ...s.character, ...partial } })),
       patchObject: (partial) => set((s) => ({ object: { ...s.object, ...partial } })),
       patchPlace: (partial) => set((s) => ({ place: { ...s.place, ...partial } })),
@@ -107,12 +138,14 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
         set((s) => {
           const mode = explicitMode ?? s.recipeMode;
           const prev = extractData(s);
-          const next = applyRecipeNonDestructive(prev, recipe, mode);
+          const { next, kept } = applyRecipe(prev, recipe, mode, new Set(s.touched));
           return {
             ...next,
             activeRecipeId: recipe.id,
             undoStack: [...s.undoStack.slice(-9), prev],
             lastUndoLabel: `Undo "${recipe.label}"`,
+            // Measured, not promised: the diff of the record before/after.
+            lastRecipeReport: { recipe: recipe.label, mode, changed: changedFields(prev, next), kept },
           };
         }),
 
@@ -124,6 +157,7 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
             ...prev,
             undoStack: s.undoStack.slice(0, -1),
             lastUndoLabel: s.undoStack.length > 1 ? 'Undo previous change' : null,
+            lastRecipeReport: null,
           };
         }),
 
@@ -133,6 +167,8 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
           activeRecipeId: null,
           undoStack: [...s.undoStack.slice(-9), extractData(s)],
           lastUndoLabel: 'Undo reset',
+          touched: [],
+          lastRecipeReport: null,
         })),
 
       toggleEmotion: (emotion) =>
@@ -150,7 +186,7 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
           const next = exists
             ? s.selectedAngles.filter((a) => a !== angle)
             : [...s.selectedAngles, angle];
-          return { selectedAngles: next };
+          return { selectedAngles: next, touched: touch(s, { selectedAngles: 1 }) };
         }),
 
       toggleStyle: (style) =>
@@ -159,7 +195,7 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
           const next = exists
             ? s.selectedStyles.filter((st) => st !== style)
             : [...s.selectedStyles, style];
-          return { selectedStyles: next };
+          return { selectedStyles: next, touched: touch(s, { selectedStyles: 1 }) };
         }),
 
       toggleReferenceAsset: (id) =>
@@ -237,6 +273,31 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
         set((s) => ({
           evolutionStages: s.evolutionStages.filter((item) => item.id !== id),
         })),
+
+      addStudioFiles: (kind, files) =>
+        set((s) => {
+          const have = new Set(s[kind].map((f) => f.url));
+          const add = files.filter((f) => f.url && !have.has(f.url) && have.add(f.url));
+          return add.length ? { [kind]: [...s[kind], ...add] } : s;
+        }),
+
+      removeStudioFile: (kind, url) => set((s) => ({ [kind]: s[kind].filter((f) => f.url !== url) })),
+
+      toggleLightSetup: (id) =>
+        set((s) => ({
+          lightSetups: s.lightSetups.includes(id) ? s.lightSetups.filter((x) => x !== id) : [...s.lightSetups, id],
+          touched: touch(s, { lightSetups: 1 }),
+        })),
+
+      loadRecord: (data, label) =>
+        set((s) => ({
+          ...data,
+          activeRecipeId: null,
+          undoStack: [...s.undoStack.slice(-9), extractData(s)],
+          lastUndoLabel: `Undo ${label}`,
+          touched: [],
+          lastRecipeReport: null,
+        })),
     }),
     {
       name: 'ars-asset-creator-v1',
@@ -264,6 +325,15 @@ export const useAssetCreatorStore = create<AssetCreatorStore>()(
         camera: state.camera,
         imageCount: state.imageCount,
         recipeMode: state.recipeMode,
+        refFiles: state.refFiles,
+        voiceFiles: state.voiceFiles,
+        heightCm: state.heightCm,
+        build: state.build,
+        ages: state.ages,
+        looks: state.looks,
+        anglePreset: state.anglePreset,
+        lightSetups: state.lightSetups,
+        touched: state.touched,
       }),
     },
   ),

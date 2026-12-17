@@ -494,11 +494,17 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'character-profile': {
     type: 'character-profile', stage: 'world',
-    title: 'Character', subtitle: 'Name, look and model-sheet pictures', icon: 'user',
+    title: 'Character', subtitle: 'Character Bible — look, references, voice', icon: 'user',
     execution: 'manual',
     // W10 fix (lane reuse): reference pictures live in params.refs (panel slot, lib/pipeline/characterRefs.ts);
     // its one version = name + look + first picture (runner lib/pipeline/runners/character.ts).
-    inputs: [{ id: 'script', label: 'Script', type: 'script', optional: true }],
+    // R14 CORE: the Character Bible lives in params.bible (lib/bible, read with bibleOf — legacy params lazily);
+    // wired Import pictures → bible refs, wired audio → voice samples (lib/pipeline/bibleSync.ts, same undo step).
+    inputs: [
+      { id: 'script', label: 'Script', type: 'script', optional: true },
+      { id: 'refs', label: 'Pictures', type: 'image-set', optional: true, multi: true },
+      { id: 'voice', label: 'Voice samples', type: 'audio', optional: true, multi: true },
+    ],
     outputs: [{ id: 'character', label: 'Character', type: 'character' }],
     params: [
       { id: 'name', label: 'Name', widget: 'text', section: 'Identity', promptable: true },
@@ -527,7 +533,10 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'ref', label: 'Face ref', type: 'image', optional: true },
     ],
     outputs: [{ id: 'sheet', label: 'Sheet', type: 'image' }],
-    promptTemplate: 'Character reference sheet: {name}, {age} years old. {appearance}. Wearing {wardrobe}. Layout: {layout}. Dominant emotion: {emotion} at {emotionIntensity} intensity. Pose: {pose}. Neutral background, consistent identity across poses, {artStyle} style. [[Look: {__input_style}.]] {extra} [[Bible: {__input_character}]]',
+    // R14 CORE: Run goes through lib/pipeline/runners/characterSheet.ts (bible phrases + labelled refs + live Style DNA +
+    // negatives). This template is the fallback reading only: every own field is an optional clause (no ", years old",
+    // "Wearing .", "Pose: ."), no default "{artStyle} style" that contradicts a wired Style DNA.
+    promptTemplate: 'Character reference sheet[[ of {name}]]. [[{appearance}.]] Layout: {layout}. [[Dominant emotion: {emotion} at {emotionIntensity} intensity.]] [[Pose: {pose}.]] Neutral background, consistent identity across poses. [[{__input_character}.]] [[{__input_style}]]',
     params: [
       { id: 'name', label: 'Name (if no input)', widget: 'text', section: 'Character', promptable: true },
       { id: 'appearance', label: 'Appearance (if no input)', widget: 'textarea', section: 'Character', promptable: true },
@@ -539,7 +548,9 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'emotionIntensity', label: 'Emotion intensity', widget: 'select', section: 'Performance', default: 'moderate', promptable: true,
         options: opts(['subtle', 'Subtle'], ['moderate', 'Moderate'], ['strong', 'Strong'], ['extreme', 'Extreme']) },
       { id: 'pose', label: 'Pose / attitude', widget: 'text', section: 'Performance', placeholder: 'arms crossed, mid-stride, slumped…', promptable: true },
-      ...styleParams,
+      // R14 FIX STUDIO (ADVOCATE-14): the run (runners/characterSheet.ts `sheetStyle`) reads ONLY the art style, and only
+      // when no Style DNA / style text is wired — no Mood / Color notes / strength that are never sent.
+      { ...styleParams[0], label: 'Art style (if no Style DNA)', help: 'Used only when no Style DNA is wired into Style — the panel above shows the style that is sent.' },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
       seedParam, variantCountParam,
@@ -963,7 +974,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'pace', label: 'Pace', widget: 'select', section: 'Performance', default: 'natural', promptable: true,
         options: opts(['very-slow', 'Very slow'], ['slow', 'Slow'], ['natural', 'Natural'], ['brisk', 'Brisk'], ['rapid', 'Rapid']) },
       { id: 'pitch', label: 'Pitch shift', widget: 'slider', section: 'Performance', default: 0, min: -12, max: 12, step: 1 },
-      variantCountParam,
+      // R14 (VOICE P3): one take per Run (runner owns the batch) — no variant count.
     ],
   },
 

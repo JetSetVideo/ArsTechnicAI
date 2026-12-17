@@ -92,7 +92,12 @@ export interface RunnerOptions {
    * R12 FIX (L3): why this card cannot run as it is (the quote lists it as blocked · set up first, nothing is sent),
    * or undefined. Pure; read by quoteRun (lib/pipeline/runQuote.ts).
    */
-  blocker?: (node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]) => string | undefined;
+  blocker?: (node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], ctx?: { upstreamChanges?: boolean }) => string | undefined;
+  /**
+   * R14: what one Run of this card really costs (the runner's own plan), or undefined to use the generic estimate.
+   * Pure; read by nodeRunEstimate (lib/pipeline/runQuote.ts) so Run all never under-quotes a runner-owned card.
+   */
+  estimate?: (node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]) => { usd: number; runs: number } | undefined;
 }
 
 const RUNNERS = new Map<string, NodeRunner>();

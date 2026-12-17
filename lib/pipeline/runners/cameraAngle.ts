@@ -8,15 +8,17 @@
 //   parallel — each angle from the original only, 2 calls in flight.
 // `ctx.stopped()` is checked before every paid call; a failure stops the run,
 // keeps the finished angles and throws (the store marks the node error).
-import { registerRunner, type LineageRef, type RunContext, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { registerRunner, type LineageRef, type RunContext, type RunInput, type UpstreamPicture } from '@/lib/pipeline/runners';
 import { callNb3 } from '@/lib/nb3/client';
 import { closestAspectRatio, NB3_ASPECT_RATIOS } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 import { asDataUrl } from '@/lib/pipeline/layers';
 import { readShots, shotLabel, type CameraShot } from '@/lib/camera/shots';
 import { buildReanglePrompt } from '@/lib/camera/prompt';
-import { readConsistency, readSize, refBudget } from '@/lib/camera/plan';
+import { estimateRunUsd, readConsistency, readSize, refBudget } from '@/lib/camera/plan';
 import { CAMERA_ANGLE_TYPE } from '@/lib/pipeline/nodes/cameraAngle';
+import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
+import { castFrom, castKeepSentence, NB3_MAX_REFS } from './nb3';
 
 export interface CameraRunDeps {
   callNb3: typeof callNb3;
@@ -36,6 +38,12 @@ export function resolveAspect(param: unknown, source?: UpstreamPicture): string 
   return undefined;
 }
 
+/** A reference sent after the chained angles: a wired subject picture or a Character Bible reference. */
+interface SubjectRef { src: string; label: string; nodeId: string; variantId: string; port: string }
+
+/** Bible references a Camera Angle run sends: at most 8, leaving the chained angles room in Banana 3's 12. */
+export const cameraCastBudget = (wiredRefs: number) => Math.max(0, Math.min(8, NB3_MAX_REFS - wiredRefs));
+
 /** Short ref label (≤ 120 chars: validateOp). */
 const refLabel = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 110);
 
@@ -52,10 +60,18 @@ export async function runCameraAngle(ctx: RunContext, deps: CameraRunDeps = { ca
   const size = readSize(p.size);
   const aspectRatio = resolveAspect(p.aspect, source);
   const subjectRefs = ctx.pictures.filter((pic) => pic.port === 'refs');
-  const character = ctx.texts.character ?? '';
+  // R14 (CB-03): wired Character Bibles send their labelled references (after the wired subject refs) + their phrases.
+  const cast = castFrom(ctx.inputs, 'character', { budget: cameraCastBudget(subjectRefs.length) });
+  const character = cast.members.length ? cast.names.join(' and ') : ctx.texts.character ?? '';
+  const castText = [cast.text, castKeepSentence(cast)].filter(Boolean).join(' ');
   const runId = `cam-run-${Date.now().toString(36)}`;
   const sourceData = await deps.asDataUrl(source.src);
-  const subjectData = await Promise.all(subjectRefs.map(async (r) => ({ pic: r, src: await deps.asDataUrl(r.src) })));
+  const subjectData: SubjectRef[] = [
+    ...await Promise.all(subjectRefs.map(async (r) => ({
+      src: await deps.asDataUrl(r.src), label: `reference: ${r.title}`, nodeId: r.nodeId, variantId: r.variantId, port: 'refs',
+    }))),
+    ...await Promise.all(cast.refs.map(async (r) => ({ src: await deps.asDataUrl(r.url), label: r.label, nodeId: r.nodeId, variantId: r.variantId, port: 'character' }))),
+  ];
   const sourceRef: LineageRef = { nodeId: source.nodeId, variantId: source.variantId, port: 'image' };
 
   const done: DoneAngle[] = [];
@@ -68,12 +84,13 @@ export async function runCameraAngle(ctx: RunContext, deps: CameraRunDeps = { ca
     const budget = refBudget(consistency === 'chain' ? earlier : [], subjectData);
     const refs = [
       ...budget.angles.map((a) => ({ src: a.src, label: refLabel(`angle ${a.index + 1}: ${a.shot.label}`) })),
-      ...budget.subjects.map((s) => ({ src: s.src, label: refLabel(`reference: ${s.pic.title}`) })),
+      ...budget.subjects.map((s) => ({ src: s.src, label: refLabel(s.label) })),
     ];
-    const prompt = buildReanglePrompt({
+    const reangle = buildReanglePrompt({
       shot, k: index + 1, chainedRefs: budget.angles.length, subjectRefs: budget.subjects.length,
       subject: str(p.subject), otsFrom: str(p.otsFrom), reveal: str(p.reveal), lightLock: p.lightLock !== false, character,
     });
+    const prompt = castText ? `${reangle} ${castText}` : reangle;
     let result: Nb3Result;
     try {
       result = await deps.callNb3({
@@ -91,7 +108,7 @@ export async function runCameraAngle(ctx: RunContext, deps: CameraRunDeps = { ca
     const from: LineageRef[] = [
       sourceRef,
       ...budget.angles.map((a) => ({ nodeId: node.id, variantId: a.variantId, port: 'angle' })),
-      ...budget.subjects.map((s) => ({ nodeId: s.pic.nodeId, variantId: s.pic.variantId, port: 'refs' })),
+      ...budget.subjects.map((s) => ({ nodeId: s.nodeId, variantId: s.variantId, port: s.port })),
     ];
     const version = ctx.addVersion({
       label,
@@ -147,4 +164,25 @@ export async function runCameraAngle(ctx: RunContext, deps: CameraRunDeps = { ca
   if (firstError) fail(firstError);
 }
 
-registerRunner(CAMERA_ANGLE_TYPE, (ctx) => runCameraAngle(ctx));
+/**
+ * R14 FIX (ADVOCATE-18 / BRK-08): what one Run really costs — one Nano Banana 3 edit PER ANGLE, each with its
+ * chained angles + wired subject refs + the wired Characters' references (the same budget the run uses). Run all
+ * read "1 output" before and quoted an 8-angle turnaround as one call.
+ */
+export function cameraRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): { usd: number; runs: number } {
+  const shots = readShots(node.params.angles);
+  const into = edges.filter((e) => e.to === node.id);
+  const frontHasImage = (n?: PipelineNode) => !!(n && (n.variants.find((v) => v.id === n.activeVariantId) ?? n.variants[0])?.image);
+  // The store sends one picture per wire (the front version), like ctx.pictures.
+  const subjectRefs = into.filter((e) => e.toPort === 'refs' && frontHasImage(nodes.find((n) => n.id === e.from))).length;
+  const inputs: RunInput[] = [];
+  for (const e of into) {
+    const source = e.toPort === 'character' ? nodes.find((n) => n.id === e.from) : undefined;
+    if (source) inputs.push({ edge: e, port: e.toPort, type: e.type, source, variants: [] });
+  }
+  const castRefs = castFrom(inputs, 'character', { budget: cameraCastBudget(subjectRefs) }).refs.length;
+  const usd = estimateRunUsd(shots.length, readSize(node.params.size), readConsistency(node.params.consistency), subjectRefs + castRefs);
+  return { usd, runs: shots.length };
+}
+
+registerRunner(CAMERA_ANGLE_TYPE, (ctx) => runCameraAngle(ctx), { estimate: cameraRunEstimate });

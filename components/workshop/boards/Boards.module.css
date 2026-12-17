@@ -1,0 +1,54 @@
+/* R14 lane SHEET+STYLE — Bible boards (SPEC §4) + Style DNA live preview. Same look as the bible panel sections. */
+.section { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.07); font-size: 12px; color: #e8e8f0; }
+.title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #b0b0c6; }
+.badge { margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; color: #ffd08a; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); }
+.hint { margin: 0; font-size: 11px; line-height: 1.4; color: #a3a3ba; }
+.warn { margin: 0; font-size: 11px; line-height: 1.4; color: #ffd08a; }
+.error { margin: 0; font-size: 11px; line-height: 1.4; color: #ff9b9b; }
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.board { display: flex; gap: 8px; align-items: flex-start; padding: 7px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); }
+.board[data-stale='1'] { border-color: rgba(245, 158, 11, 0.45); }
+.board[data-blocked='1'] .boardName { color: #a3a3ba; }
+.check { flex: 0 0 auto; display: grid; place-items: center; width: 24px; height: 24px; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: #00d4aa; }
+.body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.head { display: flex; align-items: center; gap: 6px; }
+.head .boardName { flex: 1 1 auto; min-width: 0; }
+.boardName { font-size: 12px; font-weight: 600; color: #f2f2fa; }
+.axis { font-size: 11px; color: #a3a3ba; }
+.status { align-self: flex-start; padding: 1px 7px; border-radius: 9px; line-height: 1.4; font-size: 11px; font-weight: 600; color: #8ff5de; background: rgba(0, 212, 170, 0.12); border: 1px solid rgba(0, 212, 170, 0.3); }
+.statusStale { composes: status; color: #ffd08a; background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); }
+.statusNone { composes: status; color: #b0b0c6; background: transparent; border-color: rgba(255, 255, 255, 0.14); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { min-height: 24px; padding: 2px 8px; border-radius: 999px; font: inherit; font-size: 11px; color: #dcdcec; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
+.chip[aria-pressed='true'] { color: #04131a; background: linear-gradient(135deg, #00d4aa, #0ea5e9); border-color: transparent; font-weight: 600; }
+.chip:focus-visible, .run:focus-visible, .btn:focus-visible, .primary:focus-visible, .thumbBtn:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.optLabel { font-size: 11px; color: #b0b0c6; }
+.run { flex: 0 0 auto; min-height: 28px; padding: 4px 9px; border-radius: 8px; font: inherit; font-size: 11px; font-weight: 600; color: #e8e8f6; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; white-space: nowrap; }
+.run:hover { background: rgba(0, 212, 170, 0.18); }
+.run[aria-disabled='true'], .primary[aria-disabled='true'], .btn[aria-disabled='true'] { opacity: 0.5; cursor: default; }
+.run[aria-disabled='true']:hover { background: rgba(255, 255, 255, 0.06); }
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.btn { min-height: 28px; padding: 4px 10px; border-radius: 8px; font: inherit; font-size: 12px; color: #e8e8f6; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
+.btn:hover { background: rgba(255, 255, 255, 0.12); }
+.primary { min-height: 30px; padding: 5px 12px; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 700; color: #04131a; background: linear-gradient(135deg, #00d4aa, #0ea5e9); border: 0; cursor: pointer; }
+.confirm { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.45); }
+.confirmText { margin: 0; font-size: 12px; line-height: 1.45; color: #f2f2fa; }
+.progress { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #dcdcec; }
+.bar { flex: 1 1 auto; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.barFill { height: 100%; background: linear-gradient(90deg, #00d4aa, #0ea5e9); }
+.thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
+.thumb { position: relative; width: 56px; height: 70px; border-radius: 6px; overflow: hidden; background: rgb(18, 18, 23); border: 1px solid rgba(255, 255, 255, 0.12); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumbHero { border-color: rgba(0, 212, 170, 0.8); }
+.thumbBtn { position: absolute; left: 2px; right: 2px; bottom: 2px; min-height: 24px; padding: 0 2px; border-radius: 5px; font: inherit; font-size: 11px; font-weight: 700; color: #f2f2fa; background: rgba(10, 10, 14, 0.85); border: 0; cursor: pointer; }
+.thumbBtn[aria-pressed='true'] { color: #04131a; background: linear-gradient(135deg, #00d4aa, #0ea5e9); }
+
+/* Style DNA panel */
+.style { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.07); }
+.styleText { margin: 0; font-size: 12px; line-height: 1.45; color: #e8e8f6; }
+.styleNeg { margin: 0; font-size: 12px; line-height: 1.45; color: #ffb4b4; }
+
+/* R14 FIX (A11Y-16): a board that cannot run looks off and says so on hover; A11Y-07: start/finish status for screen readers only. */
+.check input[aria-disabled='true'] { opacity: 0.4; cursor: not-allowed; }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

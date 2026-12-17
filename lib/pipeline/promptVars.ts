@@ -16,6 +16,7 @@
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { CHARACTER_TYPE, characterFill } from '@/lib/pipeline/characterRefs';
+import { STYLE_DNA_TYPE, styleFromNode } from '@/lib/bible/style';
 import { dropScriptTags, SCRIPT_REF_REGEX, tagTreeText } from '@/lib/pipeline/scriptComposition';
 import { expandText, isWrittenOutput, TAG_INPUT_PORT, TAG_OWNER_TYPES, taggedIds, tagSourceText } from '@/lib/pipeline/promptTags';
 // W10 fix (lane reuse): the Character runner registers itself here (every runner/plan path imports this module)
@@ -257,6 +258,8 @@ export function expandPrompt(
  * Other cards send their version's text as is.
  */
 export function wireText(src: PipelineNode, variant: NodeVariant | undefined, nodes: PipelineNode[], edges: PipelineEdge[]): string {
+  // R14 CORE (CB-02): Style DNA is compiled LIVE from its params — no Run needed, never stale, negatives excluded.
+  if (src.type === STYLE_DNA_TYPE) return styleFromNode(src).positive;
   if (!TAG_OWNER_TYPES.has(src.type)) return variant?.text ?? '';
   const payload = promptPayload(src, variant);
   if (!payload.text.trim()) return '';

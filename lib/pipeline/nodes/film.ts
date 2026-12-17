@@ -2,7 +2,7 @@
 // Contract: docs/r13-film/CONTRACT.md. The cut lives in `params.film` (FilmDoc, lib/film/model.ts) — not a form field.
 //   • in  `media` (type 'media', multi): pictures, picture sets and videos (portsCompatible image|image-set|video→media).
 //     Each wire = one entry (block); a multi-picture Import gives all its pictures (lib/film/entries.ts).
-//   • in  `mix` (audio, optional): stored; Export muxes it when present.
+//   • in  `mix` (audio, optional, multi — R14 lane VOICE): every wired audio track; Export mixes + muxes them.
 //   • out `timeline`: versions carry the layout in `meta.film` (runner lib/pipeline/runners/film.ts, no paid call).
 import type { NodeDefBuilder } from './kit';
 import { FILM_CARD_W, FILM_MEDIA_PORT, FILM_MIX_PORT, FILM_OUT_PORT, FILM_TYPE } from '@/lib/film/model';
@@ -20,7 +20,7 @@ export const filmNodeDefs: NodeDefBuilder = () => ({
     ],
     inputs: [
       { id: FILM_MEDIA_PORT, label: 'Pictures & clips', type: 'media', multi: true },
-      { id: FILM_MIX_PORT, label: 'Audio mix', type: 'audio', optional: true },
+      { id: FILM_MIX_PORT, label: 'Audio mix', type: 'audio', optional: true, multi: true },
     ],
     outputs: [{ id: FILM_OUT_PORT, label: 'Timeline', type: 'timeline' }],
     params: [],
