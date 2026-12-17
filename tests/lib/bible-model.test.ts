@@ -6,6 +6,7 @@ import {
 import { cmToFtIn, formatHeight, ftInToCm, headsTallForAge, lineupLayout, lineupRatioError } from '../../lib/bible/lineup';
 import { approveHero, heroKeyOf, isBoardStale, isRefStale, staleRefIds } from '../../lib/bible/stale';
 import { addRefs, addVoices } from '../../lib/bible/edit';
+import { heightCmOf } from '../../lib/bible/kinds';
 import { mara } from './bible-fixtures';
 
 let n = 0;
@@ -23,7 +24,9 @@ describe('R14 bible · normalizeBible', () => {
   it('fills a partial record, clamps numbers, drops unknown keys and a dangling hero', () => {
     const b = normalizeBible({ name: '  Mara  ', heightCm: 400, ageYears: -3, skinTone: 12, junk: 1, heroRefId: 'nope',
       refs: [{ url: '/generated/a.webp' }, { nourl: true }], identityLock: ['a', '', 'b'], voice: { samples: [{ url: '/x.wav' }], pitchSt: 3 } });
-    expect(b).toMatchObject({ v: 1, name: 'Mara', heightCm: BIBLE_LIMITS.heightCm.max, ageYears: 0, skinTone: 10, identityLock: ['a', 'b'] });
+    // R15.2 FIX F6 (BRK2-07): the stored height keeps any size (a kind flip never rewrites it); a person READS it clamped.
+    expect(b).toMatchObject({ v: 1, name: 'Mara', heightCm: 400, ageYears: 0, skinTone: 10, identityLock: ['a', 'b'] });
+    expect(heightCmOf(b)).toBe(BIBLE_LIMITS.heightCm.max);
     expect(b.refs).toEqual([{ url: '/generated/a.webp', id: 'ref-1', tags: {}, source: 'import' }]);
     expect(b.voice.samples[0].id).toBe('voice-1');
     expect(b.voice.pitchSt).toBe(3);

@@ -3,7 +3,7 @@
 // nothing changes (so `bibleEdit` writes no undo step). Prompts never see a hex (SPEC2 E2): colour picks write the WORD
 // the prompt already sends (eyes / hair) or the Monk STEP (skinTone); the hex is display-only (`colours`).
 import {
-  BIBLE_KINDS, EYE_COLOURS, HAIR_COLOURS, MONK_SCALE, KIND_FIELDS, kindOf, namedColour, nearestNamed, newBibleId, normalizeHex,
+  BIBLE_LIMITS, BIBLE_KINDS, EYE_COLOURS, HAIR_COLOURS, MONK_SCALE, KIND_FIELDS, kindOf, namedColour, nearestNamed, newBibleId, normalizeHex,
   type BibleColours, type BibleKind, type BibleRelation, type BibleState, type CharacterBible, type NamedColour, type SizeUnit,
 } from '@/lib/bible';
 
@@ -136,7 +136,7 @@ export function parseSizeText(text: string, unit: SizeUnit = 'cm'): { cm?: numbe
   return { cm: Math.round(cm * 10) / 10 };
 }
 
-export function setSize(bible: CharacterBible, key: 'lengthCm' | 'widthCm', cm: number | undefined): CharacterBible {
+export function setSize(bible: CharacterBible, key: 'lengthCm' | 'widthCm' | 'heightCm', cm: number | undefined): CharacterBible {
   if (bible[key] === cm) return bible;
   const next = { ...bible };
   if (cm === undefined) delete next[key]; else next[key] = cm;
@@ -160,8 +160,10 @@ export function nextStateName(bible: CharacterBible): string {
 
 export function addState(bible: CharacterBible, name?: string, newId: (p: string) => string = newBibleId): { bible: CharacterBible; state: BibleState } {
   const states = bible.states ?? [];
+  // F6: at the cap the SAME bible comes back (no undo step); the panel says why (`stateCapProblem`).
+  if (states.length >= BIBLE_LIMITS.states) return { bible, state: states[states.length - 1] };
   const order = states.reduce((m, s) => Math.max(m, s.order + 1), 0);
-  const state: BibleState = { id: newId('state'), name: clean(name) || nextStateName(bible), order };
+  const state: BibleState = { id: newId('state'), name: (clean(name) || nextStateName(bible)).slice(0, BIBLE_LIMITS.name), order };
   return { bible: { ...bible, states: [...states, state] }, state };
 }
 
@@ -170,9 +172,12 @@ export function updateState(bible: CharacterBible, id: string, patch: { name?: s
   const st = bible.states?.find((s) => s.id === id);
   if (!st) return bible;
   const next: BibleState = { ...st };
-  if (patch.name !== undefined) { const n = clean(patch.name); if (n) next.name = n; }
-  if (patch.delta !== undefined) { const d = clean(patch.delta); if (d) next.delta = d; else delete next.delta; }
-  if (patch.marks !== undefined) { const m = patch.marks.map(clean).filter(Boolean); if (m.length) next.marks = m; else delete next.marks; }
+  if (patch.name !== undefined) { const n = clean(patch.name).slice(0, BIBLE_LIMITS.name).trim(); if (n) next.name = n; }
+  if (patch.delta !== undefined) { const d = clean(patch.delta).slice(0, BIBLE_LIMITS.stateDelta).trim(); if (d) next.delta = d; else delete next.delta; }
+  if (patch.marks !== undefined) {
+    const m = patch.marks.map((x) => clean(x).slice(0, BIBLE_LIMITS.mark).trim()).filter(Boolean).slice(0, BIBLE_LIMITS.stateMarks);
+    if (m.length) next.marks = m; else delete next.marks;
+  }
   if (patch.lookId !== undefined) { if (patch.lookId && bible.looks.some((l) => l.id === patch.lookId)) next.lookId = patch.lookId; else delete next.lookId; }
   if (JSON.stringify(next) === JSON.stringify(st)) return bible;
   return { ...bible, states: bible.states!.map((s) => (s.id === id ? next : s)) };
@@ -208,16 +213,43 @@ export function setLookState(bible: CharacterBible, lookId: string, stateId: str
 }
 
 /** Marks typed one per line (or \";\"). */
-export const parseMarks = (text: string): string[] => text.split(/\n|;/).map(clean).filter(Boolean).slice(0, 12);
+export const parseMarks = (text: string): string[] => text.split(/\n|;/).map(clean).filter(Boolean).slice(0, BIBLE_LIMITS.stateMarks);
+
+// ── F6 caps: the field REFUSES with a reason (nothing is cut silently while typing) ──
+
+const tooLong = (what: string, n: number, max: number) => `${what} is ${n} characters — keep it to ${max} or fewer.`;
+/** Reason a state's \"What changes\" text is refused, else undefined. */
+export function deltaProblem(text: string): string | undefined {
+  const n = clean(text).length;
+  return n > BIBLE_LIMITS.stateDelta ? tooLong('“What changes”', n, BIBLE_LIMITS.stateDelta) : undefined;
+}
+/** Reason a marks list is refused (too many marks or one too long), else undefined. */
+export function marksProblem(text: string): string | undefined {
+  const marks = text.split(/\n|;/).map(clean).filter(Boolean);
+  if (marks.length > BIBLE_LIMITS.stateMarks) return `${marks.length} marks — keep it to ${BIBLE_LIMITS.stateMarks} or fewer.`;
+  const long = marks.find((m) => m.length > BIBLE_LIMITS.mark);
+  return long ? tooLong(`The mark “${long.slice(0, 24)}…”`, long.length, BIBLE_LIMITS.mark) : undefined;
+}
+/** Reason a relation word is refused, else undefined. */
+export function relationKindProblem(text: string): string | undefined {
+  const n = clean(text).length;
+  return n > BIBLE_LIMITS.relationKind ? tooLong('The relation', n, BIBLE_LIMITS.relationKind) : undefined;
+}
+/** Why \"Add state\" does nothing (cap reached), else undefined. */
+export const stateCapProblem = (bible: CharacterBible): string | undefined =>
+  ((bible.states?.length ?? 0) >= BIBLE_LIMITS.states ? `A character keeps at most ${BIBLE_LIMITS.states} states — remove one first.` : undefined);
+/** Why \"Add relation\" does nothing (cap reached), else undefined. */
+export const relationCapProblem = (bible: CharacterBible): string | undefined =>
+  ((bible.relations?.length ?? 0) >= BIBLE_LIMITS.relations ? `A character keeps at most ${BIBLE_LIMITS.relations} relations — remove one first.` : undefined);
 
 // ── Relations (story only — never sent to picture prompts) ──
 
 export const RELATION_WORDS = ['sister of', 'brother of', 'mother of', 'father of', 'child of', 'friend of', 'partner of', 'rival of', 'enemy of', 'owner of', 'pet of', 'drives'] as const;
 
 export function addRelation(bible: CharacterBible, kind: string, to: BibleRelation['to'], newId: (p: string) => string = newBibleId): CharacterBible {
-  const k = clean(kind) || 'related to';
-  const name = clean(to.name);
-  if (!name) return bible;
+  const k = clean(kind).slice(0, BIBLE_LIMITS.relationKind).trim() || 'related to';
+  const name = clean(to.name).slice(0, BIBLE_LIMITS.name).trim();
+  if (!name || relationCapProblem(bible)) return bible;
   const rel: BibleRelation = { id: newId('rel'), kind: k, to: { ...to, name } };
   return { ...bible, relations: [...(bible.relations ?? []), rel] };
 }
@@ -226,7 +258,7 @@ export function updateRelation(bible: CharacterBible, id: string, patch: { kind?
   const rel = bible.relations?.find((r) => r.id === id);
   if (!rel) return bible;
   const next: BibleRelation = { ...rel };
-  if (patch.kind !== undefined) { const k = clean(patch.kind); if (k) next.kind = k; }
+  if (patch.kind !== undefined) { const k = clean(patch.kind).slice(0, BIBLE_LIMITS.relationKind).trim(); if (k) next.kind = k; }
   if (patch.to) { const name = clean(patch.to.name); if (name) next.to = { ...patch.to, name }; }
   if (JSON.stringify(next) === JSON.stringify(rel)) return bible;
   return { ...bible, relations: bible.relations!.map((r) => (r.id === id ? next : r)) };
@@ -250,11 +282,44 @@ export function relationTargetName(rel: BibleRelation, liveName: (nodeId: string
 
 export const fieldsOf = (bible: CharacterBible) => KIND_FIELDS[kindOf(bible)];
 
+/**
+ * R15.2 FIX ADV2-13: values the user set that this kind does NOT send (a vehicle's age, an animal's skin tone). They
+ * stay stored (a kind flip never deletes them, F6) and the panel lists them as \"kept, not sent\" — never silently.
+ */
+export function keptNotSent(bible: CharacterBible): string[] {
+  const f = fieldsOf(bible);
+  const out: string[] = [];
+  if (!f.age && (bible.ageYears !== undefined || bible.ageStages.length)) {
+    out.push(bible.ageStages.length ? `ages ${[...(bible.ageYears !== undefined ? [bible.ageYears] : []), ...bible.ageStages.map((s) => s.years)].join(', ')}` : `age ${bible.ageYears}`);
+  }
+  if (!f.gender && clean(bible.gender)) out.push(`who (${clean(bible.gender)})`);
+  if (!f.skinTone && bible.skinTone !== undefined) out.push(`skin tone Monk ${bible.skinTone}`);
+  if (!f.eyes && clean(bible.eyes)) out.push(`eyes (${clean(bible.eyes)})`);
+  if (!f.hair && clean(bible.hair)) out.push(`hair (${clean(bible.hair)})`);
+  if (!f.headsTall && bible.headsTall !== undefined) out.push(`${bible.headsTall} heads tall`);
+  if (!f.build && clean(bible.build)) out.push(`${clean(bible.build)} build`);
+  if (!f.lengthCm && bible.lengthCm !== undefined) out.push(`length ${formatSize(bible.lengthCm, bible.sizeUnit)}`);
+  if (!f.widthCm && bible.widthCm !== undefined) out.push(`width ${formatSize(bible.widthCm, bible.sizeUnit)}`);
+  return out;
+}
+
+/** \"Not sent for a vehicle (kept if you switch back): age 35.\" — '' when nothing is hidden. */
+export function keptNotSentLine(bible: CharacterBible): string {
+  const kept = keptNotSent(bible);
+  if (!kept.length) return '';
+  const k = kindOf(bible);
+  const a = /^[aeiou]/.test(k) ? 'an' : 'a';
+  return `Not sent for ${a} ${k} (kept if you switch back): ${kept.join(', ')}.`;
+}
+
 // ── E7: whose prompt the \"Full prompt\" block shows ──
 
-/** \"What the Character Sheet 'Sheet 1' will send\" — names the Sheet card; preview → a new Sheet. */
+/**
+ * \"What the Character Sheet 'Sheet 1' will send\" — names the Sheet card; preview → a new Sheet. A name that already
+ * says \"Character Sheet\" is not doubled (ADV2-15): \"What 'Character Sheet' will send\".
+ */
 export function promptTitle(view: { source: 'sheet' | 'preview'; sheetName?: string }): string {
-  return view.source === 'sheet'
-    ? `What the Character Sheet '${view.sheetName || 'Character Sheet'}' will send`
-    : 'What a new Character Sheet would send (none is wired to this Character yet)';
+  if (view.source !== 'sheet') return 'What a new Character Sheet would send (none is wired to this Character yet)';
+  const name = clean(view.sheetName) || 'Character Sheet';
+  return /character\s*sheet/i.test(name) ? `What '${name}' will send` : `What the Character Sheet '${name}' will send`;
 }

@@ -116,7 +116,8 @@ describe('card source gates (CR-1, CS-1, CH-1, PT-1)', () => {
     expect(CARD).toMatch(/data-preview-badge/);
   });
   it('PT-1: unrolled only on collapsePorts cards, from hover / keyboard focus', () => {
-    expect(CARD).toMatch(/unrolled: collapse && \(hovered \|\| focusWithin\)/);
+    // R15.2 FIX CARD2: an open connector (now outside the card) also keeps the rows unrolled, so its row never jumps.
+    expect(CARD).toMatch(/unrolled: collapse && \(hovered \|\| focusWithin \|\| connectorOpen\)/);
     // R15.2 E7: the slot text comes from the pure addSlotText(row, collapse) (one text, "+2 inputs").
     expect(CARD).toMatch(/addSlotText\(row, collapse\)/);
   });

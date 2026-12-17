@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { findPort } from '@/lib/pipeline/nodePorts';
 import { displayTitle } from '@/lib/pipeline/nodeDisplay';
+import { announce } from './canvasAnnouncer';
+import { linkName, removeLink } from './removeLink';
 import { CLUSTER_HEADER } from '@/lib/pipeline/clusterLayout';
 import { chainOf, foldedPlateSize } from '@/lib/pipeline/groupTree';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
@@ -41,6 +43,36 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
   const zoom = usePipelineStore((s) => s.viewport.zoom);
   const preview = useDragPreview();
   const [hot, setHot] = useState<string | null>(null);
+  // R15.2 FIX ADV2-02: a click on a wire SELECTS it (highlight + a "Remove link" button at the click point);
+  // Delete / Backspace or the button removes it — one undo step "Removed link A → B · Port". Esc / any other press
+  // deselects. The press stops at the wire, so the canvas marquee never captures the pointer (that ate the click).
+  const [picked, setPickedWire] = useState<{ id: string; x: number; y: number } | null>(null);
+  const pickedEdge = picked ? edges.find((e) => e.id === picked.id) : undefined;
+  useEffect(() => {
+    if (picked && !pickedEdge) setPickedWire(null);
+  }, [picked, pickedEdge]);
+  useEffect(() => {
+    if (!picked) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.closest('input, textarea, select, [contenteditable="true"]'))) return;
+      if (e.key === 'Escape') { setPickedWire(null); return; }
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      // Capture phase on window: the canvas Delete (cards / groups) never sees this key.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      removeLink(picked.id);
+      setPickedWire(null);
+    };
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('[data-edge-remove]') || t?.closest?.(`[data-edge-id="${CSS.escape(picked.id)}"]`)) return;
+      setPickedWire(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onDown, true);
+    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onDown, true); };
+  }, [picked]);
   const live = (node: PipelineNode): PipelineNode => {
     if (preview.id === node.id) {
       return {
@@ -187,16 +219,30 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
           const color = PORT_COLORS[edge.type] ?? '#8a8aa2';
           const isHot = !!hot && !!route?.widgetKeys.includes(hot);
           return (
-            <g key={edge.id} data-edge-id={edge.id} data-routed={route ? route.widgetKeys.join(' ') : undefined} data-hot={isHot ? '' : undefined}>
-              <path className={styles.edgeGlow} d={d} stroke={color} style={isHot ? { opacity: 0.35, strokeWidth: 10 } : undefined} />
+            <g key={edge.id} data-edge-id={edge.id} data-routed={route ? route.widgetKeys.join(' ') : undefined} data-hot={isHot ? '' : undefined} data-edge-selected={picked?.id === edge.id ? '' : undefined}>
+              <path className={styles.edgeGlow} d={d} stroke={color} style={picked?.id === edge.id ? { opacity: 0.45, strokeWidth: 12 } : isHot ? { opacity: 0.35, strokeWidth: 10 } : undefined} />
               <path
                 className={styles.edgeHit}
                 d={d}
-                onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().removeEdge(edge.id); }}
+                data-edge-hit
+                onPointerDown={(e) => {
+                  // A pending wire's press belongs to the wire gestures (link wheel); right / middle buttons pan or menu.
+                  if (e.button !== 0 || usePipelineStore.getState().pendingEdge) return;
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (usePipelineStore.getState().pendingEdge) return;
+                  const svg = (e.currentTarget as SVGPathElement).ownerSVGElement;
+                  const m = svg?.getScreenCTM();
+                  const pt = m ? new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()) : { x: 0, y: 0 };
+                  setPickedWire((cur) => (cur?.id === edge.id ? null : { id: edge.id, x: pt.x, y: pt.y }));
+                  announce(`Link ${linkName(edge.id)} selected. Press Delete or use Remove link to remove it.`);
+                }}
               >
-                <title>Click to remove link</title>
+                <title>{`${linkName(edge.id)} — click to select this link, then press Delete or Remove link`}</title>
               </path>
-              <path className={styles.edgePath} d={d} stroke={color} style={isHot ? { strokeWidth: 4, opacity: 1 } : undefined} />
+              <path className={styles.edgePath} d={d} stroke={color} style={picked?.id === edge.id ? { strokeWidth: 4.5, opacity: 1, strokeDasharray: '10 5' } : isHot ? { strokeWidth: 4, opacity: 1 } : undefined} />
             </g>
           );
         })}
@@ -215,6 +261,25 @@ export function EdgeLayer({ nodes, clusters, collapsedNodeIds, collapsedWiring, 
           );
         })()}
       </svg>
+      {picked && pickedEdge && (
+        <div
+          className={wireStyles.edgeRemoveWrap}
+          style={{ left: picked.x, top: picked.y, ['--edge-k' as string]: String(Math.max(1, 1 / Math.max(zoom, 0.05))) }}
+          data-canvas-overlay
+          data-edge-remove
+        >
+          <button
+            type="button"
+            className={wireStyles.edgeRemove}
+            aria-label={`Remove link ${linkName(pickedEdge.id)}`}
+            title={`Remove link ${linkName(pickedEdge.id)} (Delete)`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); removeLink(pickedEdge.id); setPickedWire(null); }}
+          >
+            Remove link
+          </button>
+        </div>
+      )}
       {ports.widgets.length > 0 && <GroupPorts widgets={ports.widgets} titleOf={titleOf} scale={scale} hot={hot} onHot={setHot} />}
     </>
   );

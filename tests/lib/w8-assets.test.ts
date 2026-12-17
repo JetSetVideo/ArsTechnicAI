@@ -39,11 +39,13 @@ function folderOf(tree: FileNode[]): FileNode {
 }
 
 describe('G2 record — pure rules', () => {
-  it('pictureKey: files are their URL without query; data URLs get an O(1) fingerprint', () => {
+  // R15.2 FIX F3 (BRK2-02): the sampled O(1) fingerprint let two different pictures share a key; data URLs are now
+  // `data:<length>:<sha-256 of the whole data URL>` (memoised), so the format pin changed.
+  it('pictureKey: files are their URL without query; data URLs get a whole-content SHA-256', () => {
     expect(pictureKey('/generated/a.png?v=2')).toBe('/generated/a.png');
     const k = pictureKey(BIG_DATA);
-    expect(k).toMatch(/^data:\d+:[0-9a-f]{8}$/);
-    expect(k.length).toBeLessThan(40);
+    expect(k).toMatch(/^data:\d+:[0-9a-f]{64}$/);
+    expect(k.length).toBeLessThan(90);
     expect(pictureKey(BIG_DATA)).toBe(k);
     expect(pictureKey(BIG_DATA.slice(0, -10) + 'BBBBBBBBBB')).not.toBe(k);
   });

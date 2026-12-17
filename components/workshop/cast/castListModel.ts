@@ -2,6 +2,7 @@
 // avatar = hero master (else the first reference), rename rules. No React, no store (tests import it directly).
 import type { PipelineNode } from '@/types/pipeline';
 import { BIBLE_NODE_TYPE, bibleOf, heroOf } from '@/lib/bible';
+import { nameKey } from '@/lib/bible/names';
 
 export interface CharacterRow { id: string; name: string; avatar?: string; refs: number }
 
@@ -18,12 +19,10 @@ export function characterRows(nodes: readonly PipelineNode[]): CharacterRow[] {
   });
 }
 
-/** R15 FIX BRK-06: invisible characters (zero-width space/joiners, word joiner, BOM, soft hyphen) never make a name
- *  different — "Mara" + U+200B is "Mara". */
-const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
 /** Stored names lose only the characters that never mean anything (ZWNJ / ZWJ stay: Persian and Indic names use them). */
 const NO_MEANING = /[\u00ad\u180e\u200b\u2060\ufeff]/g;
-const key = (s: string) => s.normalize('NFC').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+/** R15.2 FIX BRK2-08: ONE comparison key for renames and placed copies (lib/bible/names.ts). */
+const key = nameKey;
 
 /** Typed text → the name to store ('' when nothing usable). */
 export const cleanName = (typed: string) => typed.normalize('NFC').replace(NO_MEANING, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);

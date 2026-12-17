@@ -2,21 +2,23 @@
 // Size for any kind, States over time, Relations (CH-11) and the Save buttons (CH-12, LIBRARY's `saveCharacter`).
 // Pure edits in bibleTraits.ts; every write = one `editBible` call = one labelled undo step.
 // File name differs from bibleTraits.ts by more than case on purpose (case-insensitive Mac disk, SKILL pitfall).
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, BookmarkPlus, Library, Plus, Save, Trash2 } from 'lucide-react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useToastStore } from '@/stores/toastStore';
 import {
-  BIBLE_KINDS, MONK_SCALE, SIZE_UNITS, kindLabel, kindOf, statesOf,
+  BIBLE_KINDS, BIBLE_NODE_TYPE, MONK_SCALE, SIZE_UNITS, kindLabel, kindOf, statesOf,
   type BibleKind, type CharacterBible, type SizeUnit,
 } from '@/lib/bible';
 import { cardName } from '@/lib/pipeline/nodeDisplay';
-import { saveCharacter, saveProblem } from '../cast/libraryClient';
+import { LIBRARY_CHANGED_EVENT, fetchLibrary, runSaveButton, saveProblem } from '../cast/libraryClient';
+import { saveButtons, type SaveButton } from '../cast/libraryModel';
 import { CommitText } from './BibleFields';
 import {
-  COLOUR_LISTS, KIND_HELP, MONK_HELP, RELATION_WORDS, UNIT_WORDS, addRelation, addState, customColour, fieldsOf, formatSize,
-  moveState, parseMarks, parseSizeText, pickColour, pickedSwatch, relationTargetName, removeRelation, removeState,
-  setKind, setSize, setSizeUnit, setSkinStep, setSpecies, shownHex, skinWord, typeColourWord, updateRelation, updateState,
+  COLOUR_LISTS, KIND_HELP, MONK_HELP, RELATION_WORDS, UNIT_WORDS, addRelation, addState, customColour, deltaProblem, fieldsOf, formatSize,
+  keptNotSentLine, marksProblem, moveState, parseMarks, parseSizeText, pickColour, pickedSwatch, relationCapProblem, relationKindProblem,
+  relationTargetName, removeRelation, removeState, setKind, setSize, setSizeUnit, setSkinStep, setSpecies, shownHex, skinWord,
+  stateCapProblem, typeColourWord, updateRelation, updateState,
   type ColourPart,
 } from './bibleTraits';
 import { editBible } from './bibleWrites';
@@ -57,6 +59,8 @@ export function KindPicker({ id, b }: { id: string; b: CharacterBible }) {
         ))}
       </div>
       <span className={styles.hint}>{KIND_HELP[kind]}</span>
+      {/* ADV2-13: values this kind does not send are never dropped silently — they stay, and the panel says so. */}
+      {keptNotSentLine(b) && <span className={styles.hint} data-bible-kept-not-sent>{keptNotSentLine(b)}</span>}
     </div>
   );
 }
@@ -144,14 +148,14 @@ export function ColourRow({ id, b, part, label }: { id: string; b: CharacterBibl
   );
 }
 
-// ── Size (length / width for non-person kinds; unit is display only) ──
+// ── Size (length / width / height for non-person kinds, 1 cm-100 m; unit is display only) ──
 export function SizeFields({ id, b }: { id: string; b: CharacterBible }) {
   const f = fieldsOf(b);
   if (!f.lengthCm && !f.widthCm) return null;
   const unit = b.sizeUnit ?? 'cm';
-  const field = (key: 'lengthCm' | 'widthCm', label: string) => (
+  const field = (key: 'lengthCm' | 'widthCm' | 'heightCm', label: string) => (
     <CommitText label={`${label} (${unit})`} inputMode="decimal" value={b[key] !== undefined ? formatSize(b[key], unit).replace(/ \S+$/, '') : ''}
-      placeholder={key === 'lengthCm' ? 'e.g. 4.5 m' : 'e.g. 1.8 m'} data={{ 'bible-field': key }}
+      placeholder={key === 'lengthCm' ? 'e.g. 4.5 m' : key === 'widthCm' ? 'e.g. 1.8 m' : 'e.g. 1.5 m'} data={{ 'bible-field': key }}
       onCommit={(v) => {
         const p = parseSizeText(v, unit);
         if ('error' in p) return p.error;
@@ -164,6 +168,7 @@ export function SizeFields({ id, b }: { id: string; b: CharacterBible }) {
       <div className={styles.grid2}>
         {f.lengthCm && field('lengthCm', 'Length')}
         {f.widthCm && field('widthCm', 'Width')}
+        {f.heightCm && !f.headsTall && field('heightCm', 'Height')}
       </div>
       <label className={styles.field}>
         <span className={styles.fieldLabel}>Show sizes in</span>
@@ -199,10 +204,10 @@ export function StatesBody({ id, b }: { id: string; b: CharacterBible }) {
                 onClick={() => editBible(id, (n) => `Removed state ${s.name} from ${n}`, (x) => removeState(x, s.id))}><Trash2 size={14} aria-hidden /></button>
             </div>
             <CommitText label="What changes" value={s.delta ?? ''} placeholder="e.g. loses the left hand, hair cut short" data={{ 'state-field': 'delta' }}
-              onCommit={(v) => editBible(id, (n) => `Edited ${n} state ${s.name}`, (x) => updateState(x, s.id, { delta: v }))} />
+              onCommit={(v) => deltaProblem(v) ?? void editBible(id, (n) => `Edited ${n} state ${s.name}`, (x) => updateState(x, s.id, { delta: v }))} />
             <CommitText label="Marks in this state (one per line)" area rows={2} value={(s.marks ?? []).join('\n')} placeholder={'e.g. scar on the left cheek\nbandaged arm'}
               data={{ 'state-field': 'marks' }}
-              onCommit={(v) => editBible(id, (n) => `Edited ${n} marks in ${s.name}`, (x) => updateState(x, s.id, { marks: parseMarks(v) }))} />
+              onCommit={(v) => marksProblem(v) ?? void editBible(id, (n) => `Edited ${n} marks in ${s.name}`, (x) => updateState(x, s.id, { marks: parseMarks(v) }))} />
             {b.looks.length > 0 && (
               <label className={styles.field}>
                 <span className={styles.fieldLabel}>Look worn</span>
@@ -216,10 +221,12 @@ export function StatesBody({ id, b }: { id: string; b: CharacterBible }) {
           </li>
         ))}
       </ul>
-      <button type="button" className={styles.btn} data-bible-add-state
-        onClick={() => editBible(id, (n) => `Added a state to ${n}`, (x) => addState(x).bible)}>
+      <button type="button" className={styles.btn} data-bible-add-state aria-disabled={stateCapProblem(b) ? true : undefined}
+        title={stateCapProblem(b) ?? 'Add a state of this character at one point of the story'}
+        onClick={() => { if (!stateCapProblem(b)) editBible(id, (n) => `Added a state to ${n}`, (x) => addState(x).bible); }}>
         <Plus size={14} aria-hidden /> Add state
       </button>
+      {stateCapProblem(b) && <span className={styles.hint} data-bible-state-cap>{stateCapProblem(b)}</span>}
     </>
   );
 }
@@ -243,32 +250,44 @@ export function LookStateSelect({ id, b, lookId, lookName, value, onPick }: {
 }
 
 // ── Relations (story only) ──
+/** Suggestions shown as one-click chips (no pre-filled word: ADV2-14 — a pre-filled \"sister of\" got typed into). */
+const RELATION_CHIPS = RELATION_WORDS.slice(0, 8);
+
 export function RelationsBody({ id, b }: { id: string; b: CharacterBible }) {
   const nodes = usePipelineStore((s) => s.nodes);
-  const others = nodes.filter((n) => n.type === 'character-profile' && n.id !== id);
+  const others = nodes.filter((n) => n.type === BIBLE_NODE_TYPE && n.id !== id);
   const liveName = (nodeId: string) => { const n = nodes.find((x) => x.id === nodeId); return n ? cardName(n) : undefined; };
-  const [kind, setKindWord] = useState<string>(RELATION_WORDS[0]);
+  const [kind, setKindWord] = useState('');
+  // '' = someone not on the canvas (typed name); else a Character card id. Buttons, not a native select list (mouse-only walks).
   const [to, setTo] = useState('');
   const [typed, setTyped] = useState('');
+  const [why, setWhy] = useState<string | null>(null);
   const target = others.find((n) => n.id === to);
+  const name = target ? cardName(target) : typed.trim();
+  const problem = relationCapProblem(b) ?? relationKindProblem(kind) ?? (!name ? 'Pick a character on this canvas or type a name.' : undefined);
+  const word = kind.trim() || 'related to';
   const add = () => {
-    const name = target ? cardName(target) : typed.trim();
-    if (!name) return;
-    if (editBible(id, (n) => `Added ${n} ${kind} ${name}`, (x) => addRelation(x, kind, target ? { nodeId: target.id, name } : { name }))) { setTyped(''); }
+    if (problem) { setWhy(problem); return; }
+    if (editBible(id, (n) => `Added ${n} ${word} ${name}`, (x) => addRelation(x, word, target ? { nodeId: target.id, name } : { name }))) {
+      setTyped(''); setKindWord(''); setWhy(null);
+    }
   };
+  const targets = [...others.map((n) => ({ key: n.id, label: cardName(n) })), { key: '', label: 'Someone else…' }];
+  const cur = Math.max(0, targets.findIndex((t) => t.key === (target ? to : '')));
+  const r = useRoving(targets.length, cur, (i) => { setTo(targets[i].key); setWhy(null); });
   return (
     <>
       <p className={styles.hint}>Story only — relations are never sent to picture prompts.</p>
       <ul className={styles.list}>
-        {(b.relations ?? []).map((r) => {
-          const t = relationTargetName(r, liveName);
+        {(b.relations ?? []).map((rel) => {
+          const t = relationTargetName(rel, liveName);
           return (
-            <li key={r.id} className={styles.relRow} data-bible-relation={r.id} data-on-canvas={t.onCanvas ? '1' : '0'}>
-              <CommitText label="Relation" value={r.kind} className={styles.grow} data={{ 'relation-field': 'kind' }}
-                onCommit={(v) => editBible(id, (n) => `Edited ${n} relation to ${t.name}`, (x) => updateRelation(x, r.id, { kind: v }))} />
+            <li key={rel.id} className={styles.relRow} data-bible-relation={rel.id} data-on-canvas={t.onCanvas ? '1' : '0'}>
+              <CommitText label="Relation" value={rel.kind} className={styles.grow} data={{ 'relation-field': 'kind' }}
+                onCommit={(v) => relationKindProblem(v) ?? void editBible(id, (n) => `Edited ${n} relation to ${t.name}`, (x) => updateRelation(x, rel.id, { kind: v }))} />
               <span className={styles.relTo} title={t.onCanvas ? `${t.name} (on this canvas)` : `${t.name} (not on this canvas)`}>{t.name}</span>
-              <button type="button" className={styles.iconBtn} aria-label={`Remove relation ${r.kind} ${t.name}`} title="Remove relation"
-                onClick={() => editBible(id, (n) => `Removed ${n} relation ${r.kind} ${t.name}`, (x) => removeRelation(x, r.id))}><Trash2 size={14} aria-hidden /></button>
+              <button type="button" className={styles.iconBtn} aria-label={`Remove relation ${rel.kind} ${t.name}`} title="Remove relation"
+                onClick={() => editBible(id, (n) => `Removed ${n} relation ${rel.kind} ${t.name}`, (x) => removeRelation(x, rel.id))}><Trash2 size={14} aria-hidden /></button>
             </li>
           );
         })}
@@ -276,59 +295,103 @@ export function RelationsBody({ id, b }: { id: string; b: CharacterBible }) {
       <div className={styles.relAdd} data-bible-relation-add>
         <label className={styles.field}>
           <span className={styles.fieldLabel}>Is</span>
-          <input className={styles.input} list={`rel-words-${id}`} value={kind} aria-label="Relation" onChange={(e) => setKindWord(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') e.stopPropagation(); }} />
-          <datalist id={`rel-words-${id}`}>{RELATION_WORDS.map((w) => <option key={w} value={w} />)}</datalist>
+          <input className={styles.input} value={kind} placeholder="e.g. sister of (empty = related to)" aria-label="Relation" data-bible-relation-kind
+            onChange={(e) => { setKindWord(e.target.value); setWhy(null); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } if (e.key === 'Escape') e.stopPropagation(); }} />
         </label>
-        <label className={styles.field}>
-          <span className={styles.fieldLabel}>Of</span>
-          <select className={styles.select} value={to} aria-label="Related to" onChange={(e) => setTo(e.target.value)} data-bible-relation-to>
-            <option value="">Someone not on the canvas…</option>
-            {others.map((n) => <option key={n.id} value={n.id}>{cardName(n)}</option>)}
-          </select>
-        </label>
+        <div className={styles.relChips} role="group" aria-label="Relation suggestions">
+          {RELATION_CHIPS.map((w) => (
+            <button key={w} type="button" className={styles.relChip} aria-pressed={kind.trim() === w} data-bible-relation-word={w}
+              onClick={() => { setKindWord(w); setWhy(null); }}>{w}</button>
+          ))}
+        </div>
+        <div className={styles.field}>
+          <span className={styles.fieldLabel} id={`rel-to-${id}`}>Of</span>
+          <div role="radiogroup" aria-labelledby={`rel-to-${id}`} className={styles.relChips} data-bible-relation-to>
+            {targets.map((t, i) => (
+              <button key={t.key || 'typed'} ref={(el) => { r.refs.current[i] = el; }} type="button" role="radio" aria-checked={i === cur}
+                tabIndex={r.tabIndex(i)} className={styles.relChip} data-bible-relation-target={t.key || 'typed'}
+                onKeyDown={(e) => r.onKeyDown(e, i)} onClick={() => { setTo(t.key); setWhy(null); }}>{t.label}</button>
+            ))}
+          </div>
+        </div>
         {!target && (
           <label className={styles.field}>
             <span className={styles.fieldLabel}>Name</span>
-            <input className={styles.input} value={typed} placeholder="e.g. Jonas" aria-label="Related character name" onChange={(e) => setTyped(e.target.value)}
+            <input className={styles.input} value={typed} placeholder="e.g. Jonas" aria-label="Related character name" data-bible-relation-name
+              onChange={(e) => { setTyped(e.target.value); setWhy(null); }}
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } if (e.key === 'Escape') e.stopPropagation(); }} />
           </label>
         )}
-        <button type="button" className={styles.btn} data-bible-add-relation aria-disabled={!target && !typed.trim() ? true : undefined}
-          onClick={() => { if (target || typed.trim()) add(); }}>
+        <button type="button" className={styles.btn} data-bible-add-relation aria-disabled={problem ? true : undefined}
+          title={problem ?? `Add “${word} ${name}”`} onClick={add}>
           <Plus size={14} aria-hidden /> Add relation
         </button>
+        {why && <span className={styles.warn} role="alert" data-bible-relation-problem>{why}</span>}
       </div>
     </>
   );
 }
 
-// ── Save (CH-12) ──
+// ── Save (CH-12; R15.2 FIX F4 buttons from LIBRARY's `saveButtons`, run by `runSaveButton`) ──
+type SavedWhere = { scope: 'project' | 'library'; projectId?: string; name: string };
+
+/** Saved copies (id → where + name) for the owner note / Move buttons; refreshed when any list saves or deletes. */
+function useSavedIndex(projectId: string | null): Map<string, SavedWhere> {
+  const [index, setIndex] = useState<Map<string, SavedWhere>>(() => new Map());
+  useEffect(() => {
+    let live = true;
+    const load = () => {
+      fetchLibrary(projectId).then((d) => {
+        if (!live) return;
+        const m = new Map<string, SavedWhere>();
+        for (const x of [...d.saved.library, ...d.saved.project, ...d.saved.others]) m.set(x.id, { scope: x.scope, projectId: x.projectId, name: x.name });
+        setIndex(m);
+      }).catch(() => { /* list unavailable (degraded server): the bar still works from the card's own link */ });
+    };
+    load();
+    window.addEventListener(LIBRARY_CHANGED_EVENT, load);
+    return () => { live = false; window.removeEventListener(LIBRARY_CHANGED_EVENT, load); };
+  }, [projectId]);
+  return index;
+}
+
 export function SaveBar({ id, b }: { id: string; b: CharacterBible }) {
-  const [busy, setBusy] = useState<null | 'project' | 'library'>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const nodes = usePipelineStore((s) => s.nodes);
+  const projectId = usePipelineStore((s) => s.currentProjectId ?? null);
+  const index = useSavedIndex(projectId);
+  const node = nodes.find((n) => n.id === id);
+  if (!node) return null;
   const problem = saveProblem(b);
-  const save = async (scope: 'project' | 'library') => {
+  const bar = saveButtons(node, nodes, {
+    projectId,
+    savedScope: (sid) => { const w = index.get(sid); return w ? { scope: w.scope, ...(w.projectId ? { projectId: w.projectId } : {}) } : undefined; },
+    savedName: (sid) => index.get(sid)?.name,
+  });
+  const run = async (btn: SaveButton) => {
     if (busy) return;
+    if (btn.disabled) { useToastStore.getState().addToast({ type: 'info', duration: 4000, title: btn.label, message: btn.disabled }); return; }
     if (problem) { useToastStore.getState().addToast({ type: 'warning', duration: 6000, title: 'Not saved', message: problem }); return; }
-    setBusy(scope);
+    setBusy(btn.id);
     try {
-      const r = await saveCharacter(id, scope);
-      useToastStore.getState().addToast({ type: 'success', duration: 3500, title: scope === 'library' ? 'Saved to the library' : 'Saved to this project', message: `${r.name} — find it in Explorer › Characters.` });
+      const r = await runSaveButton(id, btn);
+      useToastStore.getState().addToast({ type: 'success', duration: 3500, title: r.title, message: r.message });
     } catch (err) {
       useToastStore.getState().addToast({ type: 'warning', duration: 6000, title: 'Not saved', message: (err as Error).message });
     } finally { setBusy(null); }
   };
-  const linked = !!b.savedId;
+  const icon = (bid: SaveButton['id']) => (bid === 'update' ? <Save size={14} aria-hidden /> : bid === 'save-library' || bid === 'move-library' ? <Library size={14} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />);
   return (
-    <div className={styles.saveBar} data-bible-save={linked ? 'linked' : 'new'}>
-      <button type="button" className={styles.btn} data-bible-save-project aria-busy={busy === 'project' || undefined} aria-disabled={busy ? true : undefined}
-        title={problem ?? 'Keep this character in this project (Explorer › Characters › Saved in this project)'} onClick={() => { void save('project'); }}>
-        {linked ? <Save size={14} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />} {busy === 'project' ? 'Saving…' : linked ? 'Update saved copy (project)' : 'Save to this project'}
-      </button>
-      <button type="button" className={styles.btn} data-bible-save-library aria-busy={busy === 'library' || undefined} aria-disabled={busy ? true : undefined}
-        title={problem ?? 'Keep this character for every project (Explorer › Characters › Library)'} onClick={() => { void save('library'); }}>
-        <Library size={14} aria-hidden /> {busy === 'library' ? 'Saving…' : linked ? 'Update saved copy (library)' : 'Save to the library'}
-      </button>
+    <div className={styles.saveBar} data-bible-save={bar.role}>
+      {bar.note && <span className={styles.hint} data-bible-save-note>{bar.note}</span>}
+      {bar.buttons.map((btn) => (
+        <button key={btn.id} type="button" className={styles.btn} data-bible-save-button={btn.id}
+          aria-busy={busy === btn.id || undefined} aria-disabled={busy || btn.disabled ? true : undefined}
+          title={btn.disabled ?? problem ?? btn.title} onClick={() => { void run(btn); }}>
+          {icon(btn.id)} {busy === btn.id ? 'Saving…' : btn.label}
+        </button>
+      ))}
       {problem && <span className={styles.warn} data-bible-save-problem>{problem}</span>}
     </div>
   );

@@ -16,6 +16,8 @@ import { useBibleSections } from './bibleSections';
 import styles from './Bible.module.css';
 
 export const HERO_PENDING_HELP = 'Hero not approved — pick ★ in References';
+/** What the pill shows (one line at every zoom; the ★ icon leads it). */
+export const HERO_PENDING_SHORT = 'Pick a hero';
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
@@ -82,7 +84,8 @@ export function BibleCardFace({ node }: { node: PipelineNode; active?: NodeVaria
         {f.hero && !f.heroIsApproved && (
           <button type="button" className={styles.heroPendingBtn} data-bible-hero-pending onPointerDown={stop} onClick={openRefs}
             aria-label={`${HERO_PENDING_HELP} (opens References)`} title={HERO_PENDING_HELP}>
-            <Star size={12} aria-hidden /> <span>Hero not approved — pick ★</span>
+            {/* ADV2-07: ONE line — the short words fit the face column; the full help is the title / aria-label. */}
+            <Star size={12} aria-hidden /> <span>{HERO_PENDING_SHORT}</span>
           </button>
         )}
         <ul className={styles.counts} aria-label="Bible contents">

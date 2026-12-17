@@ -12,7 +12,8 @@
 .faceHero[data-hero-approved='1'] { border-color: rgba(0, 212, 170, 0.6); }
 .faceHeroEmpty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; font-size: 11px; line-height: 1.25; text-align: center; color: #c4c4d8; }
 .heroPendingBtn { align-self: flex-start; max-width: 100%; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 8px; border-radius: 12px; font: inherit; font-size: 11px; font-weight: 600; line-height: 1.25; text-align: left; color: #ffe3b0; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer; }
-.heroPendingBtn span { min-width: 0; white-space: normal; }
+.heroPendingBtn { white-space: nowrap; }
+.heroPendingBtn span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Info rows never shrink to 0 (an overflow:hidden child loses its min-height in a flex column); the column clips at the bottom. */
 .faceInfo > * { flex-shrink: 0; }
 .heroPendingBtn:hover { background: rgba(245, 158, 11, 0.26); }
@@ -160,3 +161,10 @@ details > .sectionTitle { cursor: pointer; min-height: 24px; }
 .relAdd > .btn { grid-column: 1 / -1; }
 .btn[aria-disabled='true'] { opacity: 0.55; cursor: default; }
 .saveBar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* R15.2 FIX ADV2-14: relation words + targets are buttons (mouse-only), never a pre-filled field or a native select. */
+.relChips { display: flex; flex-wrap: wrap; gap: 4px; }
+.relChip { min-height: 24px; padding: 2px 9px; border-radius: 12px; font: inherit; font-size: 11px; line-height: 1.3; color: #dcdcec; background: rgb(34, 34, 40); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
+.relChip:hover { border-color: rgba(0, 212, 170, 0.6); }
+.relChip[aria-pressed='true'], .relChip[aria-checked='true'] { color: #04131a; background: #00d4aa; border-color: #00d4aa; font-weight: 600; }
+.relChip:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }

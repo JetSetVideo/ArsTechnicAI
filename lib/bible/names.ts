@@ -18,7 +18,12 @@ export const CHARACTER_NAMES: readonly string[] = [
 /** What never counts as a real name (old defaults). */
 const PLACEHOLDERS = new Set(['', 'character', 'new character', 'unnamed character', 'unnamed']);
 
-const key = (name: string) => name.normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+/** R15 FIX BRK-06 / R15.2 FIX BRK2-08: invisible characters (zero-width space/joiners, word joiner, BOM, soft hyphen,
+ *  bidi marks) never make a name different — "Mara" + U+200B is "Mara". */
+const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
+/** THE name comparison key (generated names, copy names, rename refusals): NFC, invisibles dropped, spaces folded, case-free. */
+export const nameKey = (name: string) => name.normalize('NFC').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+const key = nameKey;
 const firstWord = (name: string) => key(name).split(' ')[0] ?? '';
 
 /** Is this a placeholder rather than a name the user (or the generator) gave? */
@@ -81,7 +86,8 @@ function gcd(a: number, b: number): number {
  * "<name> 2", "<name> 3"… (smallest free number). Placeholders and an empty name stay as they are.
  */
 export function copyName(name: string, existing: readonly string[]): string {
-  const clean = name.normalize('NFC').replace(/\s+/g, ' ').trim();
+  // Invisible characters never survive into a placed name (a zero-width twin would read as a duplicate).
+  const clean = name.normalize('NFC').replace(/[\u00ad\u180e\u200b\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   if (isPlaceholderName(clean)) return clean;
   const taken = new Set(existing.map(key));
   if (!taken.has(key(clean))) return clean;

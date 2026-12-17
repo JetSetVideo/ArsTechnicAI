@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import {
   BIBLE_KINDS, EYE_COLOURS, HAIR_COLOURS, KIND_FIELDS, MONK_SCALE, bibleLine, bibleOf, compileBible, emptyBible,
   kindLabel, largestDimensionCm, lookOfState, monkStep, namedColour, nearestMonk, nearestNamed, normalizeBible,
-  normalizeHex, parseSizeText, formatSizeCm, statesOf, withBible, bibleFor, type CharacterBible,
+  normalizeHex, parseSizeText, formatSizeCm, statesOf, withBible, bibleFor, heightCmOf, type CharacterBible,
 } from '../../lib/bible';
 import { sheetPlan } from '../../lib/pipeline/runners/characterSheet';
 import { mara, node } from './bible-fixtures';
@@ -165,20 +165,21 @@ describe('CH-11 · kinds, sizes, states, relations, looks over time', () => {
   });
   it('normalizeBible keeps every new field, clamps sizes, drops unknown keys', () => {
     const b = normalizeBible({
-      name: 'Rusty', kind: 'vehicle', species: ' pickup  truck ', lengthCm: 450, widthCm: '180', heightCm: 30, sizeUnit: 'ft', savedId: 'bib-9',
+      name: 'Rusty', kind: 'vehicle', species: ' pickup  truck ', lengthCm: 450, widthCm: '180', heightCm: 30, sizeUnit: 'ft', savedId: 'bib9abc',
       states: [{ id: 's1', name: 'Wrecked', order: 2, delta: 'crushed bonnet', marks: ['broken windscreen', ''], lookId: 'l1', junk: 1 }, { name: '' }],
       relations: [{ id: 'r1', kind: 'owned by', to: { nodeId: 'c2', name: 'Mara', junk: 2 } }, { kind: 'x', to: {} }],
       looks: [{ id: 'l1', name: 'Rusty red', stateId: 's1' }],
       unknownKey: 'dropped',
     });
-    expect(b).toMatchObject({ kind: 'vehicle', species: 'pickup truck', lengthCm: 450, widthCm: 180, heightCm: 30, sizeUnit: 'ft', savedId: 'bib-9' });
+    expect(b).toMatchObject({ kind: 'vehicle', species: 'pickup truck', lengthCm: 450, widthCm: 180, heightCm: 30, sizeUnit: 'ft', savedId: 'bib9abc' });
     expect(b.states).toEqual([{ id: 's1', name: 'Wrecked', order: 2, delta: 'crushed bonnet', marks: ['broken windscreen'], lookId: 'l1' }]);
     expect(b.relations).toEqual([{ id: 'r1', kind: 'owned by', to: { nodeId: 'c2', name: 'Mara' } }]);
     expect(b.looks[0].stateId).toBe('s1');
     expect((b as unknown as Record<string, unknown>).unknownKey).toBeUndefined();
     expect(normalizeBible({ kind: 'spaceship' }).kind).toBeUndefined();
-    // person heights keep their 40-250 cm clamp
-    expect(normalizeBible({ heightCm: 30 }).heightCm).toBe(40);
+    // R15.2 FIX F6: person heights are READ inside 40-250 cm (heightCmOf); the stored value is never rewritten
+    expect(normalizeBible({ heightCm: 30 }).heightCm).toBe(30);
+    expect(heightCmOf(normalizeBible({ heightCm: 30 }))).toBe(40);
     // round trip is stable
     expect(normalizeBible(JSON.parse(JSON.stringify(b)))).toEqual(b);
   });

@@ -8,7 +8,7 @@ import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import {
   BIBLE_LIMITS, BUILDS, EXPRESSIONS, LIGHT_SETUPS, STYLE_DNA_TYPE, VIEWS,
-  bibleOf, cmToFtIn, statesOf, formatHeight, headsTallForAge, isRefStale, negativeText, parseAgesText, parseHeightText, staleRefIds, styleFromNode,
+  bibleOf, cmToFtIn, statesOf, formatHeight, heightCmOf, headsTallForAge, isRefStale, negativeText, parseAgesText, parseHeightText, staleRefIds, styleFromNode,
   type BibleRef, type CharacterBible,
 } from '@/lib/bible';
 import { formatDuration } from '@/lib/import/importKinds';
@@ -24,7 +24,7 @@ import { approveHero, editBible } from './bibleWrites';
 import { BiblePrompt } from './BiblePrompt';
 import { isSectionOpen, scrollBelowJumps, sectionDomId, useBibleSections, type BibleSectionKey } from './bibleSections';
 import { cleanName, otherCharacterNames, renameLabel, renameProblem } from '../cast/castListModel';
-import { fieldsOf, setLookState } from './bibleTraits';
+import { fieldsOf, formatSize, setLookState } from './bibleTraits';
 import { ColourRow, KindPicker, LookStateSelect, RelationsBody, SaveBar, SizeFields, SkinSwatches, SpeciesField, StatesBody } from './TraitSections';
 import styles from './Bible.module.css';
 
@@ -43,8 +43,8 @@ const TAG_PHRASE: Record<TagKey, (w: string) => string> = {
 /** R15 CH-2: every section is a disclosure — the title is a button (aria-expanded) and the badge summarises a folded
  *  section. Open state per card for the session (bibleSections.ts). The body stays MOUNTED when folded (`hidden`), so a
  *  field being typed in never loses its draft. */
-function Section({ id, k, title, children, badge }: { id: string; k: BibleSectionKey; title: string; children: React.ReactNode; badge?: string }) {
-  const open = useBibleSections((s) => isSectionOpen(s, id, k));
+function Section({ id, k, title, children, badge, empty }: { id: string; k: BibleSectionKey; title: string; children: React.ReactNode; badge?: string; empty?: boolean }) {
+  const open = useBibleSections((s) => isSectionOpen(s, id, k, empty));
   const dom = sectionDomId(id, k);
   return (
     <section className={styles.section} data-bible-section={k} data-open={open ? '1' : '0'}>
@@ -122,7 +122,6 @@ function IdentitySection({ id, b }: { id: string; b: CharacterBible }) {
 
 // ── Body & scale ──
 function BodySection({ id, b }: { id: string; b: CharacterBible }) {
-  const cm = b.heightCm;
   // ONE parser for both fields and the Cast dialog (lib/bible parseHeightText): out of range / unreadable → refused with a reason.
   const setHeight = (raw: string): string | undefined => {
     const parsed = raw.trim() ? parseHeightText(raw) : undefined;
@@ -134,17 +133,23 @@ function BodySection({ id, b }: { id: string; b: CharacterBible }) {
   const headsAuto = headsTallForAge(b.ageYears ?? 30);
   const f = fieldsOf(b);
   const person = f.headsTall;
+  // F6: the stored height keeps any size; a person reads it inside 40-250 cm, other kinds show it in their unit.
+  const shown = heightCmOf(b);
+  const sizes = [b.lengthCm, b.widthCm].filter((x) => x !== undefined).length;
+  const badge = person ? (shown !== undefined ? formatHeight(shown) : undefined)
+    : shown !== undefined ? `${formatSize(shown, b.sizeUnit)} tall` : sizes ? `${sizes} size${sizes === 1 ? '' : 's'} set` : undefined;
+  const empty = shown === undefined && !sizes && b.headsTall === undefined && !b.build;
   return (
-    <Section id={id} k="body" title={person ? 'Body and scale' : 'Size'} badge={cm !== undefined ? formatHeight(cm) : undefined}>
+    <Section id={id} k="body" title={person ? 'Body and scale' : 'Size'} badge={badge} empty={empty}>
       <SizeFields id={id} b={b} />
-      {f.heightCm && <><div className={styles.grid2}>
-        <CommitText label="Height (cm)" inputMode="decimal" value={cm !== undefined ? String(cm) : ''} placeholder="e.g. 175"
+      {person && f.heightCm && <><div className={styles.grid2}>
+        <CommitText label="Height (cm)" inputMode="decimal" value={shown !== undefined ? String(shown) : ''} placeholder="e.g. 175"
           data={{ 'bible-field': 'heightCm' }} onCommit={setHeight} />
-        <CommitText label="Height (ft/in)" value={cm !== undefined ? cmToFtIn(cm).text : ''} placeholder={'e.g. 5′9″'}
+        <CommitText label="Height (ft/in)" value={shown !== undefined ? cmToFtIn(shown).text : ''} placeholder={'e.g. 5′9″'}
           data={{ 'bible-field': 'heightFtIn' }} onCommit={(v) => setHeight(/^\d$/.test(v.trim()) ? `${v.trim()}'` : v)} />
       </div>
-      <p className={styles.readout} data-bible-height data-cm={cm ?? ''}>
-        {cm !== undefined ? formatHeight(cm) : 'Height not set — the prompt says nothing about height.'}
+      <p className={styles.readout} data-bible-height data-cm={shown ?? ''}>
+        {shown !== undefined ? formatHeight(shown) : 'Height not set — the prompt says nothing about height.'}
       </p></>}
       {(f.headsTall || f.build) && <div className={styles.grid2}>
         {f.headsTall && <CommitText label="Heads tall" inputMode="decimal" value={b.headsTall !== undefined ? String(b.headsTall) : ''}
@@ -195,7 +200,7 @@ function AgeSection({ id, b }: { id: string; b: CharacterBible }) {
 function LooksSection({ id, b }: { id: string; b: CharacterBible }) {
   const active = b.activeLookId ?? b.looks[0]?.id;
   return (
-    <Section id={id} k="looks" title="Looks" badge={b.looks.length ? plural(b.looks.length, 'look') : undefined}>
+    <Section id={id} k="looks" title="Looks" badge={b.looks.length ? plural(b.looks.length, 'look') : undefined} empty={b.looks.length === 0}>
       {b.looks.length === 0 && <p className={styles.hint}>A look = make-up + hair + wardrobe. Boards and Generate use the default look.</p>}
       <ul className={styles.list}>
         {b.looks.map((l) => (
@@ -470,7 +475,8 @@ export function BiblePanel({ node }: NodePanelProps) {
       <Section id={node.id} k="prompt" title="Full prompt"><BiblePrompt node={node} /></Section>
       <IdentitySection id={node.id} b={b} />
       <BodySection id={node.id} b={b} />
-      {(f.age || b.ageStages.length > 0 || b.ageYears !== undefined) && <AgeSection id={node.id} b={b} />}
+      {/* ADV2-13: a kind without an age (object, vehicle) hides Age; stored ages stay and the Kind field lists them as not sent. */}
+      {f.age && <AgeSection id={node.id} b={b} />}
       <Section id={node.id} k="states" title="States over time" badge={b.states?.length ? plural(b.states.length, 'state') : undefined}>
         <StatesBody id={node.id} b={b} />
       </Section>

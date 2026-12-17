@@ -8,7 +8,7 @@ import {
 } from './model';
 import { cmToFtIn, formatSizeCm, headsTallForAge } from './lineup';
 import type { CompiledStyle } from './style';
-import { isPersonKind, kindFieldsOf, kindOf } from './kinds';
+import { heightCmOf, isPersonKind, kindFieldsOf, kindOf } from './kinds';
 import { namedStateOf, resolveStateRequest } from './states';
 
 export const PHRASE_ORDER = ['identity', 'scale', 'look', 'view', 'expression', 'light', 'style', 'layout'] as const;
@@ -81,7 +81,7 @@ export function scalePhrase(bible: CharacterBible, request: BibleRequest = {}): 
   if (!isPersonKind(bible)) return subjectScalePhrase(bible, req);
   const age = ageOf(bible, req);
   const stage = typeof req.age === 'number' ? bible.ageStages.find((s) => s.years === req.age) : undefined;
-  const cm = stage?.heightCm ?? namedStateOf(bible, req)?.heightCm ?? bible.heightCm;
+  const cm = stage?.heightCm ?? namedStateOf(bible, req)?.heightCm ?? heightCmOf(bible);
   const parts: string[] = [];
   if (typeof cm === 'number') parts.push(`${Math.round(cm)} cm (${cmToFtIn(cm).text}) tall`);
   const heads = typeof bible.headsTall === 'number' && !stage ? bible.headsTall : typeof age === 'number' ? headsTallForAge(age) : undefined;
@@ -134,9 +134,10 @@ export function viewPhrase(req: BibleRequest = {}): string {
   return sentence(parts.join(', '));
 }
 
-/** "moderate joy expression, same face." */
-export function expressionPhrase(req: BibleRequest = {}): string {
+/** "moderate joy expression, same face." — '' for a bible whose kind has no face (object, vehicle: R15.2 FIX ADV2-13). */
+export function expressionPhrase(req: BibleRequest = {}, bible?: Pick<CharacterBible, 'kind'>): string {
   if (!req.expression) return '';
+  if (bible && !kindFieldsOf(bible).face) return '';
   const e = typeof req.expression === 'string' ? { id: req.expression, intensity: 2 as Intensity } : req.expression;
   const id = clean(e.id).replace(/-/g, ' ');
   if (!id) return '';
@@ -172,7 +173,7 @@ export function compileBible(bible: CharacterBible, req: BibleRequest = {}, styl
     scale: scalePhrase(bible, req),
     look: lookPhrase(bible, req),
     view: viewPhrase(req),
-    expression: expressionPhrase(req),
+    expression: expressionPhrase(req, bible),
     light: lightPhrase(req),
     style: style?.positive ?? '',
     layout: sentence(clean(req.layout)),

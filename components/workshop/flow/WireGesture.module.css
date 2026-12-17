@@ -81,3 +81,34 @@
   background: rgba(0, 212, 170, 0.14);
   box-shadow: inset 0 0 0 2px rgba(0, 212, 170, 0.75);
 }
+
+/* R15.2 FIX ADV2-02: the selected wire's "Remove link" button — scene space at the click point, counter-scaled by
+   --edge-k (1/zoom, never below 1) so it stays ≥ 24 px tall with 12 px text at any zoom. */
+.edgeRemoveWrap {
+  position: absolute;
+  z-index: 60;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.edgeRemove {
+  position: absolute;
+  left: 0;
+  bottom: 10px;
+  transform: translateX(-50%) scale(var(--edge-k, 1));
+  transform-origin: 50% 100%;
+  pointer-events: auto;
+  min-height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgb(34, 34, 40);
+  color: #f2f2fa;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+.edgeRemove:hover { background: rgb(52, 36, 40); border-color: rgba(248, 113, 113, 0.6); }
+.edgeRemove:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }

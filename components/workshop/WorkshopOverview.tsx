@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSettingsStore } from '@/stores';
 import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
 import { usePipelineStore, nodePosition, nodeSize, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
@@ -203,6 +203,34 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
     [viewers.length, viewerSize, size.width, size.height],
   );
 
+  // R15.2 FIX (ADV2-06 / blind #11, CARD2 P1 part 2): the viewer bank is drawn UNDER the scene in screen space, so a
+  // group title panned over it painted on a thumbnail ("Pinned · Character Sheet" through "NEW CHARACTER — …").
+  // A tile that touches a plate header (or the header's raised label) fades to a ghost and hides its caption.
+  const bankRef = useRef<HTMLDivElement>(null);
+  const [covered, setCovered] = useState<string>('');
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const bank = bankRef.current;
+    if (!canvas || !bank || viewers.length === 0) { setCovered(''); return; }
+    const raf = requestAnimationFrame(() => {
+      const heads: DOMRect[] = [];
+      canvas.querySelectorAll<HTMLElement>('[data-cluster-id] [data-group-header]').forEach((h) => {
+        heads.push(h.getBoundingClientRect());
+        const inner = h.firstElementChild as HTMLElement | null;
+        if (inner) heads.push(inner.getBoundingClientRect());
+      });
+      const hit = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom && b.width > 0 && b.height > 0;
+      const ids: string[] = [];
+      bank.querySelectorAll<HTMLElement>('[data-viewer-id]').forEach((tile) => {
+        const r = tile.getBoundingClientRect();
+        if (heads.some((h) => hit(r, h))) ids.push(tile.dataset.viewerId!);
+      });
+      const key = ids.sort().join(' ');
+      setCovered((prev) => (prev === key ? prev : key));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [canvasRef, viewers, grid, viewport.x, viewport.y, viewport.zoom, nodes]);
+
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
@@ -360,6 +388,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
         <div className={styles.outputBackdrop} data-viewer-count={viewers.length} aria-hidden={viewers.length === 0}>
           {viewers.length > 0 ? (
             <div
+              ref={bankRef}
               className={styles.viewerBank}
               style={{
                 gridTemplateColumns: `repeat(${grid.cols}, ${grid.width}px)`,
@@ -370,6 +399,8 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
                 <div
                   key={viewer.id}
                   className={`${styles.viewerTile} ${viewer.cooked ? styles.cooked : ''} ${viewer.selected ? styles.selected : ''}`}
+                  data-viewer-id={viewer.id}
+                  data-viewer-covered={covered.split(' ').includes(viewer.id) ? '' : undefined}
                   style={{ width: grid.width, height: grid.height }}
                   title={`Pinned result of ${viewer.title} — the newest picture of that card`}
                 >

@@ -312,6 +312,12 @@ interface PipelineState {
   approveHeroMaster: (nodeId: string, refId: string) => boolean;
   /** R14 FIX STUDIO (STW-12): name the history step of the graph as it is NOW (multi-card inserts made outside the store). */
   labelLastEdit: (label: string) => void;
+  /**
+   * R15.2 FIX F1: a LOAD conversion (not an edit), e.g. a legacy data-URL picture moved to the library. `fn` is applied to
+   * the graph now AND to every undo / redo snapshot (so Undo never brings the old data back); no history step, no log line;
+   * autosave persists it. `fn` must return the SAME array when it has nothing to change. False = nothing changed now.
+   */
+  convertLoaded: (fn: (nodes: PipelineNode[], edges: PipelineEdge[]) => PipelineNode[]) => boolean;
 
   // prompt templates — reproducible parameter recipes per node type
   paramTemplates: ParamTemplate[];
@@ -1979,6 +1985,23 @@ export const usePipelineStore = create<PipelineState>()(
       labelLastEdit: (label) => {
         const { nodes, edges } = get();
         pendingEditLabel = { nodes, edges, label };
+      },
+      convertLoaded: (fn) => {
+        const mapEntry = (entry: UndoEntry): UndoEntry => {
+          const converted = fn(entry.nodes, entry.edges);
+          return converted === entry.nodes ? entry : { ...entry, nodes: converted };
+        };
+        for (let i = 0; i < undoStack.length; i += 1) undoStack[i] = mapEntry(undoStack[i]);
+        for (const item of redoStack) item.entry = mapEntry(item.entry);
+        if (undoGroup) undoGroup.baseline = mapEntry(undoGroup.baseline);
+        const { nodes, edges } = get();
+        const next = fn(nodes, edges);
+        if (next === nodes) return false;
+        // A label waiting for the user's own open edit keeps naming it after the conversion.
+        if (pendingEditLabel && pendingEditLabel.nodes === nodes && pendingEditLabel.edges === edges) pendingEditLabel = { ...pendingEditLabel, nodes: next };
+        restoringUndo = true; // the undo subscriber skips this write (as for undo/redo); autosave still sees it
+        try { set({ nodes: next }); } finally { restoringUndo = false; }
+        return true;
       },
       bibleEdit: (nodeId, label, fn) => {
         const { nodes, edges } = get();

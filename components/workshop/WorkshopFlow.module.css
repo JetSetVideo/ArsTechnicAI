@@ -251,6 +251,9 @@
 .viewerTile.selected {
   border-color: rgba(255, 255, 255, 0.72);
 }
+/* R15.2 FIX ADV2-06: a tile under a group title fades to a ghost and drops its caption (title stays readable). */
+.viewerTile[data-viewer-covered] { opacity: 0.12; transition: opacity 0.15s; }
+.viewerTile[data-viewer-covered] .viewerLabel { visibility: hidden; }
 .viewerLabel {
   position: absolute;
   left: 5px;

@@ -134,12 +134,15 @@ describe('CH-11 · kind, size, states, looks over time, relations', () => {
   });
 });
 
-describe('CH-12 · save buttons call LIBRARY saveCharacter', () => {
-  it('Save to this project / Save to the library / Update saved copy', () => {
+describe('CH-12 · save buttons come from LIBRARY (R15.2 FIX F4: one saved copy, one owner card)', () => {
+  // Changed in the FIX wave: the bar no longer hard-codes "Save / Update saved copy (project|library)" (ADV2-12 — the
+  // 2nd Update silently MOVED the copy); it renders LIBRARY's `saveButtons()` and runs each with `runSaveButton()`.
+  it('renders saveButtons() and runs runSaveButton(); no hard-coded scope buttons', () => {
     const s = src('components/workshop/bible/TraitSections.tsx');
-    expect(s).toMatch(/import \{ saveCharacter, saveProblem \} from '\.\.\/cast\/libraryClient'/);
-    expect(s).toMatch(/saveCharacter\(id, scope\)/);
-    for (const t of ['Save to this project', 'Save to the library', 'Update saved copy']) expect(s).toContain(t);
+    expect(s).toMatch(/import \{ saveButtons, type SaveButton \} from '\.\.\/cast\/libraryModel'/);
+    expect(s).toMatch(/saveButtons\(node, nodes, \{/);
+    expect(s).toMatch(/runSaveButton\(id, btn\)/);
+    expect(s).not.toMatch(/Update saved copy \((project|library)\)/);
     expect(src('components/workshop/bible/BiblePanel.tsx')).toMatch(/<SaveBar id=\{node\.id\}/);
   });
 });

@@ -92,6 +92,25 @@ export function waitingRefsOf(charId: string, nodes: PipelineNode[], edges: Pipe
   return legacyPicturesToPromote(nodes, edges).filter((p) => p.feeds.includes(charId)).map((p) => p.name);
 }
 
+/** A picture's name for people (toasts, history): no library prefix, no extension ("Portrait_Louis"). */
+export function pictureDisplayName(name: string): string {
+  const clean = libraryNameFor({ label: name }).replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+  return clean || 'picture';
+}
+
+/** One summary for N moved pictures (R15.2 FIX F1 / BRK2-05): "Moved Portrait to the library" / "3 pictures moved to the library". */
+export function movedSummary(names: string[]): string {
+  if (names.length === 1) return `Moved ${pictureDisplayName(names[0])} to the library`;
+  return `${names.length} pictures moved to the library`;
+}
+
+/** One summary for N pictures that could not be moved (named Characters when they feed some). */
+export function failedSummary(items: { name: string; feeds: string[] }[], charName: (id: string) => string): string {
+  const chars = [...new Set(items.flatMap((i) => i.feeds))].map(charName);
+  const what = items.length === 1 ? '1 picture' : `${items.length} pictures`;
+  return chars.length ? `${what} could not be added to ${chars.join(', ')}` : `Could not move ${items.length === 1 ? pictureDisplayName(items[0].name) : what} to the library`;
+}
+
 /** Status words for a Character with pictures waiting / failed (card subtitle, panel). Empty when nothing to say. */
 export function waitingLine(waiting: number, failed: { name: string; reason: string }[] = []): string {
   if (failed.length) return failed.length === 1 ? `1 picture could not be added: ${failed[0].reason}` : `${failed.length} pictures could not be added`;
@@ -108,13 +127,14 @@ export interface LibraryFile {
 }
 
 /**
- * The version after its picture moved to the library: image = the file URL, size/name in meta, `promotedFrom: 'data'`.
+ * The version after its picture moved to the library: image = the file URL, size/name in meta, `promotedFrom` = the
+ * content identity of the inline picture (R15.2 FIX F2: `sha256:<hex>` of the whole data URL; 'data' when unknown).
  * Label, id, createdAt and updatedAt are KEPT — the picture did not change, only where it lives (so nothing downstream
  * looks edited, and the wired ref that follows the version keeps its id).
  */
-export function promotedVariant(v: NodeVariant, file: LibraryFile): NodeVariant {
+export function promotedVariant(v: NodeVariant, file: LibraryFile, from = 'data'): NodeVariant {
   const ingest = (v.meta?.ingest ?? {}) as { width?: number; height?: number };
-  const meta: Record<string, unknown> = { ...(v.meta ?? {}), promotedFrom: 'data' };
+  const meta: Record<string, unknown> = { ...(v.meta ?? {}), promotedFrom: from };
   meta.name = (typeof v.meta?.name === 'string' && v.meta.name) || file.name || libraryNameFor(v);
   const width = file.width ?? (typeof v.meta?.width === 'number' ? v.meta.width : ingest.width);
   const height = file.height ?? (typeof v.meta?.height === 'number' ? v.meta.height : ingest.height);
@@ -130,7 +150,7 @@ export function promotedVariant(v: NodeVariant, file: LibraryFile): NodeVariant 
  * Rewrite one version of one node (SAME array when nothing to do: unknown node/version, or no longer that data URL —
  * the user replaced it meanwhile). `params.file` follows when it held the same data URL (legacy Import cards).
  */
-export function withPromotedPicture(nodes: PipelineNode[], nodeId: string, variantId: string, dataUrl: string, file: LibraryFile): PipelineNode[] {
+export function withPromotedPicture(nodes: PipelineNode[], nodeId: string, variantId: string, dataUrl: string, file: LibraryFile, from?: string): PipelineNode[] {
   let changed = false;
   const next = nodes.map((n) => {
     if (n.id !== nodeId) return n;
@@ -138,7 +158,7 @@ export function withPromotedPicture(nodes: PipelineNode[], nodeId: string, varia
     if (!v || v.image !== dataUrl) return n;
     changed = true;
     const params = n.params?.file === dataUrl ? { ...n.params, file: file.url } : n.params;
-    return { ...n, params, variants: n.variants.map((x) => (x.id === variantId ? promotedVariant(x, file) : x)) };
+    return { ...n, params, variants: n.variants.map((x) => (x.id === variantId ? promotedVariant(x, file, from) : x)) };
   });
   return changed ? next : nodes;
 }

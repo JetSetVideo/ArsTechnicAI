@@ -4,7 +4,7 @@
 //   • R15.2 CH-8: clicking the add slot with no wire pending opens the CONNECTOR: "Connected" (each wired input + the
 //     card it comes from; click = select + show that card) and "Can add" (each free input: drop a wire on the row,
 //     "Connect a card…" = start a wire from it, or "Add Import" / "Add Prompt"… = a new wired card in ONE undo step).
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import type { PipelineNode, PipelinePort } from '@/types/pipeline';
 import { connectorModel, routeWire, wiredInputIds, type ConnectorMaker } from '@/lib/pipeline/adaptivePorts';
@@ -157,6 +157,17 @@ function showSource(sourceId: string): void {
   revealCards([sourceId], sourceId);
 }
 
+/**
+ * ADV2-10: the maker says what the new card will hold — an Import on a text input takes a text file, not pictures.
+ * Exported for tests.
+ */
+export function makerLabel(node: Pick<PipelineNode, 'type'>, port: Pick<PipelinePort, 'id' | 'type'>, maker: Pick<ConnectorMaker, 'type' | 'title'>): string {
+  if (node.type === BIBLE_NODE_TYPE && port.id === 'refs' && maker.type === 'import') return `Add ${maker.title}…`;
+  if (maker.type === 'import' && (port.type === 'text' || port.type === 'script')) return 'Add text file';
+  if (maker.type === 'import' && port.type === 'audio') return 'Add audio file';
+  return `Add ${maker.title}`;
+}
+
 const dot = (type: string) => (
   <span className={styles.portDot} style={{ background: PORT_COLORS[type] ?? '#8a8aa2' }} aria-hidden />
 );
@@ -225,14 +236,16 @@ const Connector: React.FC<{ node: PipelineNode }> = ({ node }) => {
                 data-connector-add={`${port.id}:${maker.type}`}
                 title={node.type === BIBLE_NODE_TYPE && port.id === 'refs' && maker.type === 'import'
                   ? `Choose pictures — they arrive in a new Import card connected to ${port.label}`
-                  : `Add a ${maker.title} card connected to ${port.label}`}
+                  : maker.type === 'import' && (port.type === 'text' || port.type === 'script')
+                    ? `Add an Import card for a text file (document), connected to ${port.label}`
+                    : `Add a ${maker.title} card connected to ${port.label}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   useAddSlotChooser.getState().close();
                   addMakerCard(node.id, port, maker);
                 }}
               >
-                Add {maker.title}{node.type === BIBLE_NODE_TYPE && port.id === 'refs' && maker.type === 'import' ? '…' : ''}
+                {makerLabel(node, port, maker)}
               </button>
             ))}
             <button
@@ -262,6 +275,21 @@ export const AddSlotChooser: React.FC<{ nodeId: string; top: number }> = ({ node
   const isOpen = openFor === nodeId;
   const node = usePipelineStore((s) => (isOpen ? s.nodes.find((n) => n.id === nodeId) : undefined));
   const listRef = useRef<HTMLDivElement>(null);
+  // R15.2 FIX (ADV2-09/17): the popover hangs OUTSIDE the card (left of its inputs, never over the face) and is
+  // counter-scaled by 1/zoom (never below 1), so its text stays ≥ 11 px and its targets ≥ 24 px at the landing zoom.
+  const zoom = usePipelineStore((s) => s.viewport.zoom);
+  const k = Math.max(1, 1 / Math.max(zoom || 1, 0.05));
+  const [side, setSide] = useState<'left' | 'right'>('left');
+  useLayoutEffect(() => {
+    if (!isOpen) { setSide('left'); return; }
+    const el = listRef.current;
+    const canvas = el?.closest<HTMLElement>('[aria-roledescription="canvas"]');
+    if (!el || !canvas) return;
+    const r = el.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    // Off the canvas on the left → open on the card's right (outputs side) instead.
+    if (side === 'left' && r.left < c.left + 4) setSide('right');
+  }, [isOpen, side, zoom]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -284,8 +312,9 @@ export const AddSlotChooser: React.FC<{ nodeId: string; top: number }> = ({ node
   return (
     <div
       ref={listRef}
-      className={`${styles.chooser} ${connector ? styles.connector : ''}`}
-      style={{ top }}
+      className={`${styles.chooser} ${connector ? styles.connector : ''} ${styles.chooserOutside}`}
+      style={{ top, ['--chooser-k' as string]: k.toFixed(3) }}
+      data-chooser-side={side}
       role="menu"
       aria-label={source ? 'Connect the wire to' : `Inputs of ${connector ? cardName(connector) : 'this card'}`}
       data-add-slot-chooser

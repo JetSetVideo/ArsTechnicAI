@@ -1,7 +1,7 @@
 /**
  * R15.2 lane LIBRARY (CH-12) — read-only index of the Character cards in EVERY saved project draft.
  * GET /api/workspace/characters
- *   → { characters: DraftCharacter[] }  (project id/name, card id, name, hero library URL, savedId, refs count)
+ *   → { characters: DraftCharacter[] }  (project id/name, card id, name, hero library URL, savedId | placedFrom, refs count)
  * GET /api/workspace/characters?projectId=<p>&nodeId=<n>
  *   → { bible, projectName } of that one card, so it can be placed in another project — only when every picture /
  *     voice is a library file (else 422 with the file NAMES; a data URL is never sent back).
@@ -99,10 +99,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse, principal: Pri
     return res.status(200).json({ bible: withoutForeignIds(found.bible, own), projectName: found.projectName });
   }
   const index = await readCharacterIndex();
+  // Another owner's saved ids (an owner link or a "placed from" link) are never revealed.
   const characters = index.flatMap((p) => p.characters).map((c) => {
-    if (!c.savedId || own.has(c.savedId)) return c;
-    const { savedId: _drop, ...rest } = c;
-    return rest;
+    let out: DraftCharacter = c;
+    if (out.savedId && !own.has(out.savedId)) { const { savedId: _drop, ...rest } = out; out = rest; }
+    if (out.placedFrom && !own.has(out.placedFrom)) { const { placedFrom: _drop, ...rest } = out; out = rest; }
+    return out;
   });
   return res.status(200).json({ characters });
 }

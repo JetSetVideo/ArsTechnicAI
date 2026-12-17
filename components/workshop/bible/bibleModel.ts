@@ -5,7 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
-  BIBLE_LIMITS, cmToFtIn, formatHeight, newBibleId, parseHeightText, removeBibleItem, staleRefIds,
+  BIBLE_LIMITS, cmToFtIn, formatHeight, heightCmOf, isPersonKind, newBibleId, parseHeightText, removeBibleItem, staleRefIds,
   type AgeStage, type BibleRef, type CharacterBible, type Look, type RefTags,
 } from '@/lib/bible';
 import { classifyFile, type FileLike, type SkippedFile } from '@/lib/import/importKinds';
@@ -95,7 +95,7 @@ export function cardFacts(bible: CharacterBible): CardFacts {
     name: bible.name.trim(),
     hero: hero ?? bible.refs[0],
     heroIsApproved: !!hero,
-    height: heightChip(bible.heightCm),
+    height: heightChip(heightCmOf(bible)),
     refs: bible.refs.length,
     voices: bible.voice.samples.length,
     looks: bible.looks.length,
@@ -118,7 +118,8 @@ export function setField<K extends 'name' | 'gender' | 'eyes' | 'hair' | 'appear
   if (typeof v === 'string') v = (v.replace(/\s+/g, ' ').trim() || undefined) as CharacterBible[K] | undefined;
   if (typeof v === 'number') {
     if (!Number.isFinite(v)) v = undefined;
-    else if (key === 'heightCm') v = clamp(Math.round(v), BIBLE_LIMITS.heightCm.min, BIBLE_LIMITS.heightCm.max) as CharacterBible[K];
+    // F6: a person's height stays 40-250 cm; other kinds take any size (a mouse, a ship).
+    else if (key === 'heightCm') { const r = isPersonKind(bible) ? BIBLE_LIMITS.heightCm : BIBLE_LIMITS.sizeCm; v = clamp(Math.round(v), r.min, r.max) as CharacterBible[K]; }
     else if (key === 'headsTall') v = clamp(Math.round(v * 2) / 2, BIBLE_LIMITS.headsTall.min, BIBLE_LIMITS.headsTall.max) as CharacterBible[K];
     else if (key === 'ageYears') v = clamp(Math.round(v), BIBLE_LIMITS.ageYears.min, BIBLE_LIMITS.ageYears.max) as CharacterBible[K];
     else if (key === 'skinTone') v = clamp(Math.round(v), BIBLE_LIMITS.monk.min, BIBLE_LIMITS.monk.max) as CharacterBible[K];

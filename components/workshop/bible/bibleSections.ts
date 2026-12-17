@@ -54,8 +54,13 @@ export const useBibleSections = create<SectionState>((set) => ({
   },
 }));
 
-export function isSectionOpen(state: Pick<SectionState, 'open'>, nodeId: string, key: BibleSectionKey): boolean {
-  return state.open[nodeId]?.[key] ?? DEFAULT_OPEN.has(key);
+/** R15.2 FIX (inspector was 3.8 screens tall): these default-open sections start FOLDED while they hold nothing — the
+ *  badge-less title is enough until the user opens it. Identity, References and the prompt stay open. */
+export const FOLD_WHEN_EMPTY: ReadonlySet<BibleSectionKey> = new Set<BibleSectionKey>(['body', 'looks']);
+
+/** Open? The user's choice for this card wins; else the default (an empty FOLD_WHEN_EMPTY section starts folded). */
+export function isSectionOpen(state: Pick<SectionState, 'open'>, nodeId: string, key: BibleSectionKey, empty = false): boolean {
+  return state.open[nodeId]?.[key] ?? (DEFAULT_OPEN.has(key) && !(empty && FOLD_WHEN_EMPTY.has(key)));
 }
 
 export const sectionDomId = (nodeId: string, key: BibleSectionKey) => `bible-${key}-${nodeId}`;

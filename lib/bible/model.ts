@@ -60,9 +60,13 @@ export const BIBLE_LIMITS = {
   /** R15.2 sizes of any kind (1 cm … 100 m). */
   sizeCm: { min: 1, max: 10000 },
   species: 60,
-  states: 12,
-  stateMarks: 12,
-  relations: 24,
+  /** R15.2 FIX F6 (BRK2-06): text caps so a pasted page never reaches a prompt or a saved file. */
+  states: 40,
+  stateMarks: 20,
+  stateDelta: 300,
+  mark: 80,
+  relations: 40,
+  relationKind: 40,
   dirt: { min: 0, max: 3 },
   pitch: { min: -45, max: 45 },
   keyFill: { min: 1, max: 8 },
@@ -362,8 +366,9 @@ export function normalizeBible(raw: unknown): CharacterBible {
     .map((x) => ({ nodeId: x.nodeId, variantId: x.variantId }));
   const opt: Partial<CharacterBible> = {
     gender: text(r.gender),
-    // R15.2: person heights keep 40-250 cm; other kinds use the size range (a mouse, a ship).
-    heightCm: clampOpt(r.heightCm, BIBLE_KINDS.includes(r.kind as BibleKind) && r.kind !== 'person' ? L.sizeCm : L.heightCm), headsTall: clampOpt(r.headsTall, L.headsTall),
+    // R15.2 FIX F6 (BRK2-07): the STORED height never depends on the kind (a kind flip must not rewrite it); a person's
+    // 40-250 cm range is applied when it is READ (`heightCmOf`, lib/bible/kinds.ts).
+    heightCm: clampOpt(r.heightCm, L.sizeCm), headsTall: clampOpt(r.headsTall, L.headsTall),
     build: text(r.build), ageYears: clampOpt(r.ageYears, L.ageYears), skinTone: clampOpt(r.skinTone, L.monk),
     eyes: text(r.eyes), hair: text(r.hair), appearance: text(r.appearance), activeLookId: text(r.activeLookId),
     heroRefId: text(r.heroRefId), consent: r.consent && typeof r.consent === 'object' ? { ...(r.consent as Consent), scope: Array.isArray((r.consent as Consent).scope) ? (r.consent as Consent).scope : [] } : undefined,
@@ -413,11 +418,11 @@ function r152Fields(r: Record<string, unknown>): Partial<CharacterBible> {
       const s: BibleState = { id, name: text(x.name)!.slice(0, L.name), order: num(x.order) ?? i };
       const years = clampOpt(x.years, L.ageYears);
       if (years !== undefined) s.years = Math.round(years);
-      const delta = text(x.delta);
+      const delta = text(x.delta)?.slice(0, L.stateDelta).trim();
       if (delta) s.delta = delta;
       const h = clampOpt(x.heightCm, L.sizeCm);
       if (h !== undefined) s.heightCm = h;
-      const marks = list<unknown>(x.marks).map(text).filter((m): m is string => !!m).slice(0, L.stateMarks);
+      const marks = list<unknown>(x.marks).map(text).filter((m): m is string => !!m).map((m) => m.slice(0, L.mark).trim()).slice(0, L.stateMarks);
       if (marks.length) s.marks = marks;
       const lookId = text(x.lookId);
       if (lookId) s.lookId = lookId;
@@ -434,14 +439,19 @@ function r152Fields(r: Record<string, unknown>): Partial<CharacterBible> {
       seenRel.add(id);
       const to: BibleRelation['to'] = { name: text(x.to.name)!.slice(0, L.name) };
       const nodeId = text(x.to.nodeId); if (nodeId) to.nodeId = nodeId;
-      const savedId = text(x.to.savedId); if (savedId) to.savedId = savedId;
-      return { id, kind: text(x.kind)!, to };
+      const savedId = text(x.to.savedId); if (isSavedId(savedId)) to.savedId = savedId;
+      return { id, kind: text(x.kind)!.slice(0, L.relationKind).trim(), to };
     });
   if (relations.length) out.relations = relations;
   const savedId = text(r.savedId);
-  if (savedId) out.savedId = savedId;
+  if (isSavedId(savedId)) out.savedId = savedId;
   return out;
 }
+
+/** Saved-copy id shape — same rule as `isSavedBibleId` (lib/assets/bibleFiles.ts, server-only module): a bad id
+ *  ("../../etc") is dropped so the card can still be saved (the server mints a new one). BRK2-06. */
+const SAVED_ID = /^[a-z0-9]{6,24}$/;
+const isSavedId = (v: string | undefined): v is string => !!v && SAVED_ID.test(v);
 
 const REF_SOURCES: RefSource[] = ['import', 'wired', 'board', 'studio'];
 const NOTE_KEYS = ['role', 'personality', 'want', 'need', 'arc'];

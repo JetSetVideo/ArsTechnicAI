@@ -105,31 +105,73 @@ export interface FitToggleView {
   pressed: boolean;
   /** aria-label (short). */
   label: string;
-  /** Hover title (the label + the mouse alternative). */
+  /** Hover title (the label + the mouse alternative, or the reason it is off). */
   title: string;
   disabled: boolean;
 }
 
 /**
- * fitted → "Back to your size"; free + content cut → "Fit card to its content"; free + nothing cut → disabled
- * ("Already fits its content"). No key shortcut is named (F / N / / belong to the Film).
+ * R15.2 FIX F5 — the icon state is MEASURED, never assumed:
+ *  • fitted (the card is at a size its last fit gave it, and going back would change something) → "Back to your size";
+ *  • free + a fit WOULD change the size (`canFit`, measured by the card from the planned fit) → "Fit card to its content";
+ *  • free + a fit would change nothing → disabled, the reason in BOTH the tooltip and the accessible name.
+ * `overflow` is the R15.2 name of `canFit` (kept for old callers). No key shortcut is named (F / N / / are the Film's).
  */
-export function fitToggleView(state: { fitted: boolean; overflow: boolean }): FitToggleView {
+export function fitToggleView(state: { fitted: boolean; canFit?: boolean; overflow?: boolean }): FitToggleView {
+  const canFit = state.canFit ?? state.overflow ?? false;
   if (state.fitted) {
     return { pressed: true, label: 'Back to your size', title: 'Back to your size — the size the card had before it was fitted', disabled: false };
   }
-  if (state.overflow) {
+  if (canFit) {
     return { pressed: false, label: 'Fit card to its content', title: 'Fit card to its content (or double-click a corner)', disabled: false };
   }
-  return { pressed: false, label: 'Fit card to its content', title: 'Already fits its content', disabled: true };
+  return { pressed: false, label: 'Already fits its content', title: 'Already fits its content', disabled: true };
 }
 
-/** Is this card at the size its last fit gave it? */
-export function isCardFitted(node: { sizeBeforeFit?: { width?: number; height?: number } } | undefined): boolean {
-  return !!node?.sizeBeforeFit;
+/** A neighbour a fit nudged: where it was (raw x/y, undefined = lane-placed) and where the fit put it. */
+export interface FitMove { id: string; from: { x?: number; y?: number }; to: { x: number; y: number } }
+/** What a fitted card remembers (`node.sizeBeforeFit`): its free size + the cards its fit pushed away. */
+export interface FitMemory { width?: number; height?: number; moved?: FitMove[] }
+
+/** Would a planned fit change anything? (≥ 1 px on either side, or a neighbour to move.) */
+export function fitChangesSomething(current: Size, planned: Size, moves: readonly unknown[] = []): boolean {
+  return Math.abs(planned.w - current.w) >= 1 || Math.abs(planned.h - current.h) >= 1 || moves.length > 0;
 }
 
-type FitNode = { id: string; width?: number; height?: number; sizeBeforeFit?: { width?: number; height?: number } };
+type SizedNode = { width?: number; height?: number; x?: number; y?: number; sizeBeforeFit?: FitMemory };
+
+/**
+ * Is this card at the size its last fit gave it — MEASURED: a memory exists AND pressing "Back" would change
+ * something (the remembered size differs from the present one, or a nudged neighbour is still where the fit put it).
+ * `sizeOf` resolves undefined width/height to the drawn default (the card passes `nodeSize`); without it the raw
+ * fields are compared.
+ */
+export function isCardFitted(
+  node: SizedNode | undefined,
+  sizeOf?: (n: { width?: number; height?: number }) => Size,
+  posOf?: (id: string) => { x?: number; y?: number } | undefined,
+): boolean {
+  const mem = node?.sizeBeforeFit;
+  if (!node || !mem) return false;
+  if (movesStillInPlace(mem, posOf).length > 0) return true;
+  if (sizeOf) {
+    const now = sizeOf(node);
+    const back = sizeOf({ ...node, width: mem.width, height: mem.height });
+    return Math.abs(now.w - back.w) >= 1 || Math.abs(now.h - back.h) >= 1;
+  }
+  return mem.width !== node.width || mem.height !== node.height;
+}
+
+/** The nudged neighbours that still sit where the fit put them (the user did not move them since). */
+function movesStillInPlace(mem: FitMemory, posOf?: (id: string) => { x?: number; y?: number } | undefined): FitMove[] {
+  if (!mem.moved?.length || !posOf) return [];
+  return mem.moved.filter((m) => {
+    const at = posOf(m.id);
+    return !!at && at.x === m.to.x && at.y === m.to.y;
+  });
+}
+
+type FitNode = { id: string; x?: number; y?: number; width?: number; height?: number; sizeBeforeFit?: FitMemory };
 type FitStore = {
   getState: () => { nodes: FitNode[]; labelLastEdit: (label: string) => void };
   setState: (partial: { nodes: FitNode[] }) => void;
@@ -147,16 +189,31 @@ export function bindFitStore(store: FitStore, names: (id: string) => string): vo
 
 /**
  * After a fit's own size writes (same tick / same 160 ms undo group): remember the free size the card had BEFORE the
- * fit (`before`; a re-fit of a fitted card keeps the first one) and name the undo step "Fitted <name> to its content".
+ * fit (`before`; a re-fit of a fitted card keeps the first one) and the neighbours the fit nudged (`moved`, F5: "Back to
+ * your size" returns them too), and name the undo step "Fitted <name> to its content".
  */
-export function markFitted(nodeId: string, before: { width?: number; height?: number }): void {
+export function markFitted(nodeId: string, before: { width?: number; height?: number }, moved: FitMove[] = []): void {
   if (!fitStore) return;
   const { nodes } = fitStore.getState();
   let changed = false;
   const next = nodes.map((n) => {
-    if (n.id !== nodeId || n.sizeBeforeFit) return n;
+    if (n.id !== nodeId) return n;
+    if (n.sizeBeforeFit) {
+      if (!moved.length) return n;
+      const known = new Set((n.sizeBeforeFit.moved ?? []).map((m) => m.id));
+      const add = moved.filter((m) => !known.has(m.id));
+      // A card nudged again keeps its FIRST position; its new spot replaces the old "to".
+      const kept = (n.sizeBeforeFit.moved ?? []).map((m) => {
+        const again = moved.find((x) => x.id === m.id);
+        return again ? { ...m, to: again.to } : m;
+      });
+      changed = true;
+      return { ...n, sizeBeforeFit: { ...n.sizeBeforeFit, moved: [...kept, ...add] } };
+    }
     changed = true;
-    return { ...n, sizeBeforeFit: { width: before.width, height: before.height } };
+    const mem: FitMemory = { width: before.width, height: before.height };
+    if (moved.length) mem.moved = moved.map((m) => ({ id: m.id, from: { ...m.from }, to: { ...m.to } }));
+    return { ...n, sizeBeforeFit: mem };
   });
   if (changed) fitStore.setState({ nodes: next });
   fitStore.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its content`);
@@ -176,19 +233,26 @@ export function clearFitMemory(nodeId: string): void {
 }
 
 /**
- * The icon press. Fitted → back to the remembered size (ONE store write, "Back to your size for <name>") and
- * returns 'back'. Free → asks the card to fit (`ars:fit-node-content`, handled synchronously by the card, which calls
- * `markFitted`) and returns 'fit'. 'none' when the card is unknown.
+ * The icon press. Fitted → back to the remembered size AND the nudged neighbours that still sit where the fit put them
+ * go back too (ONE store write, "Back to your size for <name>") and returns 'back'. Free → asks the card to fit
+ * (`ars:fit-node-content`, handled synchronously by the card, which writes only when the fit changes something and then
+ * calls `markFitted`) and returns 'fit'. 'none' when the card is unknown.
  */
 export function toggleCardFit(nodeId: string): 'back' | 'fit' | 'none' {
   if (!fitStore) return 'none';
   const { nodes } = fitStore.getState();
   const node = nodes.find((n) => n.id === nodeId);
   if (!node) return 'none';
-  if (node.sizeBeforeFit) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  if (node.sizeBeforeFit && isCardFitted(node, undefined, (id) => byId.get(id))) {
     const back = node.sizeBeforeFit;
+    const returning = new Map(movesStillInPlace(back, (id) => byId.get(id)).map((m) => [m.id, m.from]));
     fitStore.setState({
-      nodes: nodes.map((n) => (n.id === nodeId ? { ...n, width: back.width, height: back.height, sizeBeforeFit: undefined } : n)),
+      nodes: nodes.map((n) => {
+        if (n.id === nodeId) return { ...n, width: back.width, height: back.height, sizeBeforeFit: undefined };
+        const from = returning.get(n.id);
+        return from ? { ...n, x: from.x, y: from.y } : n;
+      }),
     });
     fitStore.getState().labelLastEdit(`Back to your size for ${nameOf(nodeId)}`);
     return 'back';

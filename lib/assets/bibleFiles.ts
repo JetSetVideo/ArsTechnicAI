@@ -127,6 +127,84 @@ export function summaryOf(saved: SavedBible): SavedBibleSummary {
 /** A library file URL (`/generated/<name>`) — never a data / blob URL or a path. */
 export const isLibraryUrl = (url: unknown): url is string => typeof url === 'string' && GENERATED_URL_RE.test(url);
 
+// ── R15.2 FIX F4: one saved copy, one owner card ────────────────────────────────────────────────────────────────
+/**
+ * Where a Character card's library link lives: `params.__library` — OUTSIDE the bible, so saving / placing / moving
+ * never changes what the card sends (`nodeFingerprint` skips `__` params) and never makes a Sheet re-run.
+ *   - the card that SAVED a copy: `{ savedId, scope, projectId? }` ("Update saved copy" / "Move to …");
+ *   - a card PLACED from a saved copy: `{ placedFrom, placedScope }` ("Save as a new character", never overwrites it).
+ * Cards saved before this fix carry `bible.savedId` only: read as an owner link (`legacy`).
+ */
+export const LIBRARY_PARAM = '__library';
+
+export interface LibraryLink {
+  savedId?: string;
+  scope?: BibleScope;
+  projectId?: string;
+  placedFrom?: string;
+  placedScope?: BibleScope;
+  /** The link came from `bible.savedId` (a card saved before R15.2 FIX). */
+  legacy?: boolean;
+}
+
+/** The card's library link (pure; invalid ids dropped). `legacySavedId` = `bible.savedId` of that card. */
+export function libraryLinkOf(params: Record<string, unknown> | undefined, legacySavedId?: unknown): LibraryLink {
+  const raw = params?.[LIBRARY_PARAM];
+  const out: LibraryLink = {};
+  if (raw && typeof raw === 'object') {
+    const r = raw as Record<string, unknown>;
+    if (isSavedBibleId(r.savedId)) {
+      out.savedId = r.savedId;
+      if (r.scope === 'project' && isProjectIdLike(r.projectId)) { out.scope = 'project'; out.projectId = r.projectId; }
+      else if (r.scope === 'library') out.scope = 'library';
+    } else if (isSavedBibleId(r.placedFrom)) {
+      out.placedFrom = r.placedFrom;
+      if (r.placedScope === 'project' || r.placedScope === 'library') out.placedScope = r.placedScope;
+    }
+  }
+  if (!out.savedId && !out.placedFrom && isSavedBibleId(legacySavedId)) return { savedId: legacySavedId, legacy: true };
+  return out;
+}
+
+/** `params` with the link set (or removed when `link` is null). Same object back when nothing changes. */
+export function withLibraryLink(params: Record<string, unknown>, link: Omit<LibraryLink, 'legacy'> | null): Record<string, unknown> {
+  let next: Record<string, unknown> | null = null;
+  if (link?.savedId) next = { savedId: link.savedId, ...(link.scope ? { scope: link.scope } : {}), ...(link.scope === 'project' && link.projectId ? { projectId: link.projectId } : {}) };
+  else if (link?.placedFrom) next = { placedFrom: link.placedFrom, ...(link.placedScope ? { placedScope: link.placedScope } : {}) };
+  const prev = params[LIBRARY_PARAM];
+  if (JSON.stringify(prev ?? null) === JSON.stringify(next)) return params;
+  const out = { ...params };
+  if (next) out[LIBRARY_PARAM] = next;
+  else delete out[LIBRARY_PARAM];
+  return out;
+}
+
+/**
+ * A bible as a saved / placed copy holds it (ADV2-11): pictures and voice samples that came by WIRE become the copy's
+ * own (no link to a card of another canvas, so the wired-ref sync never drops them), removed-wire marks and the
+ * card link are dropped. Same object back when nothing changes.
+ */
+export function ownedCopy(bible: CharacterBible): CharacterBible {
+  let changed = false;
+  const refs = bible.refs.map((r) => {
+    if (r.source !== 'wired' && !r.link) return r;
+    changed = true;
+    const { link: _link, ...rest } = r;
+    return { ...rest, source: r.source === 'wired' ? ('import' as const) : r.source };
+  });
+  const samples = bible.voice.samples.map((s) => {
+    if (!s.link) return s;
+    changed = true;
+    const { link: _link, ...rest } = s;
+    return rest;
+  });
+  if (!changed && !bible.excluded && !bible.savedId) return bible;
+  const out: CharacterBible = { ...bible, refs, voice: { ...bible.voice, samples } };
+  delete out.excluded;
+  delete out.savedId;
+  return out;
+}
+
 // ── R15.2 CH-12: Character cards of every project draft (GET /api/workspace/characters) ─────────────────────────
 
 /** One Character card of a saved project draft. Light: no bible, no data URL (hero only when a library file). */
@@ -138,12 +216,17 @@ export interface DraftCharacter {
   hero?: string;
   /** The saved copy this card is linked to (only ever one of the asking owner's own ids). */
   savedId?: string;
+  /** R15.2 FIX F4: the saved copy this card was placed from (a copy, not the owner of that file). */
+  placedFrom?: string;
   refs: number;
   /** Every picture / voice is a library file, so the card can be placed in another project. */
   placeable: boolean;
 }
 
 interface DraftLike { projectName?: unknown; nodes?: unknown }
+
+const linkFields = (l: LibraryLink): Pick<DraftCharacter, 'savedId' | 'placedFrom'> =>
+  (l.savedId ? { savedId: l.savedId } : l.placedFrom ? { placedFrom: l.placedFrom } : {});
 
 /** Character cards of one parsed draft file (pure; unknown shapes give []). */
 export function draftCharacters(projectId: string, draft: DraftLike): DraftCharacter[] {
@@ -158,7 +241,7 @@ export function draftCharacters(projectId: string, draft: DraftLike): DraftChara
     out.push({
       projectId, projectName, nodeId: n.id, name: bible.name.trim(), refs: bible.refs.length,
       ...(isLibraryUrl(heroUrl) ? { hero: heroUrl } : {}),
-      ...(bible.savedId && isSavedBibleId(bible.savedId) ? { savedId: bible.savedId } : {}),
+      ...linkFields(libraryLinkOf(params, bible.savedId)),
       placeable: bibleFileProblems(bible).length === 0,
     });
   }

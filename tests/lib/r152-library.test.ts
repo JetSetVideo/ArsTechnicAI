@@ -11,7 +11,13 @@ import { copyName } from '@/lib/bible/names';
 import {
   draftCharacters, parseSavedBible, scopeOf, splitSaved, summaryOf, withoutForeignIds, type SavedBibleSummary,
 } from '@/lib/assets/bibleFiles';
-import { GROUP_ORDER, GROUP_TITLES, libraryGroups } from '@/components/workshop/cast/libraryModel';
+import {
+  GROUP_ORDER, GROUP_TITLES, cardLibraryRole, distinctLabels, fitName, groupOpenByDefault, libraryGroups, saveButtons,
+} from '@/components/workshop/cast/libraryModel';
+import { renameProblem } from '@/components/workshop/cast/castListModel';
+import { nameKey } from '@/lib/bible/names';
+import { nodeFingerprint } from '@/lib/pipeline/runQuote';
+import { moveLabel, moveSavedCopy, runSaveButton, saveNewLabel } from '@/components/workshop/cast/libraryClient';
 import { characterCardFor, placeBible, placeLabel, saveCharacter, saveLabel, saveProblem } from '@/components/workshop/cast/libraryClient';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { mara, node, PNG } from './bible-fixtures';
@@ -85,12 +91,14 @@ describe('libraryGroups — the Explorer list in 4 groups (CH-12) with short ids
   it('2 projects + 1 library bible → 4 groups with correct counts, in order', () => {
     const nodes = [charNode('ebe7aaaa-1', maraWithRefs({ savedId: 'lib000000001' })), node('ebe7bbbb-2', 'prompt')];
     const g = libraryGroups({ nodes, projectId: 'A', saved, drafts });
-    expect(GROUP_ORDER.map((k) => GROUP_TITLES[k])).toEqual(['On this canvas', 'Saved in this project', 'Other projects', 'Library']);
-    expect(GROUP_ORDER.map((k) => g[k].length)).toEqual([1, 1, 2, 1]);
+    // R15.2 FIX ADV2-18: the Library comes before the long read-only Other projects list (reachable at 1280×720).
+    expect(GROUP_ORDER.map((k) => GROUP_TITLES[k])).toEqual(['On this canvas', 'Saved in this project', 'Library', 'Other projects']);
+    expect(GROUP_ORDER.map((k) => g[k].length)).toEqual([1, 1, 1, 2]);
     // Short id unique among ALL cards (two ids share EBE7 → lengthened).
     expect(g.canvas[0].shortId).toBe('#EBE7A');
     expect(g.canvas[0].where).toBe('Saved in the library');
-    expect(g.library[0]).toMatchObject({ where: 'Not used in a project yet', onCanvas: true, place: { kind: 'saved', savedId: 'lib000000001' } });
+    // R15.2 FIX ADV2-12: on this canvas = used in this project (was the contradiction "On this canvas · Not used in a project yet").
+    expect(g.library[0]).toMatchObject({ where: 'Used in this project', onCanvas: true, place: { kind: 'saved', savedId: 'lib000000001' } });
     // Other projects: B's cards (read-only), the inline one cannot be placed and says why.
     expect(g.others.map((r) => r.where)).toEqual(['In Reel', 'In Reel']);
     expect(g.others[0].place).toEqual({ kind: 'draft', projectId: 'B', nodeId: 'b-card' });
@@ -116,10 +124,12 @@ describe('Place on canvas = ONE labelled undo step; Save links the card in ONE l
 
   it('characterCardFor: a free Character card with the bible + its version, distinct name', () => {
     let n = 0;
-    const card = characterCardFor(maraWithRefs({ savedId: 'lib000000001' }), { x: 10.4, y: 20.6 }, ['Mara Voss'], 0, () => `id-${++n}`);
+    const card = characterCardFor(maraWithRefs({ savedId: 'lib000000001' }), { x: 10.4, y: 20.6 }, ['Mara Voss'], 0, () => `id-${++n}`, { savedId: 'lib000000001', scope: 'library' });
     expect(card).toMatchObject({ type: 'character-profile', inLane: false, x: 10, y: 21 });
     expect(bibleOf(card).name).toBe('Mara Voss 2');
-    expect(bibleOf(card).savedId).toBe('lib000000001');
+    // R15.2 FIX F4: a placed card is a COPY placed from the saved file (never its owner, no saved id in the bible).
+    expect(bibleOf(card).savedId).toBeUndefined();
+    expect(card.params.__library).toEqual({ placedFrom: 'lib000000001', placedScope: 'library' });
     expect(bibleOf(card).refs.map((r) => r.url)).toEqual(['/generated/imp-1-mara.webp', '/generated/imp-2-mara.webp']);
     expect(card.variants).toHaveLength(1);
   });
@@ -160,7 +170,10 @@ describe('Place on canvas = ONE labelled undo step; Save links the card in ONE l
     await saveCharacter('c1', 'project');
     settle();
     expect(bodies[0]).toMatchObject({ scope: 'project', projectId: 'projA', name: 'Mara Voss' });
-    expect(bibleOf(S().nodes[0]).savedId).toBe('newid0000001');
+    expect(bodies[0].id).toBeUndefined(); // F4: the server mints the id
+    // R15.2 FIX F4: the link lives in params.__library (outside the bible → nothing the card sends changes).
+    expect(S().nodes[0].params.__library).toEqual({ savedId: 'newid0000001', scope: 'project', projectId: 'projA' });
+    expect(bibleOf(S().nodes[0]).savedId).toBeUndefined();
     expect(S().undoDepth - depth0).toBe(1);
     expect(S().undoLabel).toBe(saveLabel('Mara Voss', 'project'));
     // Saving again updates the same copy (id sent) and adds no undo step (the link did not change).
@@ -204,7 +217,8 @@ describe('routes against a temp workspace (owner rules, read-only index)', () =>
     await draft('projA', 'Holiday', []);
     await draft('projB', 'Reel', []);
     const { default: bibles } = await import('../../pages/api/bibles/index');
-    const a = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projA' });
+    // R15.2 FIX BRK2-10: a project save targets the caller's OPEN project (x-ars-project).
+    const a = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projA' }, {}, { 'x-ars-project': 'projA' });
     expect(a.status).toBe(200);
     expect(a.payload).toMatchObject({ scope: 'project', projectId: 'projA' });
     const lib = await call(bibles, 'POST', { bible: maraWithRefs({ name: 'Ines' }), scope: 'library' });
@@ -226,7 +240,7 @@ describe('routes against a temp workspace (owner rules, read-only index)', () =>
   it('another owner never sees my saved copies, my ids, or overwrites them', async () => {
     await draft('projA', 'Holiday', []);
     const { default: bibles } = await import('../../pages/api/bibles/index');
-    const mine = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projA' });
+    const mine = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projA' }, {}, { 'x-ars-project': 'projA' });
     const myId = mine.payload.id as string;
     await draft('projA', 'Holiday', [charNode('c1', maraWithRefs({ savedId: myId }))]);
     principal.current = { kind: 'user', userId: 'u2', email: 'x@y', roles: ['USER'], role: 'USER' };
@@ -274,5 +288,228 @@ describe('source gates', () => {
   it('the Explorer row shows the card short id from CARD2 (one helper for card / inspector / Explorer)', () => {
     expect(src('components/workshop/cast/libraryModel.ts')).toMatch(/shortCardId\(row\.id, ids\)/);
     expect(src('components/workshop/cast/CharacterList.tsx')).toMatch(/data-card-id=\{row\.shortId\}/);
+  });
+});
+
+
+// ── R15.2 FIX LIBRARY (F4, BRK2-04/08/10, ADV2-11/12/18) ────────────────────────────────────────────────────────
+const wiredRef = { id: 'ref-w', url: '/generated/imp-1-mara.webp', name: 'Pelletier_portrait.webp', tags: {}, source: 'wired' as const, link: { nodeId: 'imp-node', variantId: 'v1' } };
+const linked = (id: string, bible: CharacterBible, link: Record<string, unknown>) => {
+  const n = charNode(id, bible);
+  return { ...n, params: { ...n.params, __library: link } };
+};
+
+describe('R15.2 FIX BRK2-08: one name key for renames and placed copies', () => {
+  it('a zero-width twin is the same name everywhere', () => {
+    expect(nameKey('Mara\u200b')).toBe(nameKey('Mara'));
+    expect(renameProblem('Mara\u200b', ['Mara'])).not.toBeNull();
+    // Before: copyName('Mara\u200b', ['Mara']) === 'Mara\u200b' (a visual duplicate placed on the canvas).
+    expect(copyName('Mara\u200b', ['Mara'])).toBe('Mara 2');
+    expect(copyName('Ma\u200bra', [])).toBe('Mara');
+  });
+});
+
+describe('R15.2 FIX F4: one saved copy, one owner card (saveButtons)', () => {
+  const ctx = { projectId: 'projA' };
+  const labels = (m: ReturnType<typeof saveButtons>) => m.buttons.map((b) => b.label);
+  it('never saved → Save to this project / Save to the library', () => {
+    const c = charNode('c1', maraWithRefs());
+    expect(labels(saveButtons(c, [c], ctx))).toEqual(['Save to this project', 'Save to the library']);
+    expect(saveButtons(c, [c], { projectId: null }).buttons[0].disabled).toBe('Open a saved project first');
+  });
+  it('owner card: Update saved copy + the explicit Move for its scope', () => {
+    const p = linked('c1', maraWithRefs(), { savedId: 'prj000000001', scope: 'project', projectId: 'projA' });
+    expect(saveButtons(p, [p], ctx)).toMatchObject({ role: 'owner', note: 'Saved in this project' });
+    expect(labels(saveButtons(p, [p], ctx))).toEqual(['Update saved copy', 'Move to the library']);
+    const l = linked('c2', maraWithRefs(), { savedId: 'lib000000001', scope: 'library' });
+    expect(labels(saveButtons(l, [l], ctx))).toEqual(['Update saved copy', 'Move to this project']);
+    // A copy saved in ANOTHER project: no update from here, a new character instead.
+    const o = linked('c3', maraWithRefs(), { savedId: 'prj000000002', scope: 'project', projectId: 'projB' });
+    const m = saveButtons(o, [o], ctx);
+    expect(labels(m)).toEqual(['Update saved copy', 'Save as a new character']);
+    expect(m.buttons[0].disabled).toMatch(/another project/);
+  });
+  it('placed card and a duplicate of the owner: only "Save as a new character" (never Update)', () => {
+    const placed = linked('c1', maraWithRefs(), { placedFrom: 'lib000000001', placedScope: 'library' });
+    expect(labels(saveButtons(placed, [placed], { ...ctx, savedName: () => 'Mara Voss' }))).toEqual(['Save as a new character']);
+    expect(saveButtons(placed, [placed], { ...ctx, savedName: () => 'Mara Voss' }).note).toBe('Placed from saved “Mara Voss” — changes stay on this card');
+    const owner = linked('c2', maraWithRefs(), { savedId: 'lib000000001', scope: 'library' });
+    const dup = linked('c3', maraWithRefs({ name: 'Mara Voss 2' }), { savedId: 'lib000000001', scope: 'library' });
+    expect(cardLibraryRole(owner, [owner, dup]).role).toBe('owner');
+    expect(cardLibraryRole(dup, [owner, dup]).role).toBe('copy');
+    expect(labels(saveButtons(dup, [owner, dup], ctx))).toEqual(['Save as a new character']);
+    // Cards saved before the fix (link only in the bible) are owners.
+    const legacy = charNode('c4', maraWithRefs({ savedId: 'old000000001' }));
+    expect(cardLibraryRole(legacy, [legacy])).toMatchObject({ role: 'owner', link: { savedId: 'old000000001', legacy: true } });
+  });
+});
+
+describe('R15.2 FIX F4 client: place = own pictures + placedFrom; saves never overwrite another card\'s copy', () => {
+  const S = () => usePipelineStore.getState();
+  const settle = () => vi.advanceTimersByTime(1000);
+  beforeEach(() => { vi.useFakeTimers(); S().clearAll(); settle(); });
+  afterEach(() => { S().clearAll(); settle(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('ADV2-11: a saved copy whose picture came by WIRE is placed WITH that picture (own ref, kept after sync)', () => {
+    const id = placeBible(mara({ refs: [wiredRef], heroRefId: 'ref-w' }), { x: 0, y: 0 }, { savedId: 'lib000000001', scope: 'library' });
+    settle();
+    const b = bibleOf(S().nodes.find((n) => n.id === id)!);
+    expect(b.refs.map((r) => [r.url, r.source, r.link])).toEqual([['/generated/imp-1-mara.webp', 'import', undefined]]);
+    expect(b.heroRefId).toBe('ref-w');
+  });
+
+  it('BRK2-04: placing twice gives two COPIES; saving one POSTs a NEW copy (no id) and never the shared file', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ id: `new${bodies.length}00000000`, name: 'Mara Voss 2', scope: 'library' }), { status: 200 });
+    }));
+    usePipelineStore.setState({ currentProjectId: 'projA' });
+    const a = placeBible(maraWithRefs(), { x: 0, y: 0 }, { savedId: 'lib000000001', scope: 'library' });
+    const b = placeBible(maraWithRefs(), { x: 400, y: 0 }, { savedId: 'lib000000001', scope: 'library' });
+    settle();
+    const nodes = S().nodes;
+    expect([a, b].map((id) => cardLibraryRole(nodes.find((n) => n.id === id)!, nodes).role)).toEqual(['placed', 'placed']);
+    const depth0 = S().undoDepth;
+    const r = await runSaveButton(b, { id: 'save-new', scope: 'library' });
+    settle();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].id).toBeUndefined();
+    expect(r.title).toBe('Saved as a new character');
+    const card = S().nodes.find((n) => n.id === b)!;
+    expect(card.params.__library).toEqual({ savedId: 'new100000000', scope: 'library' });
+    expect(S().undoDepth - depth0).toBe(1);
+    expect(S().undoLabel).toBe(saveNewLabel('Mara Voss 2', 'library'));
+  });
+
+  it('ADV2-12: an owner card never moves its copy by a save; Move is its own request + labelled step', async () => {
+    const calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, method: String(init.method), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ id: 'prj000000001', name: 'Mara Voss', scope: 'library' }), { status: 200 });
+    }));
+    usePipelineStore.setState({ nodes: [linked('c1', maraWithRefs(), { savedId: 'prj000000001', scope: 'project', projectId: 'projA' })], currentProjectId: 'projA' });
+    settle();
+    await expect(saveCharacter('c1', 'library')).rejects.toThrow('use Move to the library');
+    expect(calls).toHaveLength(0);
+    const depth0 = S().undoDepth;
+    await moveSavedCopy('c1', 'library');
+    settle();
+    expect(calls[0]).toMatchObject({ url: '/api/bibles/prj000000001', method: 'PATCH', body: { scope: 'library' } });
+    expect(S().nodes[0].params.__library).toEqual({ savedId: 'prj000000001', scope: 'library' });
+    expect(S().undoDepth - depth0).toBe(1);
+    expect(S().undoLabel).toBe(moveLabel('Mara Voss', 'library'));
+  });
+
+  it('saving / linking never changes what the Character sends (fingerprint + version untouched → no Sheet re-run)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'newid0000001', name: 'Mara Voss', scope: 'library' }), { status: 200 })));
+    usePipelineStore.setState({ nodes: [charNode('c1', maraWithRefs())], edges: [], currentProjectId: 'projA' });
+    settle();
+    const before = S().nodes[0];
+    const fp = nodeFingerprint(before, S().nodes, S().edges);
+    await saveCharacter('c1', 'library');
+    settle();
+    const after = S().nodes[0];
+    expect(after.params.__library).toBeTruthy();
+    expect(nodeFingerprint(after, S().nodes, S().edges)).toBe(fp);
+    expect(after.variants).toBe(before.variants);
+  });
+});
+
+describe('R15.2 FIX ADV2-18: Explorer names never read the same; Library reachable', () => {
+  it('long names are cut in the middle so their ends stay', () => {
+    expect(fitName('Louis R. Pelletier')).toBe('Louis R. Pelletier');
+    const a = fitName('Louis Robert Pelletier de Montmagny');
+    const b = fitName('Louis Robert Pelletier de Montmagny 2');
+    expect([...a].length).toBeLessThanOrEqual(30);
+    expect(a).not.toBe(b);
+    expect(b.endsWith(' 2')).toBe(true);
+  });
+  it('two names that would show the same text are shown in full; equal saved names get their save time', () => {
+    const long = 'Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const x = `${long}x yyyyyyyyyyyyy`;
+    const z = `${long}z yyyyyyyyyyyyy`;
+    expect(fitName(x)).toBe(fitName(z));
+    const out = distinctLabels([x, z]);
+    expect(out).toEqual([x, z]);
+    expect(distinctLabels(['Mara', 'Mara'], (i) => `saved ${i}`)).toEqual(['Mara · saved 0', 'Mara · saved 1']);
+  });
+  it('a long Other projects list starts folded; short lists and every other group start open', () => {
+    expect(groupOpenByDefault('others', 12)).toBe(false);
+    expect(groupOpenByDefault('others', 3)).toBe(true);
+    expect(GROUP_ORDER.every((g) => g === 'others' || groupOpenByDefault(g, 50))).toBe(true);
+  });
+  it('a placed card shows "copy" and where it came from; the library row says it is used here', () => {
+    const placed = linked('ebe7aaaa-1', maraWithRefs(), { placedFrom: 'lib000000001', placedScope: 'library' });
+    const g = libraryGroups({ nodes: [placed], projectId: 'A', saved: { library: [row('lib000000001', { name: 'Mara Voss' })], project: [], others: [] }, drafts: [] });
+    expect(g.canvas[0]).toMatchObject({ mark: 'copy', where: 'Copy of saved “Mara Voss”' });
+    expect(g.library[0]).toMatchObject({ onCanvas: true, where: 'Used in this project' });
+  });
+});
+
+describe('R15.2 FIX F4 / BRK2-10 routes: server-minted ids, explicit moves, caller\'s project only', () => {
+  let root = '';
+  let cwd: ReturnType<typeof vi.spyOn>;
+  const gen = () => path.join(root, 'public', 'generated');
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'r152libfix-'));
+    await fs.mkdir(path.join(root, '.ars-data'), { recursive: true });
+    await fs.mkdir(gen(), { recursive: true });
+    await fs.writeFile(path.join(gen(), 'imp-1-mara.webp'), 'x');
+    await fs.writeFile(path.join(gen(), 'imp-2-mara.webp'), 'x');
+    for (const id of ['projA', 'projB']) await fs.writeFile(path.join(root, '.ars-data', `pipeline-${id}-draft.json`), JSON.stringify({ projectId: id, projectName: id, nodes: [] }));
+    cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    delete process.env.ARS_GENERATED_DIR;
+    principal.current = { kind: 'local' };
+    vi.resetModules();
+  });
+  afterEach(async () => { cwd.mockRestore(); await fs.rm(root, { recursive: true, force: true }); });
+  function call(handler: (req: NextApiRequest, res: NextApiResponse) => unknown, method: string, body?: unknown, query: Record<string, string> = {}, headers: Record<string, string> = {}) {
+    let status = 0;
+    let payload: unknown;
+    const res = { setHeader: () => res, status(c: number) { status = c; return res; }, json(d: unknown) { payload = d; return res; } } as unknown as NextApiResponse;
+    const req = { method, body, query, headers, socket: {} } as unknown as NextApiRequest;
+    return Promise.resolve(handler(req, res)).then(() => ({ status, payload: payload as Record<string, unknown> }));
+  }
+  const inA = { 'x-ars-project': 'projA' };
+
+  it('a client-chosen new id is refused (404 gone); project saves need the caller\'s own open project', async () => {
+    const { default: bibles } = await import('../../pages/api/bibles/index');
+    const forged = await call(bibles, 'POST', { bible: maraWithRefs(), id: 'brk2for00001' });
+    expect(forged).toMatchObject({ status: 404, payload: { code: 'gone' } });
+    expect((await fs.readdir(gen())).filter((f) => f.startsWith('bible-'))).toEqual([]);
+    // Body names projB while the caller works in projA → refused; no header → refused.
+    expect((await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projB' }, {}, inA)).status).toBe(400);
+    expect((await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project', projectId: 'projA' })).status).toBe(400);
+    const ok = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project' }, {}, inA);
+    expect(ok.payload).toMatchObject({ scope: 'project', projectId: 'projA' });
+    expect(ok.payload.id).not.toBe('brk2for00001');
+  });
+
+  it('an update never moves the copy (409 move-needed); PATCH moves it; another project cannot update / move it', async () => {
+    const { default: bibles } = await import('../../pages/api/bibles/index');
+    const { default: one } = await import('../../pages/api/bibles/[id]');
+    const saved = await call(bibles, 'POST', { bible: maraWithRefs(), scope: 'project' }, {}, inA);
+    const id = saved.payload.id as string;
+    expect(await call(bibles, 'POST', { bible: maraWithRefs(), id, scope: 'library' }, {}, inA)).toMatchObject({ status: 409, payload: { code: 'move-needed' } });
+    expect((await call(bibles, 'POST', { bible: maraWithRefs(), id }, {}, { 'x-ars-project': 'projB' })).status).toBe(403);
+    expect((await call(one, 'PATCH', { scope: 'library' }, { id }, { 'x-ars-project': 'projB' })).status).toBe(403);
+    const upd = await call(bibles, 'POST', { bible: maraWithRefs({ name: 'Mara V.' }), id }, {}, inA);
+    expect(upd.payload).toMatchObject({ id, scope: 'project', projectId: 'projA' });
+    const moved = await call(one, 'PATCH', { scope: 'library' }, { id }, inA);
+    expect(moved.payload).toMatchObject({ id, scope: 'library' });
+    const list = (await call(bibles, 'GET', undefined, { projectId: 'projA' })).payload as Record<string, SavedBibleSummary[]>;
+    expect([list.project.length, list.library.length]).toEqual([0, 1]);
+    // Back into projA from projA.
+    expect((await call(one, 'PATCH', { scope: 'project', projectId: 'projA' }, { id }, inA)).payload).toMatchObject({ scope: 'project', projectId: 'projA' });
+  });
+
+  it('ADV2-11: the saved file holds wired pictures as its own (no link to a card of some canvas)', async () => {
+    const { default: bibles } = await import('../../pages/api/bibles/index');
+    await call(bibles, 'POST', { bible: mara({ refs: [wiredRef], heroRefId: 'ref-w', excluded: [{ nodeId: 'x', variantId: 'y' }] }), scope: 'library' });
+    const f = (await fs.readdir(gen())).find((x) => x.startsWith('bible-'))!;
+    const b = JSON.parse(readFileSync(path.join(gen(), f), 'utf8')).bible as CharacterBible;
+    expect(b.refs.map((r) => [r.source, r.link])).toEqual([['import', undefined]]);
+    expect(b.excluded).toBeUndefined();
   });
 });

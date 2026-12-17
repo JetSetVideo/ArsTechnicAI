@@ -384,3 +384,18 @@ button.chip:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
 }
 /* R12 fix NB-15/SF-5: long brief fields (logline, notes) span both columns of the AI writing grid. */
 .briefWide { grid-column: 1 / -1; }
+
+/* R15.2 FIX (ADV2-09/17): the chooser / connector hangs OUTSIDE the card — left of the input side by default, on the
+   right when that would leave the canvas — and is counter-scaled by --chooser-k (1/zoom, ≥ 1): ≥ 11 px text and
+   ≥ 24 px targets on screen at any zoom, and the card face stays visible. */
+.chooserOutside {
+  left: auto;
+  right: calc(100% + 14px);
+  transform: scale(var(--chooser-k, 1));
+  transform-origin: 100% 0;
+}
+.chooserOutside[data-chooser-side='right'] {
+  right: auto;
+  left: calc(100% + 14px);
+  transform-origin: 0 0;
+}

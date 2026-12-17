@@ -13,9 +13,10 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { revealCards } from '../film/links/revealCards';
 import { cleanName, NAME_MAX, renameLabel, renameProblem, UNNAMED } from './castListModel';
 import {
-  GROUP_ORDER, GROUP_TITLES, groupsTotal, libraryGroups, rowLabel,
+  GROUP_ORDER, GROUP_TITLES, ROW_CAP, groupOpenByDefault, groupsTotal, libraryGroups, rowLabel,
   type CanvasCharacterRow, type LibraryGroupId, type SavedCharacterRow,
 } from './libraryModel';
+import { LIBRARY_PARAM } from '@/lib/assets/bibleFiles';
 import { fetchLibrary, LIBRARY_CHANGED_EVENT, placeCharacter, placeFromProject, type LibraryData } from './libraryClient';
 import styles from './CharacterList.module.css';
 
@@ -57,7 +58,7 @@ export function CharacterList(): React.ReactElement | null {
   const selectedId = usePipelineStore((s) => s.selectedId);
   const projectId = usePipelineStore((s) => s.currentProjectId);
   // A card gaining / losing its saved link (Save from the Character panel) re-lists.
-  const linkKey = cards.map((c) => (c.params?.bible as { savedId?: string } | undefined)?.savedId ?? '').join('|');
+  const linkKey = cards.map((c) => `${(c.params?.bible as { savedId?: string } | undefined)?.savedId ?? ''}:${JSON.stringify(c.params?.[LIBRARY_PARAM] ?? '')}`).join('|');
   const { data, failed } = useLibrary(onCanvas ? projectId : null, linkKey);
   const groups = useMemo(
     () => libraryGroups({ nodes: cards, ids, projectId, saved: data?.saved ?? null, drafts: data?.drafts ?? null }),
@@ -65,6 +66,7 @@ export function CharacterList(): React.ReactElement | null {
   );
   const [open, setOpen] = useState(true);
   const [shut, setShut] = useState<Partial<Record<LibraryGroupId, boolean>>>({});
+  const [all, setAll] = useState<Partial<Record<LibraryGroupId, boolean>>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -108,8 +110,11 @@ export function CharacterList(): React.ReactElement | null {
           {message && <p className={styles.error} role="alert" data-character-library-error>{message}</p>}
           {GROUP_ORDER.map((gid) => {
             const rows = groups[gid];
-            const closed = !!shut[gid];
             const pending = gid !== 'canvas' && !data;
+            // ADV2-18: a long "Other projects" list starts folded so the Library stays reachable at 1280×720.
+            const closed = shut[gid] ?? (pending ? false : !groupOpenByDefault(gid, rows.length));
+            const capped = gid !== 'canvas' && !all[gid] && rows.length > ROW_CAP + 1;
+            const shown = capped ? rows.slice(0, ROW_CAP) : rows;
             return (
               <div key={gid} className={styles.group} data-character-group={gid}>
                 <button
@@ -128,7 +133,7 @@ export function CharacterList(): React.ReactElement | null {
                   <p className={styles.empty}>{pending ? (failed ? 'Could not load the saved characters.' : 'Loading…') : emptyText[gid]}</p>
                 ) : gid === 'canvas' ? (
                   <ul className={styles.list}>
-                    {(rows as CanvasCharacterRow[]).map((row) => (
+                    {(shown as CanvasCharacterRow[]).map((row) => (
                       <Row
                         key={row.id}
                         row={row}
@@ -142,9 +147,16 @@ export function CharacterList(): React.ReactElement | null {
                   </ul>
                 ) : (
                   <ul className={styles.list}>
-                    {(rows as SavedCharacterRow[]).map((row) => (
+                    {(shown as SavedCharacterRow[]).map((row) => (
                       <SavedRow key={row.key} row={row} busy={busy === row.key} onPlace={() => void place(row)} />
                     ))}
+                    {capped && (
+                      <li className={styles.moreRow}>
+                        <button type="button" className={styles.more} data-character-more={gid} onClick={() => setAll((a) => ({ ...a, [gid]: true }))}>
+                          Show all {rows.length}
+                        </button>
+                      </li>
+                    )}
                   </ul>
                 ))}
               </div>
@@ -177,9 +189,9 @@ function Row({ row, selected, editing, others, onShow, onEdit }: {
             onDoubleClick={() => onEdit(true)}
           >
             <Avatar url={row.avatar} />
-            <span className={`${styles.name} ${row.name ? '' : styles.unnamed}`} data-character-name>{label}</span>
+            <span className={`${styles.name} ${row.name ? '' : styles.unnamed}`} data-character-name>{row.label}</span>
             <span className={styles.idChip} data-card-id={row.shortId} aria-hidden>{row.shortId}</span>
-            {row.where && <span className={styles.savedMark} aria-hidden data-character-saved>saved</span>}
+            {row.mark && <span className={styles.savedMark} aria-hidden data-character-saved={row.mark}>{row.mark}</span>}
           </button>
           <button
             type="button"
@@ -201,15 +213,15 @@ function SavedRow({ row, busy, onPlace }: { row: SavedCharacterRow; busy: boolea
   const label = row.name || UNNAMED;
   const can = !!row.place && !busy;
   const title = row.place
-    ? `Place ${label} on the canvas${row.onCanvas ? ' (already there once: the copy gets a number)' : ''}`
+    ? `Place a copy of ${label} on the canvas${row.onCanvas ? ' (already there once: the copy gets a number)' : ''}`
     : row.blocked ?? `${label} cannot be placed yet`;
   return (
     <li className={`${styles.row} ${styles.savedRow}`} data-character-saved-row={row.key}>
       <span className={styles.savedInfo} title={`${label} · ${row.where}`}>
         <Avatar url={row.avatar} />
         <span className={styles.savedText}>
-          <span className={`${styles.name} ${row.name ? '' : styles.unnamed}`} data-character-name>{label}</span>
-          <span className={styles.where} data-character-where>{row.onCanvas ? `On this canvas · ${row.where}` : row.where}</span>
+          <span className={`${styles.name} ${row.name ? '' : styles.unnamed}`} data-character-name>{row.label}</span>
+          <span className={styles.where} data-character-where>{row.where}</span>
         </span>
       </span>
       <button
