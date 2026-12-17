@@ -494,6 +494,8 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'character-profile': {
     type: 'character-profile', stage: 'world',
+    collapsePorts: true, // R15 PT-1
+    defaultHeight: 240, // R15 CH-1: the bible face shows every count without clipping
     title: 'Character', subtitle: 'Character Bible — look, references, voice', icon: 'user',
     execution: 'manual',
     // W10 fix (lane reuse): reference pictures live in params.refs (panel slot, lib/pipeline/characterRefs.ts);
@@ -525,6 +527,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'character-sheet-gen': {
     type: 'character-sheet-gen', stage: 'world',
+    collapsePorts: true, // R15 PT-1
     title: 'Character Sheet', subtitle: 'banana2 turnaround & expressions', icon: 'contact',
     execution: 'banana-image',
     inputs: [

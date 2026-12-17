@@ -2,13 +2,13 @@
 // body & scale (height cm + ft/in, heads, build) → age + age stages → looks → references (tags, hero master) →
 // voice (samples, consent, VOICE lane profile) → style lock (wired Style DNA, read-only) → boards (SHEET+STYLE) → notes.
 // Reads ONLY through `bibleOf`; writes only through bibleWrites.ts (CONTRACT §3 actions, one labelled undo step each).
-import React, { useMemo, useRef } from 'react';
-import { Check, FilePlus2, Plus, Star, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { Check, ChevronDown, ChevronRight, FilePlus2, Plus, Star, Trash2, X } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import {
   BIBLE_LIMITS, BUILDS, EXPRESSIONS, LIGHT_SETUPS, STYLE_DNA_TYPE, VIEWS,
-  bibleOf, cmToFtIn, formatHeight, headsTallForAge, isRefStale, negativeText, parseAgesText, parseHeightText, styleFromNode,
+  bibleOf, cmToFtIn, formatHeight, headsTallForAge, isRefStale, negativeText, parseAgesText, parseHeightText, staleRefIds, styleFromNode,
   type BibleRef, type CharacterBible,
 } from '@/lib/bible';
 import { formatDuration } from '@/lib/import/importKinds';
@@ -21,13 +21,16 @@ import {
   setAgeDelta, setAgeYears, setConsent, setField, setLock, tagRef, updateLook, type TagKey,
 } from './bibleModel';
 import { approveHero, editBible } from './bibleWrites';
+import { BiblePrompt } from './BiblePrompt';
+import { isSectionOpen, scrollBelowJumps, sectionDomId, useBibleSections, type BibleSectionKey } from './bibleSections';
+import { cleanName, otherCharacterNames, renameLabel, renameProblem } from '../cast/castListModel';
 import styles from './Bible.module.css';
 
 const fileName = (ref: BibleRef) => ref.name || decodeURIComponent(ref.url.split('/').pop() || 'picture');
 const LOOK_FIELDS = [
-  { key: 'makeup', label: 'Make-up', placeholder: 'natural, light freckles' },
-  { key: 'hair', label: 'Hair', placeholder: 'loose shoulder-length waves' },
-  { key: 'wardrobe', label: 'Wardrobe', placeholder: 'yellow raincoat, grey jeans' },
+  { key: 'makeup', label: 'Make-up', placeholder: 'e.g. natural, light freckles' },
+  { key: 'hair', label: 'Hair', placeholder: 'e.g. loose shoulder-length waves' },
+  { key: 'wardrobe', label: 'Wardrobe', placeholder: 'e.g. yellow raincoat, grey jeans' },
 ] as const;
 const DIRT_WORDS = ['clean', 'lightly dirty', 'dirty', 'filthy'];
 const TAG_WORDS: Record<TagKey, string> = { view: 'view', expression: 'expression', look: 'look', light: 'light', age: 'age' };
@@ -35,12 +38,29 @@ const TAG_PHRASE: Record<TagKey, (w: string) => string> = {
   view: (w) => `${w} view`, expression: (w) => `${w} expression`, look: (w) => `look ${w}`, light: (w) => `${w} light`, age: (w) => `age ${w}`,
 };
 
-function Section({ title, children, badge }: { title: string; children: React.ReactNode; badge?: string }) {
-  const id = `bible-sec-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`;
+/** R15 CH-2: every section is a disclosure — the title is a button (aria-expanded) and the badge summarises a folded
+ *  section. Open state per card for the session (bibleSections.ts). The body stays MOUNTED when folded (`hidden`), so a
+ *  field being typed in never loses its draft. */
+function Section({ id, k, title, children, badge }: { id: string; k: BibleSectionKey; title: string; children: React.ReactNode; badge?: string }) {
+  const open = useBibleSections((s) => isSectionOpen(s, id, k));
+  const dom = sectionDomId(id, k);
   return (
-    <section className={styles.section} aria-labelledby={id}>
-      <h4 id={id} className={styles.sectionTitle}>{title}{badge && <span className={styles.badge}>{badge}</span>}</h4>
-      {children}
+    <section className={styles.section} data-bible-section={k} data-open={open ? '1' : '0'}>
+      <h4 className={styles.sectionTitle}>
+        <button type="button" id={`${dom}-h`} className={styles.sectionToggle} aria-expanded={open} aria-controls={dom}
+          onClick={(e) => {
+            const head = e.currentTarget;
+            useBibleSections.getState().setOpen(id, k, !open);
+            // ADV-04: a fold shrinks the panel and the browser may clamp the scroll — the title must not end up under
+            // the sticky jump bar (the next click hit the bar). setTimeout: the body hides on the next render.
+            setTimeout(() => scrollBelowJumps(head), 0);
+          }}>
+          {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+          <span>{title}</span>
+          {badge && <span className={styles.badge}>{badge}</span>}
+        </button>
+      </h4>
+      <div id={dom} role="region" aria-labelledby={`${dom}-h`} className={styles.sectionBody} hidden={!open}>{children}</div>
     </section>
   );
 }
@@ -59,6 +79,16 @@ function Select({ label, value, options, onChange, data }: {
   );
 }
 
+/** R15 FIX BRK-06: the inspector Name field follows the Explorer list's rule (castListModel `renameProblem`): a name
+ *  another Character already has (case / spaces / invisible characters ignored) is refused with the reason. */
+export function renameFromInspector(id: string, typed: string): string | undefined {
+  const name = cleanName(typed);
+  const problem = renameProblem(name, otherCharacterNames(usePipelineStore.getState().nodes, id));
+  if (problem) return problem;
+  editBible(id, renameLabel(name || 'Unnamed'), (x) => setField(x, 'name', name));
+  return undefined;
+}
+
 // ── Identity ──
 function IdentitySection({ id, b }: { id: string; b: CharacterBible }) {
   const lockN = b.identityLock.length;
@@ -66,26 +96,26 @@ function IdentitySection({ id, b }: { id: string; b: CharacterBible }) {
     : lockN < BIBLE_LIMITS.identityLock.min ? `${plural(lockN, 'trait')} — add ${BIBLE_LIMITS.identityLock.min - lockN} more to lock the identity.`
       : `${plural(lockN, 'trait')} locked.`;
   return (
-    <Section title="Identity">
-      <CommitText label="Name" value={b.name} placeholder="Mara Voss" data={{ 'bible-field': 'name' }}
-        onCommit={(v) => editBible(id, `Renamed character to ${v.trim() || 'Unnamed'}`, (x) => setField(x, 'name', v))} />
-      <CommitText label="Who (optional)" value={b.gender ?? ''} placeholder="woman" data={{ 'bible-field': 'gender' }}
+    <Section id={id} k="identity" title="Identity" badge={b.name.trim() || undefined}>
+      <CommitText label="Name" value={b.name} placeholder="e.g. Mara Voss" data={{ 'bible-field': 'name' }}
+        onCommit={(v) => renameFromInspector(id, v)} />
+      <CommitText label="Who (optional)" value={b.gender ?? ''} placeholder="e.g. woman" data={{ 'bible-field': 'gender' }}
         onCommit={(v) => editBible(id, (n) => `Set ${n} who to ${v.trim() || 'none'}`, (x) => setField(x, 'gender', v))} />
       <div data-bible-identity-lock={lockN}>
         <CommitText label="Identity lock (never change)" area rows={3} value={b.identityLock.join('\n')} hint={lockHint}
-          placeholder={'freckles across the nose\nleft eyebrow scar\ngreen eyes'} data={{ 'bible-field': 'identityLock' }}
+          placeholder={'e.g. freckles across the nose\nleft eyebrow scar\ngreen eyes'} data={{ 'bible-field': 'identityLock' }}
           onCommit={(v) => editBible(id, (n) => `Edited ${n} identity lock`, (x) => setLock(x, parseLock(v)))} />
       </div>
       <div className={styles.grid2}>
         <Select label="Skin tone (Monk)" value={b.skinTone ? String(b.skinTone) : ''}
           options={Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: `Monk ${i + 1}` }))}
           onChange={(v) => editBible(id, (n) => `Set ${n} skin tone to ${v ? `Monk ${v}` : 'none'}`, (x) => setField(x, 'skinTone', v ? Number(v) : undefined))} />
-        <CommitText label="Eyes" value={b.eyes ?? ''} placeholder="green" data={{ 'bible-field': 'eyes' }}
+        <CommitText label="Eyes" value={b.eyes ?? ''} placeholder="e.g. green" data={{ 'bible-field': 'eyes' }}
           onCommit={(v) => editBible(id, (n) => `Set ${n} eyes to ${v.trim() || 'none'}`, (x) => setField(x, 'eyes', v))} />
       </div>
-      <CommitText label="Hair" value={b.hair ?? ''} placeholder="auburn, short bob" data={{ 'bible-field': 'hair' }}
+      <CommitText label="Hair" value={b.hair ?? ''} placeholder="e.g. auburn, short bob" data={{ 'bible-field': 'hair' }}
         onCommit={(v) => editBible(id, (n) => `Set ${n} hair to ${v.trim() || 'none'}`, (x) => setField(x, 'hair', v))} />
-      <CommitText label="Appearance" area value={b.appearance ?? ''} placeholder="Anything the fields above do not say" data={{ 'bible-field': 'appearance' }}
+      <CommitText label="Appearance" area value={b.appearance ?? ''} placeholder="Anything the fields above do not say (optional)" data={{ 'bible-field': 'appearance' }}
         onCommit={(v) => editBible(id, (n) => `Edited ${n} appearance`, (x) => setField(x, 'appearance', v))} />
     </Section>
   );
@@ -104,11 +134,11 @@ function BodySection({ id, b }: { id: string; b: CharacterBible }) {
   };
   const headsAuto = headsTallForAge(b.ageYears ?? 30);
   return (
-    <Section title="Body and scale">
+    <Section id={id} k="body" title="Body and scale" badge={cm !== undefined ? formatHeight(cm) : undefined}>
       <div className={styles.grid2}>
-        <CommitText label="Height (cm)" inputMode="decimal" value={cm !== undefined ? String(cm) : ''} placeholder="175"
+        <CommitText label="Height (cm)" inputMode="decimal" value={cm !== undefined ? String(cm) : ''} placeholder="e.g. 175"
           data={{ 'bible-field': 'heightCm' }} onCommit={setHeight} />
-        <CommitText label="Height (ft/in)" value={cm !== undefined ? cmToFtIn(cm).text : ''} placeholder={'5′9″'}
+        <CommitText label="Height (ft/in)" value={cm !== undefined ? cmToFtIn(cm).text : ''} placeholder={'e.g. 5′9″'}
           data={{ 'bible-field': 'heightFtIn' }} onCommit={(v) => setHeight(/^\d$/.test(v.trim()) ? `${v.trim()}'` : v)} />
       </div>
       <p className={styles.readout} data-bible-height data-cm={cm ?? ''}>
@@ -116,7 +146,7 @@ function BodySection({ id, b }: { id: string; b: CharacterBible }) {
       </p>
       <div className={styles.grid2}>
         <CommitText label="Heads tall" inputMode="decimal" value={b.headsTall !== undefined ? String(b.headsTall) : ''}
-          placeholder={`${headsAuto} (from age)`} data={{ 'bible-field': 'headsTall' }}
+          placeholder={`Empty = ${headsAuto} (from age)`} data={{ 'bible-field': 'headsTall' }}
           onCommit={(v) => { const n = v.trim() ? Number(v.replace(',', '.')) : undefined; if (n !== undefined && !Number.isFinite(n)) return `"${v.trim()}" is not a number.`; editBible(id, (nm) => `Set ${nm} heads tall to ${n ?? 'from age'}`, (x) => setField(x, 'headsTall', n)); return undefined; }} />
         <Select label="Build" value={b.build ?? ''} options={BUILDS.map((v) => ({ value: v, label: v }))}
           data={{ 'data-bible-field': 'build' }}
@@ -129,12 +159,12 @@ function BodySection({ id, b }: { id: string; b: CharacterBible }) {
 // ── Age ──
 function AgeSection({ id, b }: { id: string; b: CharacterBible }) {
   return (
-    <Section title="Age" badge={b.ageStages.length ? plural(b.ageStages.length, 'stage') : undefined}>
+    <Section id={id} k="age" title="Age" badge={b.ageStages.length ? plural(b.ageStages.length, 'stage') : b.ageYears !== undefined ? `${b.ageYears} y` : undefined}>
       <div className={styles.grid2}>
-        <CommitText label="Age (years)" inputMode="numeric" value={b.ageYears !== undefined ? String(b.ageYears) : ''} placeholder="30"
+        <CommitText label="Age (years)" inputMode="numeric" value={b.ageYears !== undefined ? String(b.ageYears) : ''} placeholder="e.g. 30"
           data={{ 'bible-field': 'ageYears' }}
           onCommit={(v) => { const n = v.trim() ? Number(v) : undefined; if (n !== undefined && !Number.isFinite(n)) return `"${v.trim()}" is not a number.`; editBible(id, (nm) => `Set ${nm} age to ${n ?? 'none'}`, (x) => setField(x, 'ageYears', n)); return undefined; }} />
-        <CommitText label="Age stages" value={b.ageStages.map((s) => s.years).join(', ')} placeholder="20, 45, 70"
+        <CommitText label="Age stages" value={b.ageStages.map((s) => s.years).join(', ')} placeholder="e.g. 20, 45, 70"
           data={{ 'bible-field': 'ageStages' }}
           onCommit={(v) => {
             const parsed = parseAgesText(v);
@@ -149,7 +179,7 @@ function AgeSection({ id, b }: { id: string; b: CharacterBible }) {
           {b.ageStages.map((s) => (
             <li key={s.id} className={styles.ageRow} data-bible-age data-years={s.years}>
               <span className={styles.ageYears}>{s.years} y</span>
-              <CommitText label={`What changes at ${s.years}`} value={s.delta ?? ''} placeholder="grey temples, reading glasses" className={styles.grow}
+              <CommitText label={`What changes at ${s.years}`} value={s.delta ?? ''} placeholder="e.g. grey temples, reading glasses" className={styles.grow}
                 onCommit={(v) => editBible(id, (n) => `Edited ${n} at ${s.years}`, (x) => setAgeDelta(x, s.id, v))} />
             </li>
           ))}
@@ -163,7 +193,7 @@ function AgeSection({ id, b }: { id: string; b: CharacterBible }) {
 function LooksSection({ id, b }: { id: string; b: CharacterBible }) {
   const active = b.activeLookId ?? b.looks[0]?.id;
   return (
-    <Section title="Looks" badge={b.looks.length ? plural(b.looks.length, 'look') : undefined}>
+    <Section id={id} k="looks" title="Looks" badge={b.looks.length ? plural(b.looks.length, 'look') : undefined}>
       {b.looks.length === 0 && <p className={styles.hint}>A look = make-up + hair + wardrobe. Boards and Generate use the default look.</p>}
       <ul className={styles.list}>
         {b.looks.map((l) => (
@@ -266,7 +296,7 @@ function DropZone({ id }: { id: string }) {
 
 function RefsSection({ id, b }: { id: string; b: CharacterBible }) {
   return (
-    <Section title="References" badge={b.refs.length ? plural(b.refs.length, 'picture') : undefined}>
+    <Section id={id} k="refs" title="References" badge={b.refs.length ? plural(b.refs.length, 'picture') : undefined}>
       {!b.heroRefId && b.refs.length > 0 && <p className={styles.warn}>No hero master yet — approve one picture (★). Every board receives it first.</p>}
       <ul className={styles.list}>{b.refs.map((r) => <RefRow key={r.id} id={id} b={b} r={r} />)}</ul>
       <DropZone id={id} />
@@ -281,7 +311,7 @@ function VoiceSection({ id, b }: { id: string; b: CharacterBible }) {
   const toggle = (s: 'likeness' | 'voice') => editBible(id, (n) => `Recorded consent for ${n}`,
     (x) => setConsent(x, { scope: scope.includes(s) ? scope.filter((y) => y !== s) : [...scope, s] }));
   return (
-    <Section title="Voice" badge={b.voice.samples.length ? `${b.voice.samples.length}/${BIBLE_LIMITS.voiceSamples} samples` : undefined}>
+    <Section id={id} k="voice" title="Voice" badge={b.voice.samples.length ? `${b.voice.samples.length}/${BIBLE_LIMITS.voiceSamples} samples` : undefined}>
       {b.voice.samples.length === 0 && <p className={styles.hint}>Drop up to {BIBLE_LIMITS.voiceSamples} clean takes (10-30 s each). Voice data never goes into picture prompts.</p>}
       <ul className={styles.list}>
         {b.voice.samples.map((s) => (
@@ -301,7 +331,7 @@ function VoiceSection({ id, b }: { id: string; b: CharacterBible }) {
       </ul>
       <fieldset className={styles.consent} data-bible-consent={scope.join(',') || 'none'}>
         <legend className={styles.fieldLabel}>Consent</legend>
-        <CommitText label="Subject (person who consents)" value={c?.subject ?? ''} placeholder="the actor's full name"
+        <CommitText label="Subject (person who consents)" value={c?.subject ?? ''} placeholder="e.g. the actor's full name"
           onCommit={(v) => editBible(id, (n) => `Recorded consent for ${n}`, (x) => setConsent(x, { subject: v }))} />
         <div className={styles.checks}>
           {(['likeness', 'voice'] as const).map((s) => (
@@ -335,7 +365,7 @@ function StyleSection({ id }: { id: string }) {
     return nodes.filter((n): n is PipelineNode => n.type === STYLE_DNA_TYPE && ids.has(n.id));
   }, [nodes, edges, id]);
   return (
-    <Section title="Style lock">
+    <Section id={id} k="style" title="Style lock" badge={styleNodes.length ? plural(styleNodes.length, 'Style DNA') : undefined}>
       {styleNodes.length === 0
         ? <p className={styles.hint}>No Style DNA feeds the same cards as this character. Wire one into the Sheet or Generate to lock the style.</p>
         : styleNodes.map((n) => {
@@ -360,8 +390,7 @@ const NOTES = [
 
 function NotesSection({ id, b }: { id: string; b: CharacterBible }) {
   return (
-    <details className={styles.section}>
-      <summary className={styles.sectionTitle}>Story notes (not sent to models)</summary>
+    <Section id={id} k="notes" title="Story notes (not sent to models)" badge={Object.values(b.notes).filter(Boolean).length ? plural(Object.values(b.notes).filter(Boolean).length, 'note') : undefined}>
       {NOTES.map((f) => (
         <CommitText key={f.key} label={f.label} value={b.notes[f.key] ?? ''}
           onCommit={(v) => editBible(id, (n) => `Edited ${n} ${f.label.toLowerCase()}`, (x) => {
@@ -372,45 +401,63 @@ function NotesSection({ id, b }: { id: string; b: CharacterBible }) {
             return { ...x, notes };
           })} />
       ))}
-    </details>
+    </Section>
   );
 }
 
-// ADVOCATE-10: the bible is long (boards start ~3 000 px down) — one click jumps to a section and focuses its heading.
-const JUMPS = [
-  { label: 'References', selector: '#bible-sec-references' },
-  { label: 'Voice', selector: '#bible-sec-voice' },
-  { label: 'Style lock', selector: '#bible-sec-style-lock' },
-  { label: 'Boards', selector: (id: string) => `[data-bible-boards="${id}"]` },
-] as const;
+// ADVOCATE-10: the bible is long — one click opens a section and jumps to it (R15: jumps open folded sections first).
+const JUMPS: { label: string; key: BibleSectionKey }[] = [
+  { label: 'Prompt', key: 'prompt' },
+  { label: 'References', key: 'refs' },
+  { label: 'Voice', key: 'voice' },
+  { label: 'Style lock', key: 'style' },
+  { label: 'Boards', key: 'boards' },
+];
 
 function SectionJumps({ id }: { id: string }) {
-  const jump = (e: React.MouseEvent<HTMLButtonElement>, selector: string) => {
-    const panel = e.currentTarget.closest('[data-bible-panel]');
-    const target = panel?.querySelector<HTMLElement>(selector);
-    if (!target) return;
-    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    const heading = target.matches('h4, h3') ? target : target.querySelector<HTMLElement>('h4, h3');
-    if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
-  };
   return (
     <nav className={styles.jumps} aria-label="Jump to a bible section" data-bible-jumps>
-      {JUMPS.map((j) => {
-        const selector = typeof j.selector === 'function' ? j.selector(id) : j.selector;
-        return (
-          <button key={j.label} type="button" className={styles.jump} data-bible-jump={j.label.toLowerCase().replace(/\s+/g, '-')}
-            title={`Jump to ${j.label}`} onClick={(e) => jump(e, selector)}>{j.label}</button>
-        );
-      })}
+      {JUMPS.map((j) => (
+        <button key={j.key} type="button" className={styles.jump} data-bible-jump={j.label.toLowerCase().replace(/\s+/g, '-')}
+          title={`Open ${j.label}`} onClick={() => useBibleSections.getState().revealSection(id, j.key)}>{j.label}</button>
+      ))}
     </nav>
+  );
+}
+
+/** Open + scroll to + focus the section someone asked for (jump bar, prompt chip, card face chip). */
+function useRevealSection(id: string) {
+  const reveal = useBibleSections((s) => s.reveal);
+  useEffect(() => {
+    if (!reveal || reveal.nodeId !== id) return undefined;
+    // setTimeout, not rAF: the section body un-hides on this render; a hidden tab never fires rAF.
+    const t = setTimeout(() => {
+      const head = document.getElementById(`${sectionDomId(id, reveal.key)}-h`);
+      // ADV-04: land right UNDER the sticky jump bar (its height varies with the panel width).
+      scrollBelowJumps(head, { always: true });
+      head?.focus({ preventScroll: true });
+      useBibleSections.getState().clearReveal();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [reveal, id]);
+}
+
+function BoardsSection({ id, b }: { id: string; b: CharacterBible }) {
+  const stale = staleRefIds(b).length;
+  return (
+    <Section id={id} k="boards" title="Boards" badge={stale ? plural(stale, 'stale picture') : undefined}>
+      <div className={styles.boardsWrap}><BibleBoards nodeId={id} /></div>
+    </Section>
   );
 }
 
 export function BiblePanel({ node }: NodePanelProps) {
   const b = bibleOf(node);
+  useRevealSection(node.id);
   return (
     <div className={styles.panel} data-bible-panel={node.id}>
       <SectionJumps id={node.id} />
+      <Section id={node.id} k="prompt" title="Full prompt"><BiblePrompt node={node} /></Section>
       <IdentitySection id={node.id} b={b} />
       <BodySection id={node.id} b={b} />
       <AgeSection id={node.id} b={b} />
@@ -418,7 +465,7 @@ export function BiblePanel({ node }: NodePanelProps) {
       <RefsSection id={node.id} b={b} />
       <VoiceSection id={node.id} b={b} />
       <StyleSection id={node.id} />
-      <BibleBoards nodeId={node.id} />
+      <BoardsSection id={node.id} b={b} />
       <NotesSection id={node.id} b={b} />
     </div>
   );

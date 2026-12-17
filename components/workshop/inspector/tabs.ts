@@ -45,7 +45,7 @@ export function inspectorTabsFor(
   }
   return [
     first,
-    { id: 'edit', label: 'Edit', hint: 'Edit the active picture: 12 tools (fix, relight, camera, look, layers…) — run once here or make a node' },
+    { id: 'edit', label: 'Edit', hint: 'Edit this picture: 12 tools (fix, relight, camera, look, layers…) — each adds its card wired from this one' },
     { id: 'layers', label: 'Layers', hint: 'Versions, overlay layers and linked assets' },
     { id: 'info', label: 'Info', hint: 'Version info and lineage' },
   ];

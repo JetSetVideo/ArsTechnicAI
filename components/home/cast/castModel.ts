@@ -2,12 +2,34 @@
 // whose `characters` input takes the whole cast (+ a brief Prompt). Every fact is typed once, in the dialog.
 import { BIBLE_LIMITS, BIBLE_NODE_TYPE, emptyBible, formatHeight, parseHeightText, type CharacterBible } from '@/lib/bible';
 import type { Blueprint, BlueprintConnection, BlueprintNode } from '@/types/blueprint';
+import { nextCharacterName } from '@/lib/bible/names';
 
 export interface CastRow { id: string; name: string; heightCm: string; age: string; wardrobe: string }
 
 export const CAST_MAX = 8;
 
 export const newCastRow = (i: number): CastRow => ({ id: `cast-row-${i + 1}`, name: '', heightCm: '', age: '', wardrobe: '' });
+
+/**
+ * R15 CH-6 (D9): one name per row — the typed one, else a generated first name (lib/bible/names.ts) distinct from
+ * every typed name, every earlier suggestion and `existing` (e.g. the Characters already on the canvas). Rows keep
+ * the same suggestion while other rows are typed only when they do not collide. Use as the name field placeholder.
+ */
+export function castNameSuggestions(rows: CastRow[], seed = 0, existing: readonly string[] = []): string[] {
+  const taken = [...existing, ...rows.map((r) => r.name.trim()).filter(Boolean)];
+  return rows.map((r, i) => {
+    if (r.name.trim()) return r.name.trim();
+    const name = nextCharacterName(taken, seed + i * 7919);
+    taken.push(name);
+    return name;
+  });
+}
+
+/** Rows with something typed but no name get their suggestion (so "Create" never makes an unnamed Character). */
+export function withSuggestedNames(rows: CastRow[], seed = 0, existing: readonly string[] = []): CastRow[] {
+  const names = castNameSuggestions(rows, seed, existing);
+  return rows.map((r, i) => (isBlankRow(r) || r.name.trim() ? r : { ...r, name: names[i] }));
+}
 
 /** Height text → cm ("172", "172 cm", "5'8\"", "5′8″"), or null when blank / out of range. */
 export function parseHeightCm(text: string): number | null {

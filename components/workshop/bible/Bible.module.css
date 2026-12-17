@@ -1,19 +1,31 @@
 /* R14 lane BIBLE-PANEL — Character Bible card face + inspector. Text ≥ 11 px, controls ≥ 24 px, contrast ≥ 4.5:1 on #18181e. */
 
 /* ── Card face (inside .nodePreview) ── */
-.face { position: absolute; inset: 0; z-index: 2; display: flex; gap: 10px; align-items: stretch; padding: 8px; background: rgb(24, 24, 30); }
-.faceHero { position: relative; flex: 0 0 auto; width: 36%; max-width: 132px; border-radius: 10px; overflow: hidden; display: grid; place-items: center; color: #9a9ab0; background: rgb(18, 18, 23); border: 1px solid rgba(255, 255, 255, 0.1); }
+/* R15 CH-1: the face fills the whole preview box (the card lane gives the preview the footer's height back). */
+.face { position: absolute; inset: 0; z-index: 2; display: flex; gap: 8px; align-items: stretch; padding: 6px; box-sizing: border-box; background: rgb(24, 24, 30); }
+/* CH-5: the avatar is the face's one button — click adds pictures through a new Import wired into References. */
+.faceHeroWrap { position: relative; flex: 0 0 auto; width: 42%; max-width: 160px; min-height: 0; display: flex; }
+.faceHero { position: relative; flex: 1 1 auto; min-width: 0; min-height: 24px; margin: 0; padding: 0; border-radius: 10px; overflow: hidden; display: grid; place-items: center; font: inherit; color: #b0b0c6; background: rgb(18, 18, 23); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
+.faceHero:hover { border-color: rgba(0, 212, 170, 0.75); background: rgb(20, 30, 30); }
+.faceHero:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
 .face .faceHero img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .faceHero[data-hero-approved='1'] { border-color: rgba(0, 212, 170, 0.6); }
-.faceInfo { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }
+.faceHeroEmpty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; font-size: 11px; line-height: 1.25; text-align: center; color: #c4c4d8; }
+.heroPendingBtn { align-self: flex-start; max-width: 100%; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 8px; border-radius: 12px; font: inherit; font-size: 11px; font-weight: 600; line-height: 1.25; text-align: left; color: #ffe3b0; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); cursor: pointer; }
+.heroPendingBtn span { min-width: 0; white-space: normal; }
+/* Info rows never shrink to 0 (an overflow:hidden child loses its min-height in a flex column); the column clips at the bottom. */
+.faceInfo > * { flex-shrink: 0; }
+.heroPendingBtn:hover { background: rgba(245, 158, 11, 0.26); }
+.heroPendingBtn:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.faceInfo { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }
 .faceName { font-size: 14px; line-height: 1.2; color: #f2f2fa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .faceMuted { font-size: 11px; color: #a3a3ba; }
 .heightChip { align-self: flex-start; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #8ff5de; background: rgba(0, 212, 170, 0.14); border: 1px solid rgba(0, 212, 170, 0.35); white-space: nowrap; }
-.counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; }
+.counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 3px 8px; }
 .count, .countZero { display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 1.3; color: #dcdcec; white-space: nowrap; overflow: hidden; }
 .countZero { color: #a3a3ba; }
 .staleChip { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #ffd08a; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); }
-.heroChip, .heroChipPending { position: absolute; white-space: nowrap; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.35; }
+.heroChip, .heroChipPending { position: absolute; pointer-events: none; white-space: nowrap; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.35; }
 .heroChip { color: #04131a; background: linear-gradient(135deg, #00d4aa, #0ea5e9); }
 .heroChipPending { color: #f2f2fa; background: rgba(10, 10, 14, 0.85); }
 .dropVeil { position: absolute; inset: 4px; z-index: 3; display: grid; place-items: center; border-radius: 10px; border: 2px dashed rgba(0, 212, 170, 0.8); background: rgba(10, 24, 22, 0.9); color: #b8fbe9; font-size: 12px; font-weight: 600; text-align: center; padding: 8px; pointer-events: none; }
@@ -68,3 +80,31 @@ details > .sectionTitle { cursor: pointer; min-height: 24px; }
 .jumps { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0; background: rgb(24, 24, 30); }
 .jump { min-height: 24px; padding: 2px 9px; border-radius: 999px; font: inherit; font-size: 11px; color: #e8e8f6; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
 .jump:hover, .jump:focus-visible { background: rgba(0, 212, 170, 0.18); }
+/* R15 CH-2: disclosure sections — the title row is one button (≥ 28 px), the badge summarises a folded section. */
+.section { scroll-margin-top: 40px; }
+.sectionToggle { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-height: 28px; margin: -4px -6px; padding: 2px 6px; border: 0; border-radius: 7px; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; color: inherit; background: none; cursor: pointer; }
+.sectionToggle:hover { color: #f2f2fa; background: rgba(255, 255, 255, 0.05); }
+.sectionToggle:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.sectionToggle .badge { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sectionBody { display: flex; flex-direction: column; gap: 6px; }
+.sectionBody[hidden] { display: none; }
+.section[data-open='0'] { gap: 0; }
+/* Boards keep their own component; its inner title is replaced by this section's button. */
+.boardsWrap > section { padding: 0; border: 0; background: none; }
+.boardsWrap > section > h4:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Judges R15: an example must never read as a filled-in value — "e.g." + italic + dimmer than real values. */
+.input::placeholder { font-style: italic; color: #8b8ba3; opacity: 1; }
+/* R15 CH-3: Full prompt — one chip per part, folded/unfolded in place. */
+.promptBlock { display: flex; flex-direction: column; gap: 6px; }
+.promptParts { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
+/* R15 FIX ADV-12: a folded part keeps the open part's padding + (transparent) border, so its chip does not jump 7 px
+   left / 5 px up when the text goes. */
+.promptPart, .promptPartOpen { display: inline-flex; align-items: flex-start; gap: 5px; min-width: 0; padding: 4px 6px; border-radius: 8px; border: 1px solid transparent; }
+.promptPartOpen { flex: 1 1 100%; flex-wrap: wrap; padding: 4px 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); }
+.promptChip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 1px 8px; border-radius: 999px; font: inherit; font-size: 11px; font-weight: 600; color: #8ff5de; background: rgba(0, 212, 170, 0.12); border: 1px solid rgba(0, 212, 170, 0.35); cursor: pointer; }
+.promptChip:hover { background: rgba(0, 212, 170, 0.24); }
+.promptChip:focus-visible, .promptEdit:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.promptText { flex: 1 1 160px; min-width: 0; font-size: 12px; line-height: 1.45; color: #e8e8f6; overflow-wrap: anywhere; }
+.promptEdit { flex: 0 0 auto; min-height: 24px; padding: 1px 8px; border-radius: 7px; font: inherit; font-size: 11px; color: #dcdcec; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; }
+.promptEdit:hover { background: rgba(0, 212, 170, 0.18); }
+.promptTools { display: flex; gap: 6px; flex-wrap: wrap; }

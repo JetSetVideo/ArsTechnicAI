@@ -30,7 +30,13 @@ export interface PendingWireLook {
 
 export type InputRow =
   | { kind: 'port'; port: PipelinePort; revealed: boolean }
-  | { kind: 'add'; free: PipelinePort[] };
+  /** `hidden` = inputs folded into the slot; `label` = what the slot says ('+N' on collapsePorts cards, else '+ input'). */
+  | { kind: 'add'; free: PipelinePort[]; hidden: PipelinePort[]; label: string };
+
+/** R15 PT-1: options of `inputRows`. `unrolled` (card hovered / focused) is honoured by collapsePorts types only. */
+export interface InputRowOptions {
+  unrolled?: boolean;
+}
 
 /** Answers per card DEFINITION object: a def replaced by HMR (new ports) is asked again, never a stale answer. */
 const ADAPTIVE_DEFS = new WeakMap<object, boolean>();
@@ -45,13 +51,18 @@ function countOptional(type: string): number {
   return typePorts(type).inputs.filter((p) => p.optional && !isParamPort(type, p.id)).length;
 }
 
-/** Does this card type hide its unused optional inputs? */
+/** R15 PT-1: does this type fold its unwired optional inputs into a '+N' slot that unrolls on hover / focus? */
+export function collapsesPorts(type: string): boolean {
+  return PIPELINE_NODE_DEFS[type]?.collapsePorts === true;
+}
+
+/** Does this card type hide its unused optional inputs? (many optional inputs, or `collapsePorts` on the def) */
 export function isAdaptiveType(type: string): boolean {
   const def = PIPELINE_NODE_DEFS[type];
   if (!def) return false;
   const hit = ADAPTIVE_DEFS.get(def);
   if (hit !== undefined) return hit;
-  const adaptive = countOptional(type) >= ADAPTIVE_MIN_OPTIONAL;
+  const adaptive = def.collapsePorts === true || countOptional(type) >= ADAPTIVE_MIN_OPTIONAL;
   ADAPTIVE_DEFS.set(def, adaptive);
   return adaptive;
 }
@@ -60,22 +71,40 @@ function alwaysShown(type: string, port: PipelinePort): boolean {
   return !port.optional || isParamPort(type, port.id);
 }
 
+/** Inputs an adaptive card folds away (not required, not a variable, not wired), catalog order. [] when not adaptive. */
+export function hiddenInputs(node: AdaptiveNode, wired: ReadonlySet<string>): PipelinePort[] {
+  if (!isAdaptiveType(node.type)) return [];
+  return nodeInputs(node).filter((p) => !alwaysShown(node.type, p) && !wired.has(p.id));
+}
+
 /**
  * Input rows of a card, top to bottom. Non-adaptive cards: every input. Adaptive cards: required + variable +
- * wired inputs (catalog order), then the add slot when a port is still free, then — only while a compatible wire
- * is pending — the hidden ports that would take it (`revealed`).
+ * wired inputs (catalog order), then the add slot, then — while a compatible wire is pending — the hidden ports
+ * that would take it (`revealed`). R15 PT-1: collapsePorts cards label the slot '+N', drop it when nothing is
+ * hidden, and with `unrolled` reveal EVERY hidden port below it. Revealed rows always come after the at-rest rows,
+ * so wired rows (and their wire ends) keep their index; geometry and card height read the at-rest rows only.
  */
-export function inputRows(node: AdaptiveNode, wired: ReadonlySet<string>, pending?: PendingWireLook | null): InputRow[] {
+export function inputRows(
+  node: AdaptiveNode,
+  wired: ReadonlySet<string>,
+  pending?: PendingWireLook | null,
+  opts?: InputRowOptions,
+): InputRow[] {
   const inputs = nodeInputs(node);
   if (!isAdaptiveType(node.type)) return inputs.map((port) => ({ kind: 'port', port, revealed: false }));
-  const shown = inputs.filter((p) => alwaysShown(node.type, p) || wired.has(p.id));
-  const hidden = inputs.filter((p) => !shown.includes(p));
-  const rows: InputRow[] = shown.map((port) => ({ kind: 'port', port, revealed: false }));
+  const collapse = collapsesPorts(node.type);
+  const hidden = hiddenInputs(node, wired);
+  const rows: InputRow[] = inputs
+    .filter((p) => !hidden.includes(p))
+    .map((port) => ({ kind: 'port', port, revealed: false }));
   const free = freeInputs(node, wired);
-  if (free.length) rows.push({ kind: 'add', free });
-  if (pending && pending.side === 'out') {
-    for (const port of hidden) if (portsCompatible(pending.type, port.type)) rows.push({ kind: 'port', port, revealed: true });
+  if (collapse ? hidden.length > 0 : free.length > 0) {
+    rows.push({ kind: 'add', free, hidden, label: collapse ? `+${hidden.length}` : '+ input' });
   }
+  const unrolled = collapse && !!opts?.unrolled;
+  const wanted = (port: PipelinePort) =>
+    unrolled || (!!pending && pending.side === 'out' && portsCompatible(pending.type, port.type));
+  for (const port of hidden) if (wanted(port)) rows.push({ kind: 'port', port, revealed: true });
   return rows;
 }
 

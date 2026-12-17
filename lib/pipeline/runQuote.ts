@@ -28,6 +28,26 @@ import { FILM_TYPE } from '@/lib/film/model';
 import { filmLayoutOf, layoutKey } from '@/lib/film/layout';
 
 export const RUN_KEY_META = 'runKey';
+/**
+ * R15 FIX (ADV-01): stamped on EVERY run that made a version, clean or not (a warning that came after the first
+ * output, a refused save, a Stop, a partial batch). A paid card whose front version carries the fingerprint it
+ * would have now is a RE-RUN of unchanged inputs: the quote marks it `again` and it always needs a confirm.
+ */
+export const RAN_KEY_META = 'ranKey';
+
+/**
+ * R15 FIX (ADV-03): params that only say WHERE/HOW the picture is saved (file name, Save to, folder, format). For a
+ * PAID card they are not part of its fingerprint: re-naming or moving the output never re-pays the model — the new
+ * name / folder applies to the next run. Free cards (Resize…) keep them: their run IS the save, and it is free.
+ * A catalog param counts when it sits in the 'Save' section; params a panel stores without a def (Sheet) by id.
+ */
+const SAVE_ONLY_IDS = new Set(['nameTemplate', 'saveTo', 'folder', 'subfolder', 'format']);
+export function isSaveOnlyParam(node: Pick<PipelineNode, 'type'> & { params?: Record<string, unknown> }, key: string): boolean {
+  if (!isPaidNode(node)) return false;
+  const def = PIPELINE_NODE_DEFS[node.type]?.params?.find((p) => p.id === key);
+  if (def) return def.section === 'Save';
+  return SAVE_ONLY_IDS.has(key);
+}
 
 /** Executions that call a paid model. */
 const PAID_EXECUTIONS = new Set(['banana-image', 'banana-image-edit', 'banana-text', 'expand', 'nb3']);
@@ -62,9 +82,9 @@ const front = (n: PipelineNode): NodeVariant | undefined => n.variants.find((v) 
  * What a node's run reads: its params (minus the spend limit / internal keys) + every wire into it + the upstream
  * versions it would use (all of them for an import / "all versions" source). Positions and titles are ignored.
  */
-export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): string {
+export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { withSaveParams?: boolean } = {}): string {
   const params = Object.keys(node.params ?? {}).sort()
-    .filter((k) => k !== 'confirmAbove' && !k.startsWith('__'))
+    .filter((k) => k !== 'confirmAbove' && !k.startsWith('__') && (opts.withSaveParams || !isSaveOnlyParam(node, k)))
     .map((k) => [k, node.params[k]]);
   const wires = edges.filter((e) => e.to === node.id)
     .map((e) => {
@@ -85,8 +105,26 @@ export function isUpToDate(node: PipelineNode, nodes: PipelineNode[], edges: Pip
   // R13 FIX DF5 (ST-J-1): a Film is fresh while its cut is — group members are not wires, so compare the layout key
   // the runner / export stamped with the cut the Film would make now.
   if (node.type === FILM_TYPE) return typeof v?.meta?.filmKey === 'string' && v.meta.filmKey === layoutKey(filmLayoutOf(node, nodes, edges));
-  const key = v?.meta?.[RUN_KEY_META];
-  return typeof key === 'string' && key === nodeFingerprint(node, nodes, edges);
+  return stampMatches(node, v?.meta?.[RUN_KEY_META], nodes, edges);
+}
+
+/** A stamp equals the card's fingerprint now (or the pre-R15-FIX one, which still hashed the save params). */
+function stampMatches(node: PipelineNode, key: unknown, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
+  if (typeof key !== 'string') return false;
+  if (key === nodeFingerprint(node, nodes, edges)) return true;
+  // Stamps written before ADV-03 included the save params: accept them, or every done card re-runs (and re-pays) once.
+  return Object.keys(node.params ?? {}).some((k) => isSaveOnlyParam(node, k))
+    && key === nodeFingerprint(node, nodes, edges, { withSaveParams: true });
+}
+
+/**
+ * R15 FIX (ADV-01): it already ran on exactly these inputs, even if that run is not "up to date" (warning after
+ * the first output, refused save, Stop, part of a batch failed). Running it again pays for the same thing again.
+ */
+export function ranUnchanged(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
+  if (node.status === 'running' || node.type === 'generate' || node.type === FILM_TYPE) return false;
+  const meta = node.variants[0]?.meta;
+  return stampMatches(node, meta?.[RAN_KEY_META], nodes, edges) || stampMatches(node, meta?.[RUN_KEY_META], nodes, edges);
 }
 
 /** How many times the store's batch loop runs this node (pictures of an "all versions" upstream), else 1. */
@@ -177,6 +215,8 @@ export interface QuoteNode {
   blockKind?: BlockKind;
   /** What a blocked card would have cost (never in `usd`: a blocked card is never sent). */
   blockedUsd?: number;
+  /** R15 RP-1: done and unchanged, run again on purpose (quoteRun({ again: true })) — a paid one is paid again. */
+  again?: boolean;
 }
 
 export type BlockKind = 'setup' | 'model' | 'loop';
@@ -202,6 +242,11 @@ export interface RunQuote {
   blockedUsd: number;
   /** Cards that will really run (action run, not blocked). 0 = nothing to run. */
   runnable: number;
+  /** R15 RP-1: an explicit "Run again" quote (done + unchanged cards run too). */
+  again: boolean;
+  /** Done + unchanged cards this quote runs again, and what those re-runs cost (part of `usd`). */
+  againCount: number;
+  againUsd: number;
 }
 
 /** The project-wide limit: the lowest "Ask before spending more than" among the Generates on the canvas ($1 default). */
@@ -297,6 +342,13 @@ function loopsAmong(cards: PipelineNode[], edges: PipelineEdge[]): string[][] {
   return loops;
 }
 
+/** Why a done + unchanged card runs anyway (R15 RP-1 "Run again"). */
+export const RUN_AGAIN = 'already done — paid again';
+/** R15 FIX (BRK-05): the same for a card that costs nothing. */
+export const RUN_AGAIN_FREE = 'already done — free';
+/** R15 FIX (ADV-01): a paid card that already ran on these inputs but whose last run was not clean. */
+export const RAN_BEFORE = 'ran before on the same inputs — paid again';
+
 /** Why a card is skipped by a selection run (not counted as "up to date"). */
 const OUTSIDE_TARGET = 'outside the run target';
 
@@ -335,12 +387,17 @@ export interface QuoteContext {
   only?: readonly string[];
   /** R12 FIX: why a card's model is known to be out of reach (runState `modelBlocked`), else undefined. */
   modelBlock?: (node: PipelineNode) => string | undefined;
+  /**
+   * R15 RP-1 (D1): run done + unchanged cards again on purpose. A paid re-run always needs a confirm (needsConfirm),
+   * even under the limit: never re-pay silently. A selection still only adds upstream cards that are NOT up to date.
+   */
+  again?: boolean;
 }
 
 export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: QuoteContext = {}): RunQuote {
   // R12: a selection quotes the whole canvas first (what would run), then only the target + its unmet upstream.
   const target = ctx.only?.length
-    ? runTarget(ctx.only, nodes, edges, quoteRun(nodes, edges, { ...ctx, only: undefined }).nodes)
+    ? runTarget(ctx.only, nodes, edges, quoteRun(nodes, edges, { ...ctx, only: undefined, again: false }).nodes)
     : null;
   const inTarget = target ? new Set(target) : null;
   const { layers: order, unorderable } = orderForRun(nodes, edges, ctx.stageOrder ?? (() => 0));
@@ -349,6 +406,8 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
   const out: Record<string, QuoteNode> = {};
   const blocked: QuoteNode[] = [];
   let usd = 0; let runs = 0; let paidRun = 0; let paidSkipped = 0; let blockedUsd = 0; let runnable = 0;
+  let againCount = 0; let againUsd = 0;
+  const again = !!ctx.again;
   for (const layer of order) {
     for (const id of layer) {
       const node = byId.get(id)!;
@@ -362,19 +421,31 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         const inputs = runInputsFromGraph(id, nodes, edges);
         const plan = generatePlan(node, inputs, { project: ctx.project, hasKey: ctx.hasKey, graph: { nodes, edges } });
         const pending = pendingRun(node, plan, 'all');
-        if (!upstreamChanges && pending.upToDate) { q.action = 'skip'; q.why = 'done, nothing changed'; }
+        if (pending.upToDate && again && plan.ok) {
+          // R15 RP-1: the whole batch again (the runner starts a fresh batch for an up-to-date one).
+          q.usd = plan.usdTotal; q.runs = plan.items.length; q.again = true; q.why = RUN_AGAIN;
+        } else if (!upstreamChanges && pending.upToDate) { q.action = 'skip'; q.why = 'done, nothing changed'; }
         else if (!plan.ok && !upstreamChanges) { q.usd = 0; q.runs = 0; q.why = plan.blockers[0]; q.blocker = plan.blockers[0]; q.blockKind = 'setup'; }
         else if (upstreamChanges) { q.usd = plan.usdTotal; q.runs = plan.items.length; }
         else { q.usd = pending.usd; q.runs = pending.items.length; q.resuming = pending.resuming; }
-      } else if (!upstreamChanges && isUpToDate(node, nodes, edges)) {
+      } else if (!again && !upstreamChanges && isUpToDate(node, nodes, edges)) {
         q.action = 'skip'; q.why = 'done, nothing changed';
-      } else if (q.paid) {
-        const est = nodeRunEstimate(node, nodes, edges);
-        q.usd = est.usd; q.runs = est.runs;
-        // A runner may say why the card cannot run yet (L3: an AI writing Prompt with nothing to work on).
-        // R14: the runner decides whether an upstream change can lift its blocker (a lighting matrix never can).
-        const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
-        if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
+      } else {
+        // R15 RP-1: done (its own inputs unchanged), run again on purpose — also when an upstream re-run feeds it.
+        if (again && isUpToDate(node, nodes, edges)) { q.again = true; q.why = q.paid ? RUN_AGAIN : RUN_AGAIN_FREE; }
+        // R15 FIX ADV-01: a paid card that already ran on exactly these inputs (its last run left a warning, a refused
+        // save, a Stop…) is a re-pay — counted as "again", so it is ALWAYS confirmed, never sent silently.
+        else if (q.paid && !upstreamChanges && ranUnchanged(node, nodes, edges)) { q.again = true; q.why = RAN_BEFORE; }
+        if (q.paid) {
+          const est = nodeRunEstimate(node, nodes, edges);
+          q.usd = est.usd; q.runs = est.runs;
+          // BRK-05: a re-run that costs nothing says so.
+          if (q.again && q.why === RUN_AGAIN && !(est.usd > 0)) q.why = RUN_AGAIN_FREE;
+          // A runner may say why the card cannot run yet (L3: an AI writing Prompt with nothing to work on).
+          // R14: the runner decides whether an upstream change can lift its blocker (a lighting matrix never can).
+          const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
+          if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
+        }
       }
       // R12 FIX: a card that would run but cannot — caught in a loop, or its model is out of reach — is blocked:
       // listed with the reason, its price kept aside, never sent.
@@ -390,6 +461,7 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         changes.add(id);
         usd += q.usd; runs += q.runs; runnable += 1;
         if (q.paid) paidRun += 1;
+        if (q.again) { againCount += 1; againUsd += q.usd; }
       } else if (q.paid && q.why !== OUTSIDE_TARGET) paidSkipped += 1;
       out[id] = q;
     }
@@ -397,7 +469,11 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
   const limit = projectLimit(nodes);
   const summary = `${paidRun} paid card${paidRun === 1 ? '' : 's'} · ${runs} run${runs === 1 ? '' : 's'} · ≈ ${formatUsdShort(usd)}`
     + (paidSkipped ? ` · ${paidSkipped} up to date (skipped)` : '');
-  return { usd, runs, paidRun, paidSkipped, nodes: out, order, limit, needsConfirm: usd > limit, summary, target, blocked, blockedUsd, runnable };
+  // D1: a Run again that costs anything is ALWAYS confirmed (price + list), whatever the limit — this includes paid
+  // cards downstream of a free re-run (their inputs change, so they are paid again too).
+  // R15 FIX ADV-01: the same for a plain run that would re-pay a card that already ran on the same inputs.
+  const needsConfirm = usd > limit || (againCount > 0 && usd > 0 && (again || againUsd > 0));
+  return { usd, runs, paidRun, paidSkipped, nodes: out, order, limit, needsConfirm, summary, target, blocked, blockedUsd, runnable, again, againCount, againUsd };
 }
 
 /**
@@ -435,7 +511,7 @@ export function nothingToRunReason(quote: RunQuote, nodes: Pick<PipelineNode, 'i
     return `${what} — nothing to run${selectedIds.length ? ' (select a Generate card, or clear the selection to run the pipeline)' : ''}`;
   }
   return quote.paidSkipped > 0 || Object.values(quote.nodes).some((q) => q.why === 'done, nothing changed')
-    ? 'Everything is up to date — change a card or its inputs to run again'
+    ? UP_TO_DATE_REASON
     : 'Nothing to run';
 }
 
@@ -466,4 +542,29 @@ export function isDeliberateConfirm(openedAt: number, now: number, detail: numbe
 /** A confirmed total still covers the run when it did not grow by more than 5 % (+ half a cent). */
 export function approvalCovers(approvedUsd: number | undefined, usd: number): boolean {
   return typeof approvedUsd === 'number' && usd <= approvedUsd * 1.05 + 0.005;
+}
+
+/** R15 RP-1: the reason nothingToRunReason gives when every card is done and unchanged (Run again is offered). */
+export const UP_TO_DATE_REASON = 'Everything is up to date — change a card or its inputs to run again';
+
+/** R15 RP-2: the toolbar Run button's six looks (one `data-run-state`, one CSS rule each). */
+export type RunButtonState = 'ready' | 'again' | 'nothing' | 'blocked' | 'confirm' | 'running';
+
+/**
+ * R15 RP-1/RP-2: which look the toolbar Run button has. `againQuote` = quoteRun({ again: true }) for the same
+ * scope (only needed when `nothing` says everything is up to date). Running wins; then blocked (the click refuses
+ * and names them); then nothing (the again quote has cards → "again"); then over-the-limit → confirm; else ready.
+ */
+export function runButtonState(a: { nodeCount: number; anyRunning: boolean; quote: RunQuote; nothing: string | null; againQuote?: RunQuote | null }): RunButtonState {
+  if (a.anyRunning) return 'running';
+  if (a.nodeCount === 0) return 'nothing';
+  if (a.quote.blocked.length) return 'blocked';
+  if (a.nothing) return a.nothing === UP_TO_DATE_REASON && canRunAgain(a.againQuote) ? 'again' : 'nothing';
+  if (a.quote.needsConfirm) return 'confirm';
+  return 'ready';
+}
+
+/** An again quote that would run something and is not blocked. */
+export function canRunAgain(q: RunQuote | null | undefined): q is RunQuote {
+  return !!q && q.againCount > 0 && q.blocked.length === 0;
 }

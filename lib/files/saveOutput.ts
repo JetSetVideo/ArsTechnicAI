@@ -229,6 +229,31 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
   };
 }
 
+const PREVIEW_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+
+/**
+ * R15 FIX ADV-02: a picture saved to a folder the owner picked, read back for the card (GET save-output?file=).
+ * Only pictures (png/jpg/webp), never system / blocked folders, never a folder that is not a real file path.
+ * Throws SaveOutputError (400/404) otherwise. The route checks the owner first.
+ */
+export async function savedPictureFile(raw: unknown): Promise<{ abs: string; type: string; size: number }> {
+  if (typeof raw !== 'string' || !raw.trim()) throw new SaveOutputError('file is required');
+  let abs: string;
+  try { abs = cleanUserPath(raw); } catch (err) { throw new SaveOutputError((err as Error).message); }
+  const type = PREVIEW_TYPES[path.extname(abs).toLowerCase()];
+  if (!type) throw new SaveOutputError('Only saved pictures can be shown');
+  if (offLimits(path.dirname(abs))) throw new SaveOutputError('System folders are off limits');
+  const st = await fs.stat(abs).catch(() => null);
+  if (!st || !st.isFile()) throw new SaveOutputError('The saved picture is not there any more', 404);
+  return { abs, type, size: st.size };
+}
+
+/** R15 FIX BRK-08: the folder a save WOULD use (same checks as saveOutput), without writing anything. */
+export function checkSaveTarget(req: Pick<SaveOutputRequest, 'saveTo' | 'folder' | 'subfolder' | 'originPath'>): { folder: string; library: boolean } {
+  const { folder, library } = resolveOutputFolder(req);
+  return { folder, library };
+}
+
 export function saveErrorStatus(err: unknown): number {
   if (err instanceof SaveOutputError || err instanceof ExpandPathError) return err.status;
   return 500;

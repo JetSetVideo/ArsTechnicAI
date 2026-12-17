@@ -7,7 +7,11 @@
 import { registerRunner, type RunContext } from '@/lib/pipeline/runners';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
 import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
-import { apiErrorFrom } from '@/lib/pipeline/runState';
+import { answeredBy, apiErrorFrom, cardModel, type CardModel } from '@/lib/pipeline/runState';
+import { checkSaveFolder } from '@/lib/files/saveFolder';
+import { finalStem, hasVersionToken, nextVersion, outputFormat, renderOutputStem, withVersion, type OutputFormat } from '@/lib/files/outputName';
+import { checkSaveTarget, needsSaveCheck, savedPictureUrl, saveOutputFile, type SavedOutput } from '@/lib/files/saveClient';
+import { useUserStore } from '@/stores/userStore';
 import {
   BIBLE_NODE_TYPE, bibleFor, fromLegacy, heroKeyOf, negativeText, refCap, refsLine, styleFromNode, styleRefsOf,
   STYLE_DNA_TYPE, withBible, type BibleRequest, type CompiledStyle, type Intensity,
@@ -29,7 +33,7 @@ const INTENSITY: Record<string, Intensity> = { subtle: 1, moderate: 2, strong: 3
 const str = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 
 export interface SheetPicture { url: string; label: string; role: 'bible' | 'face' | 'style'; refId?: string; nodeId?: string; variantId?: string }
-export interface SheetPlan { prompt: string; negative: string; pictures: SheetPicture[]; heroKey: string; characterId?: string; warnings: string[] }
+export interface SheetPlan { prompt: string; negative: string; pictures: SheetPicture[]; heroKey: string; characterId?: string; warnings: string[]; /** R15: the character name the sheet shows ('' = none). */ name: string }
 
 /** Where a Sheet's style comes from: the wired Style DNA, a wired style text, or the Sheet's own Art style. */
 export type SheetStyleSource = 'style-dna' | 'wired-text' | 'own';
@@ -94,7 +98,7 @@ export function sheetPlan(sheet: Pick<PipelineNode, 'params'>, wired: {
   }
   const refsSentence = refsLine(pictures);
   const prompt = [refsSentence, 'Character reference sheet.', out.prompt].filter(Boolean).join(' ');
-  return { prompt, negative: negativeText(out.negatives), pictures, heroKey: heroKeyOf(out.bible), warnings };
+  return { prompt, negative: negativeText(out.negatives), pictures, heroKey: heroKeyOf(out.bible), warnings, name: out.name ?? '' };
 }
 
 /** The sheet's wires read from a RunContext (first Character, first style, first face ref). */
@@ -127,10 +131,113 @@ export function sheetWiresFromGraph(node: PipelineNode, nodes: PipelineNode[], e
   };
 }
 
+// ── R15 SH-1: the fields a Sheet run reads, in run order ─────────────────────
+
+/** One field the Sheet panel shows, in the order the run uses it. `section` = the panel heading. */
+export interface SheetField { id: string; section: 'Character' | 'Sheet' | 'Style' | 'Picture' }
+
+/**
+ * Exactly the params the run reads (sheetPlan + the request body), in run order: the person (only when no Character
+ * is wired), the layout and pose, the expression (not on a neutral expressions grid), the art style (only when no
+ * style is wired), then picture shape/quality and how many. Seed is not listed: /api/pipeline/generate does not
+ * take one, so the field would promise something the run never sends. Pure.
+ */
+export function sheetFields(params: Record<string, unknown> | undefined, wired: { character?: boolean; style?: boolean }): SheetField[] {
+  const p = params ?? {};
+  const out: SheetField[] = [];
+  if (!wired.character) out.push({ id: 'name', section: 'Character' }, { id: 'appearance', section: 'Character' });
+  out.push({ id: 'layout', section: 'Sheet' }, { id: 'pose', section: 'Sheet' }, { id: 'emotion', section: 'Sheet' });
+  const layout = str(p.layout) || 'turnaround';
+  const emotion = str(p.emotion) || 'neutral';
+  // sheetPlan sends the intensity only with an expression (a neutral expressions grid sends none).
+  if (!(emotion === 'neutral' && layout === 'expressions')) out.push({ id: 'emotionIntensity', section: 'Sheet' });
+  if (!wired.style) out.push({ id: 'artStyle', section: 'Style' });
+  out.push({ id: 'aspectRatio', section: 'Picture' }, { id: 'imageSize', section: 'Picture' }, { id: 'variantCount', section: 'Picture' });
+  return out;
+}
+
+// ── R15 SH-1/D6: one model name (card subtitle + panel) ──────────────────────
+
+/**
+ * The model line of a Sheet: the model it asks for, or — when the newest version came from the server's fallback —
+ * \"Nano Banana 3 (fallback — the card asks for Nano Banana 2)\". Same functions (cardModel / answeredBy) and the
+ * same wording as the card's run line, so the panel and the card can never name two models.
+ */
+export function sheetModelText(node: Pick<PipelineNode, 'type' | 'params' | 'variants'>): { model?: CardModel; shown?: CardModel; fallback: boolean; text: string } {
+  const model = cardModel(node);
+  const answered = answeredBy(node, model);
+  const shown = answered ?? model;
+  const text = shown ? `${shown.short}${answered ? ` (fallback — the card asks for ${model?.short})` : ''}` : 'Nano Banana 2';
+  return { model, shown, fallback: !!answered, text };
+}
+
+// ── R15 SH-3: Save to (name template + folder), through the Generate save path ─
+
+/** Default file name: \"Mara-Voss_sheet_v1.png\", then _v2… (`{v}` = next free version in the folder). */
+export const SHEET_NAME_TEMPLATE = '{name}_sheet_v{v}';
+export type SheetSaveTo = 'project' | 'folder';
+export interface SheetSave { nameTemplate: string; saveTo: SheetSaveTo; folder: string; format: OutputFormat }
+
+/**
+ * Save settings of a Sheet. Panel-owned params (the Sheet def has no Save fields yet — proposal in
+ * artifacts/r15-character-flow/sheet/proposals.md); missing values take these defaults.
+ */
+export function sheetSaveOf(params: Record<string, unknown> | undefined): SheetSave {
+  const p = params ?? {};
+  const tpl = typeof p.nameTemplate === 'string' && p.nameTemplate.trim() ? p.nameTemplate.trim() : SHEET_NAME_TEMPLATE;
+  return {
+    nameTemplate: tpl,
+    saveTo: p.saveTo === 'folder' ? 'folder' : 'project',
+    folder: typeof p.folder === 'string' ? p.folder : '',
+    format: p.format === undefined ? 'png' : outputFormat(p.format),
+  };
+}
+
+/** The folder problem BEFORE any paid call (same rules as Generate and the server), or null. */
+export function sheetSaveProblem(params: Record<string, unknown> | undefined): string | null {
+  const s = sheetSaveOf(params);
+  return checkSaveFolder({ saveTo: s.saveTo, folder: s.folder });
+}
+
+/** The stem sent to save-output (keeps `{v}` for the server). `name` = the character name, else the card title. */
+export function sheetStem(params: Record<string, unknown> | undefined, t: { project?: string; node?: string; name?: string; n: number; now?: Date }): string {
+  const s = sheetSaveOf(params);
+  return finalStem(renderOutputStem(s.nameTemplate, { project: t.project, node: t.node, name: t.name, n: t.n, now: t.now }), s.saveTo, undefined);
+}
+
+/** Preview of the next file name (`{v}` guessed from the names this card already saved; the server decides). */
+export function sheetNextName(node: Pick<PipelineNode, 'params' | 'title' | 'variants'>, t: { project?: string; name?: string; now?: Date }): string {
+  const s = sheetSaveOf(node.params);
+  const stem = sheetStem(node.params, { ...t, node: node.title, n: 1 });
+  const names = node.variants.map((v) => (typeof v.meta?.name === 'string' ? v.meta.name : '')).filter(Boolean);
+  return `${hasVersionToken(stem) ? withVersion(stem, nextVersion(stem, names)) : stem}.${s.format}`;
+}
+
+/** Where the files land, in words. */
+export function sheetFolderLabel(params: Record<string, unknown> | undefined, project?: string): string {
+  const s = sheetSaveOf(params);
+  return s.saveTo === 'folder' ? (s.folder.trim() || 'the folder you choose') : `${project || 'Project'}/Generated`;
+}
+
 registerRunner(CHARACTER_SHEET_TYPE, async (ctx) => {
   const node = ctx.node;
   const wires = sheetWires(ctx);
   const plan = sheetPlan(node, wires);
+  // R15 SH-3: the folder is checked BEFORE any paid call (the server would refuse the file after the model was paid).
+  const folderProblem = sheetSaveProblem(node.params);
+  if (folderProblem) throw new Error(`Not run: ${folderProblem}`);
+  const save = sheetSaveOf(node.params);
+  const project = useUserStore.getState().currentProject;
+  // R15 FIX BRK-08: the SERVER's folder rules too (owner-only folders) — asked before the first paid call, so a
+  // session that may not write there pays nothing. Project-library saves need no question (always allowed).
+  if (needsSaveCheck(save.saveTo)) {
+    try {
+      await checkSaveTarget({ saveTo: save.saveTo, folder: save.folder, projectId: project?.id });
+    } catch (err) {
+      throw new Error(`Not run: ${err instanceof Error ? err.message : String(err)} — nothing was sent to the model.`);
+    }
+  }
+  const characterName = plan.name || (wires.character?.title ?? '') || str(node.params.name) || node.title;
   if (wires.extraCharacters > 0) ctx.warn?.(`A sheet shows one character — only ${wires.character?.title ?? 'the first'} was used.`);
   for (const w of plan.warnings) ctx.warn?.(w);
   const images: string[] = [];
@@ -160,13 +267,41 @@ registerRunner(CHARACTER_SHEET_TYPE, async (ctx) => {
     });
     const data = await resp.json().catch(() => ({})) as { dataUrl?: string; text?: string; model?: string; imageSize?: string; error?: string };
     if (!resp.ok) throw apiErrorFrom('/api/pipeline/generate', resp.status, data);
+    // R15 SH-3 / D10: save through the Generate path (name template + folder, never overwrites, `{v}` resolved by
+    // the server). A refused save keeps the paid picture on the card and stops the batch (the next runs would be
+    // paid for files that cannot be written).
+    let saved: SavedOutput | null = null;
+    let saveError = '';
+    if (data.dataUrl) {
+      try {
+        saved = await saveOutputFile({
+          kind: 'image', data: data.dataUrl, format: save.format, saveTo: save.saveTo,
+          stem: sheetStem(node.params, { project: project?.name, node: node.title, name: characterName, n: node.variants.length + i + 1 }),
+          ...(save.saveTo === 'folder' ? { folder: save.folder } : {}), projectId: project?.id,
+        });
+      } catch (err) {
+        saveError = err instanceof Error ? err.message : String(err);
+      }
+    }
     ctx.addVersion({
-      label: `v${node.variants.length + i + 1}`,
-      image: data.dataUrl, text: data.text, seed,
+      label: saved?.fileName ?? `v${node.variants.length + i + 1}`,
+      // R15 FIX ADV-02: an other-folder save is shown from that file (never the inline thumb → no library copy).
+      image: saved ? (savedPictureUrl(saved) ?? data.dataUrl) : data.dataUrl, text: data.text, seed,
       paramsSnapshot: { ...node.params, __prompt: plan.prompt, ...(plan.negative ? { __negative: plan.negative } : {}) },
-      meta: { model: data.model, ...(data.imageSize ? { imageSize: data.imageSize } : {}), heroKey: plan.heroKey, bibleRefs: plan.pictures.filter((x) => x.refId).map((x) => x.refId) },
+      meta: {
+        model: data.model, ...(data.imageSize ? { imageSize: data.imageSize } : {}), heroKey: plan.heroKey, bibleRefs: plan.pictures.filter((x) => x.refId).map((x) => x.refId),
+        ...(saved ? { name: saved.fileName, outputPath: saved.outputPath, folder: saved.folder, url: saved.url, width: saved.width, height: saved.height, generated: true } : {}),
+      },
       from,
     });
     ctx.progress((i + 1) / count);
+    if (data.dataUrl && !saved) {
+      const left = count - i - 1;
+      ctx.warn?.(`Not saved: ${saveError || 'the file could not be written'} — the picture stays on this card only. Fix Save to and run again${left ? ` (${left} more not run, nothing sent)` : ''}.`);
+      break;
+    }
   }
+}, {
+  // R15 SH-3: a bad Save to folder blocks the card in the Run quote (nothing is sent).
+  blocker: (node) => sheetSaveProblem(node.params) ?? undefined,
 });

@@ -145,6 +145,8 @@ export interface PipelineNodeDef {
   defaultWidth?: number;
   /** R13: default card height (scene px) for new cards of this type (Film: header + viewer + band). */
   defaultHeight?: number;
+  /** R15 (PT-1): optional unwired input ports fold into one '+N' slot that unrolls on card hover / focus. */
+  collapsePorts?: boolean;
 }
 
 export interface PipelineStageDef {

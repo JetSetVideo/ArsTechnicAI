@@ -963,8 +963,11 @@
   overflow: visible;
   cursor: pointer;
 }
+/* R15 FIX ADV-08: the hover lift no longer MOVES the card (it was translateY(-3px) translateZ(12px)): port dots are
+   drawn inside the card while wire ends are not, so every dot left its wire by 2-3 px. The deeper shadow stays the
+   hover cue; the card only un-tilts (≤ 0.1 px at the ports). */
 .node:hover {
-  transform: rotateX(0deg) translateY(-3px) translateZ(12px);
+  transform: rotateX(0deg);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
     0 18px 36px -10px rgba(0, 0, 0, 0.7),
@@ -1014,8 +1017,9 @@
   text-overflow: ellipsis;
 }
 .nodeSubtitle {
-  font-size: 0.58rem;
-  color: #7d7d96;
+  /* R15: ≥ 11 px at 100 % (blind judges read ~9 px at landing zoom); colour lifted for contrast. */
+  font-size: 11px;
+  color: #9a9ab2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1125,7 +1129,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.6rem;
+  font-size: 11px;
   font-weight: 700;
   color: var(--stage-color);
   background: color-mix(in srgb, var(--stage-color) 14%, transparent);
@@ -1134,6 +1138,58 @@
   padding: 3px 8px;
   cursor: pointer;
 }
+
+/* R15: card footer text ≥ 11 px at 100 % (Run button, model chip, versions badge). */
+.nodeFooter .nodeBtn { font-size: 11px; }
+
+/* ── R15 CR-1 / CS-1 / CH-1 — cards without a card Run (Character, Character Sheet) ── */
+/* No footer: the preview / face takes the body; a face card keeps only a thin frame around its face. */
+.nodeNoRun .nodePreview { margin: 6px 8px 8px; }
+.nodeFaceCard .nodePreview { margin: 4px 4px 4px; border-radius: 12px; }
+/* Text ≥ 11 px at 100 % (blind judges: subtitles read ~9 px at landing zoom). */
+.nodeNoRun .nodeSubtitle { font-size: 11px; line-height: 1.35; color: #a3a3ba; }
+.subtitle_busy { color: #c9c9de !important; }
+.subtitle_warn { color: #ffd479 !important; }
+.subtitle_bad { color: #fca5a5 !important; }
+.subtitle_fallback { color: #fde68a !important; }
+/* The versions badge INSIDE the preview (bottom-right), above a registered face (z 2) — written out: "1 version". */
+.previewBadge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--stage-color) 45%, rgba(255, 255, 255, 0.16));
+  border-radius: 999px;
+  background: rgba(10, 10, 16, 0.86);
+  color: #ececf6;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.previewBadge:hover { background: color-mix(in srgb, var(--stage-color) 35%, rgb(10, 10, 16)); color: #fff; }
+.previewBadge:focus-visible { outline: 2px solid color-mix(in srgb, var(--stage-color) 80%, #fff); outline-offset: 2px; }
+/* R15 FIX ADV-05: 2+ versions → the version strip (This one | All) owns the bottom edge; the badge takes the top-right. */
+.previewBadge.previewBadgeTop { top: 6px; bottom: auto; }
+/* PT-1: the folded-inputs slot is a small "+N" pill centred on the port column (wire ends stay on x = card left). */
+.port.addSlotCount {
+  width: 24px;
+  height: 16px;
+  left: -12px;
+  margin-top: -2px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+}
+.port.addSlotCount::after { display: none; }
+.addSlotNumber { font-size: 11px; font-weight: 700; line-height: 1; color: #e2e8f0; pointer-events: none; }
+.nodeWrap[data-ports-unrolled='true'] .portLabel { opacity: 0.96; }
 
 /* ── Ports ───────────────────────────────────────────────── */
 .port {

@@ -12,6 +12,7 @@
 // the server (lib/files/saveOutput.ts resolves it against the folder listing at write time); the plan predicts the
 // number for the preview from the versions the node already holds (`nextVersion`).
 import { renderName, sanitizeStem } from '@/lib/expand/geometry';
+import { latinName } from './translit';
 
 export const GENERATE_NAME_TEMPLATE = '{project}_{node}_{n}';
 
@@ -107,9 +108,13 @@ export function withVersion(stem: string, v: number): string {
   return String(stem ?? '').split(VERSION_TOKEN).join(String(Math.max(1, Math.floor(v) || 1)));
 }
 
-/** public/generated only accepts plain ASCII names (sync + static serving) — lib/expand/server.ts's rule, accents dropped (é → e). */
+/**
+ * public/generated only accepts plain ASCII names (sync + static serving) — lib/expand/server.ts's rule, accents
+ * dropped (é → e). R15 FIX BRK-07: other scripts are spelled in Latin first (`latinName`: "Мара" → "Mara",
+ * "김민준" → "gimminjun"; letters with no table keep a unique code), so a non-Latin name never vanishes.
+ */
 export function libraryStem(stem: string): string {
-  const clean = (x: string) => x.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-');
+  const clean = (x: string) => latinName(x).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-');
   const raw = String(stem ?? '');
   // `{v}` survives (resolved when the file is written); everything around it follows the library rule.
   const s = aroundVersion(raw, clean).replace(/^[^A-Za-z0-9{]+/, '').slice(0, 150);

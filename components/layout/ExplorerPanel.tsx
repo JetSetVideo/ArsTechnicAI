@@ -55,6 +55,7 @@ import { useAssetLibrary, DbAsset } from '@/hooks/useAssetLibrary';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import styles from './ExplorerPanel.module.css';
+import { CharacterList } from '../workshop/cast/CharacterList';
 import type { FileNode, Asset } from '@/types';
 import { WORKSPACE_DEFAULTS, WORKSPACE_PROTECTED_PATHS, WORKSPACE_ROOT_PATHS } from '@/constants/workspace';
 
@@ -1040,6 +1041,9 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
           </div>
         )}
       </div>
+
+      {/* R15 CH-6: Characters of the open canvas (renders nothing outside the workshop or with no Character). */}
+      {tab === 'local' && <CharacterList />}
 
       {/* Local tab */}
       {tab === 'local' && (

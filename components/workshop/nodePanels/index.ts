@@ -10,10 +10,9 @@ import './PromptPanel';
 import './SketchPanel';
 import './AnnotatePanel';
 import './GeneratePanel';
-import './CharacterPanel';
 // R13 (stub by lane core; lane UI fills it)
 import './FilmPanel';
-// R14 (stubs by lane core; BIBLE-PANEL / SHEET+STYLE fill them) — after CharacterPanel: re-registers character-profile
+// R14 (stubs by lane core; BIBLE-PANEL / SHEET+STYLE fill them) — CharacterBiblePanel is the ONLY registrar of character-profile (R15 CH-4)
 import './CharacterBiblePanel';
 import './StyleDnaPanel';
 import '../voice/DialoguePanel';

@@ -13,6 +13,7 @@
 // `meta.batchKey/batchRun/batchTotal/itemKey`, so Run all after a partial failure (or a Stop) resumes: items
 // already saved are not paid again. A complete batch with unchanged inputs = "up to date" (Run pipeline skips it).
 import { registerRunner, type RunContext } from '@/lib/pipeline/runners';
+import { savedPictureUrl } from '@/lib/files/saveClient';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
 import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
@@ -307,7 +308,8 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       if (savedFile.fellBack) problems.push(`Run ${item.n}: the picture has no folder — saved to the project folder.`);
       ctx.addVersion({
         label: savedFile.fileName,
-        image: text !== undefined ? undefined : savedFile.url ?? savedFile.thumb,
+        // R15 FIX (ADV-02): a folder save points at its own file, never an inline thumb that autosave copies into the library.
+        image: text !== undefined ? undefined : savedPictureUrl(savedFile) ?? savedFile.thumb,
         text,
         seed: item.seed,
         paramsSnapshot: { ...params },

@@ -1,7 +1,7 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
-import { inputRowCount } from '@/lib/pipeline/adaptivePorts';
+import { inputRowCount, inputRows } from '@/lib/pipeline/adaptivePorts';
 import { isTextOnlyNode } from '@/lib/pipeline/scriptComposition';
 
 export const DEFAULT_NODE_W = 292;
@@ -61,6 +61,28 @@ export function portFloor(node: { type: string; id?: string; params?: PipelineNo
   // R12 A2: an adaptive card (Generate) counts only the rows it draws — wired inputs + the add slot.
   const maxPorts = Math.max(inputRowCount(node), ports.outputs.length);
   return maxPorts > 0 ? PORT_TOP + (maxPorts - 1) * PORT_SPACING + 36 : 0;
+}
+
+/**
+ * R15 PT-1: height the card WOULD need to hold its unrolled input rows (hover / focus on a collapsePorts card).
+ * Never used for the card's own size (hover must not resize it); same formula as `portFloor`, rows from
+ * `inputRows(..., { unrolled: true })` with the wired set the card renders with.
+ */
+export function unrolledFloor(
+  node: { type: string; id?: string; params?: PipelineNode['params'] },
+  wired: ReadonlySet<string>,
+): number {
+  const rows = Math.max(inputRows(node, wired, null, { unrolled: true }).length, nodePorts(node).outputs.length);
+  return rows > 0 ? PORT_TOP + (rows - 1) * PORT_SPACING + 36 : 0;
+}
+
+/** R15 PT-1: px the unrolled rows hang below a card of height `cardH` (0 when they fit) — for overflow / backdrop. */
+export function unrolledOverhang(
+  node: { type: string; id?: string; params?: PipelineNode['params'] },
+  cardH: number,
+  wired: ReadonlySet<string>,
+): number {
+  return Math.max(0, unrolledFloor(node, wired) - cardH);
 }
 
 /**

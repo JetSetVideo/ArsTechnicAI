@@ -6,6 +6,7 @@
 //   • every version records where it came from (`from` → meta.from, parentVariantId, parentPath).
 // It must not import the store; an import node's whole batch is read from the debug handle when present.
 import { registerRunner, type RunContext, type UpstreamPicture } from '@/lib/pipeline/runners';
+import { savedPictureUrl } from '@/lib/files/saveClient';
 import { asDataUrl, pictureForGenerator } from '@/lib/pipeline/layers';
 import { expandParamsFrom, listExpandSources, parseSourceLines, runExpandOne, type RunResponse } from '@/lib/expand/client';
 import { usableOriginPath } from '@/lib/expand/resize';
@@ -114,7 +115,7 @@ export async function runResize(ctx: RunContext, deps: ResizeRunDeps = { run: ru
         const r: RunResponse = await deps.run({ ...params, node: node.title, source: job.source, seed, n: i + 1, v: version, apiKey: ctx.apiKey });
         ctx.addVersion({
           label: r.fileName,
-          image: r.url ?? r.thumb,
+          image: savedPictureUrl(r) ?? r.thumb, // R15 FIX (ADV-02)
           seed,
           paramsSnapshot: { ...node.params },
           meta: {

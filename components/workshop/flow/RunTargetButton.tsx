@@ -7,17 +7,23 @@
 //   • Nothing to run → the button is disabled with the reason in its tooltip (NB-02/NB-03/PWR-6/SF-10).
 //   • Blocked cards (model out of reach, set up first, caught in a loop of wires) are never sent: the button refuses
 //     with a dialog that names each card + why, and offers "Run the other N cards · ≈ $x" (LK2/LK3/PWR-1).
-//   • The label has a fixed width: count + price sit on a compact second line, so the toolbar never reflows (SF-8).
+//   • Count + price sit on a compact second line; R15 D3: the button hugs its text (min-width), no fixed 14rem.
+//   • R15 RP-1 (D1): an up-to-date target is not a dead button — it offers "Run again · N cards" and ALWAYS asks first
+//     when that costs anything (each card listed "already done — paid again" + price). Spend takes only a
+//     deliberate press (isDeliberateConfirm: not the 2nd click of a double-click, not within 400 ms of opening).
+//   • R15 RP-2: one `data-run-state` = ready | again | nothing | blocked | confirm | running, each with its own look;
+//     the blocked count sits beside the label and the tooltip / aria-label name each blocked card and why.
 //   • The refusal dialog is described, closes on focus-out and gives focus back to Run (A12); badge contrast ≥ 4.5 (A14).
 // The confirm opens on Cancel; Enter never spends.
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, Loader2, Play } from 'lucide-react';
+import { AlertTriangle, Loader2, Play, RotateCcw } from 'lucide-react';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
 import { STAGES } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import {
-  nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, type QuoteNode, type RunQuote,
+  isDeliberateConfirm, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
+  UP_TO_DATE_REASON, type QuoteNode, type RunButtonState, type RunQuote,
 } from '@/lib/pipeline/runQuote';
 import { modelBlocked, modelFailuresVersion, requestModelFix, subscribeModelFailures } from '@/lib/pipeline/runState';
 import { formatUsd } from '@/lib/usage/pricing';
@@ -40,8 +46,25 @@ function openBlocked(b: QuoteNode) {
 
 /** What the refusal dialog shows: the blocked cards and the run that is still possible without them. */
 interface Refusal { blocked: QuoteNode[]; rest: string[]; restUsd: number }
-/** What the over-the-limit confirm is for: the quote and the scope it covers. */
-interface Ask { quote: RunQuote; only?: readonly string[] }
+/** What the confirm is for: the quote, the scope it covers, whether it is a Run again, and when it opened. */
+interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; openedAt: number }
+
+/** One confirm row's right side: "already done — paid again · 1 run · ≈ $0.07" / "already done — free". */
+function confirmLine(n: QuoteNode): string {
+  const cost = n.paid && n.runs > 0 ? `${n.runs} run${n.runs === 1 ? '' : 's'} · ≈ ${formatUsd(n.usd)}${n.resuming ? ' (rest of a batch)' : ''}` : '';
+  if (n.again) return cost ? `already done — paid again · ${cost}` : 'already done — free';
+  return cost || 'free';
+}
+
+/** R15 RP-2: data-run-state → its CSS class (prefixed: `.confirm` is the dialog's class). */
+const STATE_CLASS: Record<RunButtonState, string> = {
+  ready: 'stReady', again: 'stAgain', nothing: 'stNothing', blocked: 'stBlocked', confirm: 'stConfirm', running: 'stRunning',
+};
+
+const cards = (n: number) => `${n} card${n === 1 ? '' : 's'}`;
+/** runAll options incl. R15 `again` (passed as a variable: the store's option type gains `again` via the hub). */
+type RunAllOpts = { approvedUsd?: number; only?: readonly string[]; again?: boolean };
+const runAll = (apiKey: string, opts: RunAllOpts) => usePipelineStore.getState().runAll(apiKey, opts);
 
 export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: string; nodeCount: number; selectedIds: readonly string[] }) {
   const isRunning = usePipelineStore((s) => s.isRunning);
@@ -62,6 +85,15 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey (positions do not change the price)
     [key, project, apiKey, only, modelBlock],
   );
+  const nothingNow = nothingToRunReason(quote, nodes, selectedIds);
+  // R15 RP-1: everything up to date → what "Run again" would run and cost (same scope).
+  const againQuote = useMemo(
+    () => (nothingNow === UP_TO_DATE_REASON
+      ? quoteRun(nodes, edges, { project, hasKey: !!apiKey, stageOrder, only: only ? only.split(',') : undefined, modelBlock, again: true })
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey like the quote
+    [key, project, apiKey, only, modelBlock, nothingNow],
+  );
   const [ask, setAsk] = useState<Ask | null>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
   const runRef = useRef<HTMLButtonElement>(null);
@@ -74,20 +106,25 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const selection = quote.target !== null;
   const selectedCount = selection ? selectedIds.filter((id) => quote.nodes[id]).length : 0;
   const upstreamCount = selection ? quote.target!.length - selectedCount : 0;
-  const nothing = nothingToRunReason(quote, nodes, selectedIds);
-  const off = nodeCount === 0 || anyRunning || !!nothing;
+  const nothing = nothingNow;
+  const baseState = runButtonState({ nodeCount, anyRunning, quote, nothing, againQuote });
+  // R15 FIX RP-2: while the confirm is open the button really is in its `confirm` look (labels keep the base state).
+  const shownState: RunButtonState = ask && baseState !== 'running' ? 'confirm' : baseState;
+  const state = baseState;
+  const off = state === 'running' || state === 'nothing';
   const blocked = quote.blocked;
-  const modelBlockedCount = blocked.filter((b) => b.blockKind === 'model').length;
 
   /** Dialogs close back onto the Run button (A3/A12). */
   const closeDialogs = () => { setAsk(null); setRefused(null); setTimeout(() => runRef.current?.focus(), 0); };
-  const runScope = async (scope: readonly string[] | undefined, q: RunQuote) => {
-    if (q.needsConfirm) { setAsk({ quote: q, only: scope }); return; }
-    const r = await usePipelineStore.getState().runAll(apiKey, scope ? { only: scope } : {});
-    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope });
+  const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false) => {
+    if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, openedAt: Date.now() }); return; }
+    const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}) });
+    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, openedAt: Date.now() });
   };
   const run = async () => {
-    if (off) return;
+    // The 2nd click of a double-click lands here again while the confirm is open: never re-open / run.
+    if (off || ask) return;
+    if (state === 'again' && againQuote) { await runScope(selection ? selectedIds : undefined, againQuote, true); return; }
     if (blocked.length) {
       const rest = partialRunIds(quote, edges);
       setRefused({ blocked, rest, restUsd: partialRunUsd(quote, rest) });
@@ -103,27 +140,46 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     if (q.blocked.length) { setRefused({ blocked: q.blocked, rest: [], restUsd: 0 }); return; }
     await runScope(rest, q);
   };
-  const confirmed = () => {
+  const confirmed = (e: React.MouseEvent<HTMLButtonElement>) => {
     const a = ask;
+    // R14 FIX / R15 D1: only a deliberate press spends (not a double-click's 2nd click, not < 400 ms after opening).
+    if (!a || !isDeliberateConfirm(a.openedAt, Date.now(), e.detail)) return;
     setAsk(null);
-    if (a) void usePipelineStore.getState().runAll(apiKey, { ...(a.only ? { only: a.only } : {}), approvedUsd: a.quote.usd });
+    void runAll(apiKey, { ...(a.only ? { only: a.only } : {}), ...(a.again ? { again: true } : {}), approvedUsd: a.quote.usd });
   };
   // A12: Tab out of a dialog closes it (Esc no longer reaches it once focus has left).
   const closeOnFocusOut = (e: React.FocusEvent<HTMLDivElement>) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setAsk(null); setRefused(null); }
   };
 
-  const paidLines = ask ? Object.values(ask.quote.nodes).filter((n) => n.action === 'run' && !n.blocker && n.paid && n.runs > 0) : [];
-  const what = selection ? `Run selection · ${selectedCount} card${selectedCount === 1 ? '' : 's'}` : 'Run pipeline';
+  // Run again lists every card it runs (free ones say so); an over-the-limit confirm lists the paid ones.
+  const paidLines = ask
+    ? ask.quote.order.flat().map((id) => ask.quote.nodes[id]).filter((n): n is QuoteNode => !!n && n.action === 'run' && !n.blocker && (ask.again || (n.paid && n.runs > 0)))
+    : [];
+  const shown = state === 'again' && againQuote ? againQuote : quote;
+  // R15 FIX RP-2: blocked with nothing else to run reads plainly ("Nothing can run · 1 blocked", not "0 cards").
+  const nothingCanRun = state === 'blocked' && shown.runnable === 0;
+  const what = nothingCanRun ? 'Nothing can run' : state === 'again' ? 'Run again' : selection ? `Run selection · ${cards(selectedCount)}` : 'Run pipeline';
   // The price never includes blocked cards (they are not sent); what they would cost is in the tooltip.
-  const sub = quote.usd > 0 ? `≈ ${formatUsd(quote.usd)}` : '';
-  const title = [
-    nothing ?? (selection
+  const price = shown.usd > 0 ? `≈ ${formatUsd(shown.usd)}` : state === 'again' ? 'free' : '';
+  const count = nothingCanRun ? '' : state === 'again' || (!selection && state !== 'nothing') ? cards(shown.runnable) : '';
+  // Nothing can run: the blocked count IS the second line (no badge) — the button stays as narrow as the others.
+  const sub = state === 'nothing' ? 'nothing to run' : nothingCanRun ? `${blocked.length} blocked` : [count, price].filter(Boolean).join(' · ');
+  const blockedNames = blocked.map((b) => `${b.title} — ${b.blocker ?? BLOCK_LABEL[b.blockKind ?? 'setup']}`).join('; ');
+  const mainLabel = isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what;
+  const ariaLabel = state === 'running' ? mainLabel
+    : state === 'nothing' ? `${what} — ${nothing ?? 'Add a card first — nothing to run'}`
+      : `${what}${count ? ` · ${count}` : ''}${price && !nothingCanRun ? ` · ${price}` : ''}${blocked.length ? ` · ${blocked.length} blocked: ${blockedNames}` : ''}`
+        + (state === 'again' ? ' — everything is up to date; asks before paying again'
+          : state === 'confirm' ? (quote.usd > quote.limit ? ' — asks first (over your limit)' : ' — asks first (pays again for cards that already ran)') : '');
+  const title = state === 'running' ? `${mainLabel} — Run is off until it finishes` : [
+    state === 'again' ? `Everything is up to date. Run ${cards(shown.runnable)} again${shown.usd > 0 ? ` for ≈ ${formatUsd(shown.usd)} (asks first)` : ' (free)'}`
+      : nothing ?? (selection
       ? `Run the ${selectedCount} selected card${selectedCount === 1 ? '' : 's'}${upstreamCount ? ` + ${upstreamCount} upstream card${upstreamCount === 1 ? '' : 's'} they need` : ''}`
       : 'Run the whole pipeline left → right (select cards to run only those)'),
-    quote.summary,
-    quote.needsConfirm ? `asks first (over your ${formatUsd(quote.limit)} limit)` : '',
-    blocked.length ? `Blocked (not sent${quote.blockedUsd > 0 ? `, ≈ ${formatUsd(quote.blockedUsd)}` : ''}): ${blocked.map((b) => `${b.title} (${BLOCK_LABEL[b.blockKind ?? 'setup']})`).join(', ')}` : '',
+    state === 'again' ? shown.summary : quote.summary,
+    quote.needsConfirm ? (quote.usd > quote.limit ? `asks first (over your ${formatUsd(quote.limit)} limit)` : `asks first: ${cards(quote.againCount)} already ran on the same inputs and would be paid again`) : '',
+    blocked.length ? `Blocked (not sent${quote.blockedUsd > 0 ? `, ≈ ${formatUsd(quote.blockedUsd)}` : ''}): ${blockedNames}` : '',
   ].filter(Boolean).join(' · ');
   const refusedTitle = refused && (refused.blocked.every((b) => b.blockKind === 'model')
     ? `Not run: ${refused.blocked.length === 1 ? 'a model is' : `${refused.blocked.length} models are`} not available to your key`
@@ -133,30 +189,27 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
       <button
         type="button"
         ref={runRef}
-        className={`${styles.tbtn} ${styles.runBtn} ${rp.runTarget} ${modelBlockedCount ? rp.blocked : ''} ${nothing && !anyRunning ? rp.idle : ''}`}
-        disabled={nodeCount === 0 || anyRunning}
+        className={`${styles.tbtn} ${styles.runBtn} ${rp.runTarget} ${rp[STATE_CLASS[shownState]]}`}
         aria-disabled={off || undefined}
         aria-busy={anyRunning || undefined}
         onClick={() => void run()}
         title={title}
-        aria-label={`${isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what}${sub ? ` · ${sub}` : ''}${blocked.length ? ` · ${blocked.length} blocked` : ''}${nothing ? ` — ${nothing}` : ''}`}
+        aria-label={ariaLabel}
         aria-describedby={apiKey ? undefined : 'workshop-key-warning'}
         data-run-pipeline
         data-run-target={selection ? 'selection' : 'pipeline'}
         data-run-blocked={blocked.length || undefined}
         data-run-nothing={nothing ? '' : undefined}
-        data-run-usd={quote.usd.toFixed(4)}
+        data-run-state={shownState}
+        aria-expanded={ask || refused ? true : undefined}
+        data-run-usd={shown.usd.toFixed(4)}
       >
-        {anyRunning ? <Loader2 size={14} className={styles.spin} /> : modelBlockedCount ? <AlertTriangle size={14} /> : <Play size={14} />}
+        {anyRunning ? <Loader2 size={14} className={rp.spinner} /> : blocked.length ? <AlertTriangle size={14} /> : state === 'again' ? <RotateCcw size={14} /> : <Play size={14} />}
         <span className={rp.labels}>
-          <span className={rp.labelMain}>{isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what}</span>
-          {!anyRunning && (sub || blocked.length > 0) && (
-            <span className={rp.labelSub}>
-              {sub}
-              {blocked.length > 0 && <span className={rp.badge}>{blocked.length} blocked</span>}
-            </span>
-          )}
+          <span className={rp.labelMain}>{mainLabel}</span>
+          {!anyRunning && sub && <span className={rp.labelSub}>{sub}</span>}
         </span>
+        {!anyRunning && blocked.length > 0 && !nothingCanRun && <span className={rp.badge} data-run-blocked-badge>{blocked.length} blocked</span>}
       </button>
       {refused && (
         <div className={rp.confirm} role="alertdialog" aria-modal="false" aria-labelledby="run-target-refused" aria-describedby="run-target-refused-note"
@@ -202,20 +255,30 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
             if (e.key === 'Enter') { e.preventDefault(); if (!(e.target as HTMLElement).closest('[data-run-confirm-yes]')) closeDialogs(); }
           }}>
           <div id="run-pipeline-confirm" className={rp.title}>
-            Spend ≈ {formatUsd(ask.quote.usd)} on {ask.quote.runs} run{ask.quote.runs === 1 ? '' : 's'}?
+            {ask.again
+              ? `Run ${cards(ask.quote.runnable)} again? ≈ ${formatUsd(ask.quote.usd)}`
+              : `Spend ≈ ${formatUsd(ask.quote.usd)} on ${ask.quote.runs} run${ask.quote.runs === 1 ? '' : 's'}?`}
           </div>
           <div id="run-pipeline-confirm-note" className={rp.note}>
-            {ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your
-            Generate cards).{ask.quote.paidSkipped ? ` ${ask.quote.paidSkipped} paid card${ask.quote.paidSkipped === 1 ? ' is' : 's are'} up to date and skipped.` : ''}
+            {ask.again
+              ? `${ask.only ? 'These cards are' : 'Everything is'} done and nothing changed. Running again makes new versions and pays again: ${ask.quote.runs} paid run${ask.quote.runs === 1 ? '' : 's'}.`
+              : ask.quote.againUsd > 0 && ask.quote.usd <= ask.quote.limit
+              ? `${ask.quote.againCount === 1 ? '1 card already ran' : `${ask.quote.againCount} cards already ran`} on these same inputs. Running makes new versions and pays again.`
+              : <>{ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your
+                Generate cards).{ask.quote.paidSkipped ? ` ${ask.quote.paidSkipped} paid card${ask.quote.paidSkipped === 1 ? ' is' : 's are'} up to date and skipped.` : ''}</>}
           </div>
           <ul className={rp.list} data-run-confirm-list>
             {paidLines.map((n) => (
-              <li key={n.id}><span>{n.title}</span><span>{n.runs} run{n.runs === 1 ? '' : 's'} · ≈ {formatUsd(n.usd)}{n.resuming ? ' (rest of a batch)' : ''}</span></li>
+              <li key={n.id} data-run-confirm-card={n.id}>
+                <span>{n.title}</span>
+                <span>{confirmLine(n)}</span>
+              </li>
             ))}
           </ul>
           <div className={rp.row}>
             <button type="button" ref={cancelRef} className={styles.tbtn} data-run-confirm-no onClick={closeDialogs}>Cancel</button>
-            <button type="button" className={`${styles.tbtn} ${styles.runBtn}`} data-run-confirm-yes onClick={confirmed}>
+            <button type="button" className={`${styles.tbtn} ${styles.runBtn}`} data-run-confirm-yes onClick={confirmed}
+              title="Spend: press once (a double-click or a press right after the dialog opens is ignored)">
               Spend ≈ {formatUsd(ask.quote.usd)}
             </button>
           </div>

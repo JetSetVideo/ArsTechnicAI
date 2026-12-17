@@ -24,7 +24,7 @@ import { fitBox, frameGuides, readGuidePrefs } from '@/lib/pipeline/sketchFrame'
 import { annotateFaceLayout, cycleRegion, pickRegion, regionsAt, type HitRegion } from '@/lib/pipeline/regionHits';
 import { wireRefusal } from '../../components/workshop/flow/wireRefusal';
 import { regroupInStore } from '../../components/workshop/flow/useDropIntoGroup';
-import { syncCharacterVersion, writeCharacter } from '../../components/workshop/nodePanels/CharacterPanel';
+import { syncCharacterVersion, writeCharacter } from '@/lib/pipeline/characterLegacy';
 import { linkRegionCharacter } from '../../components/workshop/nodePanels/AnnotatePanel';
 import type { PipelineNode } from '@/types/pipeline';
 

@@ -76,8 +76,13 @@ describe('R14 refs · consumers', () => {
     beforeEach(() => {
       usePipelineStore.getState().clearAll();
       bodies = [];
-      vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => {
-        bodies.push(JSON.parse(String(init?.body ?? '{}')));
+      // R15 SH-3: a Sheet run also saves its picture (POST /api/pipeline/save-output, no model call) — count only the
+      // paid generate calls here.
+      vi.stubGlobal('fetch', vi.fn(async (u: string, init?: RequestInit) => {
+        if (String(u).includes('/api/pipeline/save-output')) {
+          return new Response(JSON.stringify({ fileName: 'Mara-Voss_sheet_v1.png', url: '/generated/Mara-Voss_sheet_v1.png', outputPath: '/x/Mara-Voss_sheet_v1.png', folder: '/x' }), { status: 200 });
+        }
+        if (String(u).includes('/api/pipeline/generate')) bodies.push(JSON.parse(String(init?.body ?? '{}')));
         return new Response(JSON.stringify({ dataUrl: PNG }), { status: 200 });
       }));
     });

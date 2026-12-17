@@ -1,0 +1,47 @@
+/* R15 lane SHEET — Character Sheet inspector (fits the 312 px inspector, workshop look). */
+.panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.model { margin: 0; font-size: 0.72rem; line-height: 1.4; color: #b9b9cf; }
+.model b { color: #f0f0fa; font-weight: 600; }
+
+.section { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 0; min-width: 0; }
+.sectionTitle {
+  margin: 0 0 2px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--stage-color, #8b8bff);
+}
+
+.segments {
+  display: flex; flex-wrap: wrap; gap: 2px; padding: 2px;
+  border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(0, 0, 0, 0.25);
+}
+.segment {
+  flex: 1 1 auto; min-width: 0; min-height: 26px;
+  padding: 4px 6px; border-radius: 6px; border: none;
+  background: transparent; color: #a4a4bc;
+  font-size: 0.7rem; font-weight: 600; line-height: 1.2; cursor: pointer;
+}
+.segment:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+.segment[aria-checked='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--stage-color, #00d4aa) 30%, rgb(34, 34, 40));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stage-color, #00d4aa) 70%, transparent);
+}
+.segment:focus-visible { outline: 2px solid var(--stage-color, #8b8bff); outline-offset: 1px; }
+
+.row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.bad { font-size: 0.7rem; color: #ff8f8f; }
+.blocker {
+  display: flex; gap: 6px; align-items: flex-start; margin: 2px 0 0;
+  font-size: 0.7rem; line-height: 1.4; color: #ffb4b4;
+}
+.names { margin: 2px 0 0; font-size: 0.7rem; line-height: 1.45; color: #9d9db5; overflow-wrap: anywhere; }
+.names b { color: #e8e8f6; font-weight: 600; }
+
+.warnings { display: flex; flex-direction: column; gap: 2px; }
+.warning { margin: 0; font-size: 0.7rem; line-height: 1.4; color: #e8c37a; }
+
+.runNote { margin: 6px 0 0; font-size: 0.7rem; line-height: 1.45; color: #8d8da6; }

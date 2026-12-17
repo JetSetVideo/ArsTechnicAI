@@ -11,7 +11,7 @@
 
 .model {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden;
-  font-size: 0.6rem; color: rgba(232, 232, 238, 0.72); white-space: nowrap;
+  font-size: 11px; color: rgba(232, 232, 238, 0.8); /* R15: ≥ 11 px at 100 % */ white-space: nowrap;
 }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
 .modelName { overflow: hidden; text-overflow: ellipsis; }

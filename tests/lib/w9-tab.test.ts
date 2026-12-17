@@ -195,37 +195,47 @@ describe('EditPanel markup (server-rendered)', () => {
     expect(html.match(/aria-describedby="edit-n1-h-/g)).toHaveLength(12);
   });
 
-  it('Edit a part: 4-mode radiogroup, NB3 form with mask painting and Make a node', () => {
-    const html = render({ initialTool: 'nb3-edit' });
-    expect(html).toContain('role="radiogroup"');
-    expect(html.match(/role="radio"/g)).toHaveLength(4);
-    expect(html).toMatch(/aria-checked="true"[^>]*data-edit-mode-btn="edit"/);
-    expect(html).toContain('data-nb3-form="edit"');
-    expect(html).toContain('data-nb3-paint');
-    expect(html).toContain('data-make-node');
-    expect(html).toContain('All edit tools');
-    expect(html).not.toContain('All Banana 3 tools');
-  });
-
-  it('retouch modes: Time & weather → weather form (Retouch path) + Make a node', () => {
-    const html = render({ initialTool: 'edit-time-weather', initialMode: 'weather' });
-    expect(html).toContain('data-retouch-form="weather"');
-    expect(html).toContain('data-retouch-run');
-    expect(html).toContain('data-make-node');
-    expect(html).not.toContain('All operations');
-  });
-
-  it('single-mode tools have no mode switch; Light Room points to the rig', () => {
-    const html = render({ initialTool: 'light-room' });
+  // R15 SH-2 (D5): the tab no longer opens inline run forms — each tool button MAKES the tool's node (its own panel
+  // has the form + Run). These replace the W9 form-markup checks (radiogroups, NB3/Retouch forms, Make a node).
+  it('R15: no inline forms, no Run button, no key use — every tool button is a node maker with a plain name', () => {
+    const html = render();
+    expect(html).not.toContain('data-edit-form');
+    expect(html).not.toContain('data-nb3-form');
+    expect(html).not.toContain('data-retouch-form');
+    expect(html).not.toContain('data-retouch-run');
     expect(html).not.toContain('role="radiogroup"');
-    expect(html).toContain('data-retouch-form="lighting"');
-    expect(html).toContain('light rig');
+    for (const t of EDIT_TOOLS) expect(html).toContain(`aria-label="Add ${t.label.replace('&', '&amp;')} card"`);
+    expect(html).toContain('Nothing runs from this tab');
   });
 
-  it('No background = NB3 edit pre-filled (transparent) under Cut out & background', () => {
-    const html = render({ initialTool: 'nb3-cutout', initialMode: 'remove' });
-    expect(html).toContain('data-nb3-form="edit"');
-    expect(html).toContain('Run No background');
-    expect(html).toMatch(/<option value="transparent" selected="">/);
+  it('R15: a tool click makes the wired node with the tool\'s first mode and opens it on Params (no paid call)', async () => {
+    const { spawnToolNode } = await import('@/components/workshop/edit/makeNode');
+    const spawn = vi.fn((_req: Record<string, unknown>) => 'new-1');
+    const setParam = vi.fn();
+    const openInspectorTab = vi.fn();
+    const select = vi.fn();
+    const nb3Run = vi.fn();
+    const retouchVariant = vi.fn();
+    Object.assign(state, { spawnLinkedNode: spawn, setParam, openInspectorTab, select, nb3Run, retouchVariant });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      for (const t of EDIT_TOOLS) {
+        spawn.mockClear(); setParam.mockClear(); openInspectorTab.mockClear();
+        const made = await spawnToolNode(node, t.id);
+        expect(made, t.id).toMatchObject({ id: 'new-1' });
+        expect(spawn, t.id).toHaveBeenCalledTimes(1);
+        expect(spawn.mock.calls[0][0], t.id).toMatchObject({ type: t.id, sourceId: 'n1', sourceSide: 'out' });
+        const mp = t.modes[0].modeParam;
+        if (mp) expect(setParam, t.id).toHaveBeenCalledWith('new-1', mp.id, mp.value);
+        expect(openInspectorTab, t.id).toHaveBeenCalledWith('new-1', 'params');
+      }
+      expect(await spawnToolNode(node, 'no-such-tool')).toEqual({ error: expect.stringMatching(/no-such-tool/) });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(nb3Run).not.toHaveBeenCalled();
+      expect(retouchVariant).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

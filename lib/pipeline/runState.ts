@@ -151,6 +151,12 @@ export function cardModel(node: Pick<PipelineNode, 'type' | 'params'>): CardMode
     const tts = typeof node.params?.ttsModel === 'string' && node.params.ttsModel ? node.params.ttsModel : DEFAULT_TTS_MODEL;
     return cardModelFor(tts, TTS_MODELS.find((m) => m.id === tts)?.label.replace(/ \(.*\)$/, ''));
   }
+  // R15 CS-1: the Sheet runner sends `params.model` when set (a Generate model id or an API id) — name THAT model.
+  if (node.type === 'character-sheet-gen' && typeof node.params?.model === 'string' && node.params.model.trim()) {
+    const id = node.params.model.trim();
+    const known = GENERATE_MODELS[id as GenerateModel];
+    return known ? cardModelFor(known.apiModel, known.label) : cardModelFor(id);
+  }
   if (exec === 'nb3') return cardModelFor(GENERATE_MODELS.nb3.apiModel);
   if (exec === 'banana-text') return cardModelFor(TEXT_MODEL.apiModel);
   if (exec === 'banana-image' || exec === 'banana-image-edit' || exec === 'expand') return cardModelFor(GENERATE_MODELS.nb2.apiModel);
@@ -290,6 +296,66 @@ export function modelReadiness(state: RunState, hasKey: boolean, provenModel: bo
   return provenModel ? 'ready' : 'unchecked';
 }
 
+// ── Card subtitle for cards without a card Run (R15 CR-1 / CS-1 / D2 / D6) ──────────────────────────────────
+
+export interface CardSubtitle {
+  /** What the subtitle line reads (short). */
+  text: string;
+  /** The full sentence (hover title + screen readers). */
+  title: string;
+  tone: 'plain' | 'busy' | 'warn' | 'bad' | 'fallback';
+}
+
+/**
+ * The subtitle of a card that has no Run button on its face (`cardRun: false`). It names the model the card calls
+ * (or the card's own subtitle when it calls none) and — because the button is gone — carries the run STATUS that
+ * the button used to show: running, set up first, model unavailable, last run failed, fallback model. Never a price
+ * (that lives in the toolbar Run selection and the inspector, D6).
+ */
+export function cardSubtitle(ctx: {
+  base: string;
+  state: RunState;
+  model?: CardModel;
+  /** The model that really answered the newest version when it is not the one asked for (answeredBy). */
+  answered?: CardModel;
+  blocker?: string;
+  error?: string;
+  progress?: number;
+}): CardSubtitle {
+  const { model, answered } = ctx;
+  const named = model ? (answered ? `${answered.short} (fallback)` : model.short) : ctx.base;
+  const sentence = model
+    ? answered
+      ? `${answered.short} (fallback — the card asks for ${model.short}) · ${answered.provider.label}`
+      : `${model.short} · ${model.provider.label}`
+    : ctx.base;
+  const where = 'Run it from the toolbar (Run selection) — the price and the confirm are there.';
+  switch (ctx.state) {
+    case 'running': {
+      const pct = typeof ctx.progress === 'number' ? ` ${Math.round(ctx.progress * 100)}%` : '';
+      return { text: `Running${pct}… · ${named}`, title: `Running${pct} on ${sentence}`, tone: 'busy' };
+    }
+    case 'needs-setup':
+      return { text: `Set up first: ${ctx.blocker ?? 'open the inspector'}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
+    case 'failed:model':
+      return {
+        text: `Model unavailable · ${model?.short ?? named}`,
+        title: `The model is not available to your key${ctx.error ? `: ${ctx.error}` : ''} — choose another model in the inspector`,
+        tone: 'bad',
+      };
+    case 'failed:other':
+      return { text: `Last run failed · ${named}`, title: `Last run failed${ctx.error ? `: ${ctx.error}` : ''} · ${sentence}. ${where}`, tone: 'bad' };
+    default:
+      return { text: named, title: model ? `Runs on ${sentence}. ${where}` : sentence, tone: answered ? 'fallback' : 'plain' };
+  }
+}
+
+/** "1 version" / "3 versions" / "No versions yet" — the visible meaning of the versions badge (R15 CS-1). */
+export function versionsLabel(count: number): string {
+  if (count <= 0) return 'No versions yet';
+  return `${count} version${count === 1 ? '' : 's'}`;
+}
+
 export type RunTone = 'neutral' | 'run' | 'busy' | 'done' | 'warn' | 'bad';
 
 export interface RunButtonView {
@@ -326,4 +392,62 @@ export function runButtonView(state: RunState, ctx: { quickRun: boolean; blocker
         : `Open the inspector to run${on}${ctx.usdLabel ? ` · ${ctx.usdLabel}` : ''} (the price and the confirm are there)`,
     };
   }
+}
+
+// ── R15 FIX ADV-13: History labels that say WHAT changed on a card ──────────────────────────────────────────────────
+// The store's describeEdit said only "Edited Character Sheet" (any param) / "Updated Character" (any version change),
+// so a free re-run read like an edit and two Save-to edits read the same. Pure; the store calls it (proposal FACE-1).
+
+const sameParam = (a: unknown, b: unknown) => a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Params drawn by a node's own panel (not in its def): Sheet / Generate save fields. */
+const PANEL_PARAM_LABELS: Record<string, string> = { nameTemplate: 'file name', saveTo: 'save to', folder: 'folder', format: 'format', model: 'model' };
+/** Short readable value for a label (strings / numbers / booleans ≤ 40 chars), else ''. */
+function shortValue(v: unknown): string {
+  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (typeof v !== 'string') return '';
+  const t = v.replace(/\s+/g, ' ').trim();
+  return t.length > 0 && t.length <= 40 ? t : '';
+}
+
+/**
+ * Label of ONE card's change (prev → node), or null when neither its params nor its versions changed.
+ * Params: "Set Character Sheet file name to “Mara_{v}”" (one field, short value), "Changed Character Sheet save to,
+ * folder" (several), "Cleared …" (emptied). Versions: "Ran Character — new version" (a version added in front),
+ * "Picked version 2 of Character Sheet", "Removed a version of …".
+ */
+export function cardEditLabel(prev: PipelineNode, node: PipelineNode): string | null {
+  const title = node.title || PIPELINE_NODE_DEFS[node.type]?.title || 'card';
+  if (prev.params !== node.params) {
+    const a = (prev.params ?? {}) as Record<string, unknown>;
+    const b = (node.params ?? {}) as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !sameParam(a[k], b[k]));
+    const defs = (PIPELINE_NODE_DEFS[node.type]?.params ?? []) as { id: string; label?: string }[];
+    const lower = (l?: string) => (l && !/^[A-Z]{2}/.test(l) ? l.charAt(0).toLowerCase() + l.slice(1) : l);
+    const named = keys.map((k) => ({ k, label: lower(defs.find((p) => p.id === k)?.label ?? PANEL_PARAM_LABELS[k]) })).filter((x): x is { k: string; label: string } => !!x.label);
+    if (named.length === 1) {
+      const { k, label } = named[0];
+      const empty = b[k] === undefined || b[k] === '' || b[k] === null;
+      if (empty) return `Cleared ${title} ${label}`;
+      const v = shortValue(b[k]);
+      return v ? `Set ${title} ${label} to “${v}”` : `Changed ${title} ${label}`;
+    }
+    if (named.length > 1) return `Changed ${title} ${named.slice(0, 3).map((x) => x.label).join(', ')}${named.length > 3 ? '…' : ''}`;
+    if (keys.length) return `Edited ${title}`;
+  }
+  if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) {
+    const known = new Set(prev.variants.map((v) => v.id));
+    const fresh = node.variants.filter((v) => !known.has(v.id)).length;
+    if (fresh > 0) return fresh === 1 ? `Ran ${title} — new version` : `Ran ${title} — ${fresh} new versions`;
+    if (node.variants.length < prev.variants.length) {
+      const gone = prev.variants.length - node.variants.length;
+      return gone === 1 ? `Removed a version of ${title}` : `Removed ${gone} versions of ${title}`;
+    }
+    if (prev.activeVariantId !== node.activeVariantId) {
+      const i = node.variants.findIndex((v) => v.id === node.activeVariantId);
+      return i >= 0 ? `Picked version ${node.variants.length - i} of ${title}` : `Picked another version of ${title}`;
+    }
+    return `Updated ${title}`;
+  }
+  return null;
 }

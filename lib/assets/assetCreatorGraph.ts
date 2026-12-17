@@ -15,6 +15,7 @@ import {
 } from '@/lib/bible';
 import { wrapYaw, type CameraShot } from '@/lib/camera/shots';
 import { classifyFile } from '@/lib/import/importKinds';
+import { nextCharacterName } from '@/lib/bible/names';
 
 export type AssetKind = 'character' | 'object' | 'place' | 'action';
 
@@ -836,11 +837,34 @@ export function identityLockOf(marks: string): string[] {
 
 const lookIdAt = (i: number) => `look-${String.fromCharCode(97 + (i % 26))}`;
 
+/** How an unnamed asset is named: `existing` = names it must differ from, `seed` overrides the content seed. */
+export interface AssetNaming { existing?: readonly string[]; seed?: number }
+
+/** FNV-1a of what the user described: the same description always gets the same default name (bible save and
+ *  workshop insert agree without passing anything), two different ones usually differ. */
+function studioNameSeed(state: AssetCreatorData): number {
+  const text = JSON.stringify([state.prompt, state.sourceText, state.character, (state.refFiles ?? []).map((f) => f.url), state.heightCm, state.ages, state.looks]);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h;
+}
+
+/**
+ * R15 CH-6 (D9): the typed name, else — for a character — a generated first name (lib/bible/names.ts; never
+ * "New character"), else `New object` / `New place` / `New action`. Pure.
+ */
+export function defaultAssetName(state: AssetCreatorData, naming: AssetNaming = {}): string {
+  const typed = state.assetName.trim().slice(0, 60);
+  if (typed) return typed;
+  if (state.assetKind !== 'character') return `New ${state.assetKind}`;
+  return nextCharacterName(naming.existing ?? [], naming.seed ?? studioNameSeed(state));
+}
+
 /** The studio record as ONE Character Bible (no second data model: what the workshop card holds). Pure. */
-export function studioToBible(state: AssetCreatorData, extraRefUrls: string[] = []): CharacterBible {
+export function studioToBible(state: AssetCreatorData, extraRefUrls: string[] = [], naming: AssetNaming = {}): CharacterBible {
   const c = state.character;
   const bible = emptyBible();
-  bible.name = state.assetName.trim().slice(0, 60) || `New ${state.assetKind}`;
+  bible.name = defaultAssetName(state, naming);
   const lock = identityLockOf(c.distinguishingMarks);
   if (lock.length) bible.identityLock = lock;
   if (state.heightCm && state.heightCm > 0) bible.heightCm = Math.round(state.heightCm);
@@ -980,12 +1004,12 @@ export type HasInput = (type: string, port: string) => boolean;
  */
 export function compileAssetCreatorToBlueprint(
   state: AssetCreatorData,
-  opts: { extraRefUrls?: string[]; hasInput?: HasInput; now?: number } = {},
+  opts: { extraRefUrls?: string[]; hasInput?: HasInput; now?: number; naming?: AssetNaming } = {},
 ): Blueprint {
   const now = opts.now ?? Date.now();
   const nodes: BlueprintNode[] = [];
   const connections: BlueprintConnection[] = [];
-  const name = state.assetName.trim() || `New ${state.assetKind}`;
+  const name = defaultAssetName(state, opts.naming);
   const compiledPrompt = compileAssetPrompt(state);
   const hasInput = opts.hasInput ?? (() => false);
 
@@ -993,7 +1017,7 @@ export function compileAssetCreatorToBlueprint(
   nodes.push({ id: styleId, moduleId: 'style-dna', x: 40, y: 420, parameters: styleDnaParams(state) });
 
   if (state.assetKind === 'character') {
-    const bible = studioToBible(state, opts.extraRefUrls);
+    const bible = studioToBible(state, opts.extraRefUrls, opts.naming);
     const charId = 'ac-character';
     nodes.push({
       id: charId, moduleId: BIBLE_NODE_TYPE, x: 40, y: 80, title: bible.name,

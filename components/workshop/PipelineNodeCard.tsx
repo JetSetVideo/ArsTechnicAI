@@ -21,7 +21,14 @@ import {
 } from '@/lib/pipeline/nodeSizing';
 import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
-import { ADD_SLOT_PORT_ID, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import { ADD_SLOT_PORT_ID, collapsesPorts, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import {
+  answeredBy, cardModel, cardSubtitle, deriveRunState, isModelUnreachable, modelFailureFor, modelFailuresVersion,
+  subscribeModelFailures, versionsLabel,
+} from '@/lib/pipeline/runState';
+import { cardRuns } from '@/lib/pipeline/runQuote';
+import { runnerOptions } from '@/lib/pipeline/runners';
+import { faceFitSize, faceNeedsFit, fitWithoutOverlap, nudgeNeighbours, type Rect } from '@/lib/pipeline/cardFit';
 import { AddSlotChooser, clickAddSlot, routeDroppedWire } from './prompt/addSlot';
 import promptStyles from './prompt/PromptComposition.module.css';
 import { PromptUnrolled } from './prompt/PromptText';
@@ -162,6 +169,41 @@ function importDisplayTitle(
   };
 }
 
+/** `:focus-visible` (keyboard focus) on browsers that know it; true elsewhere. */
+function safeFocusVisible(el: EventTarget | null): boolean {
+  try { return el instanceof Element && el.matches(':focus-visible'); } catch { return true; }
+}
+
+/**
+ * R15 CR-1 / CS-1 (D2, D6): the subtitle of a card with no card Run — the model it calls (with the fallback wording) or
+ * its own subtitle, plus the status the removed Run button used to show. No price here.
+ */
+function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: string; apiKey: string }) {
+  const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id)) || node.status === 'running';
+  const blocker = usePipelineStore((st) => runnerOptions(node.type).blocker?.(node, st.nodes, st.edges));
+  React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  const runs = cardRuns(node);
+  const model = runs ? cardModel(node) : undefined;
+  const failure = modelFailureFor(node.id);
+  const state = deriveRunState({
+    runs, running, status: node.status, error: node.error, failure, blockers: blocker ? [blocker] : [],
+    hasOutput: node.variants.length > 0, model: model?.apiModel, unreachable: isModelUnreachable(model?.apiModel, apiKey),
+  });
+  const sub = cardSubtitle({
+    base, state, model, answered: state === 'done' ? answeredBy(node, model) : undefined, blocker,
+    error: failure?.message ?? node.error, progress: typeof node.progress === 'number' ? node.progress : undefined,
+  });
+  return (
+    <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title}
+      data-card-subtitle={state} data-card-subtitle-model={model?.apiModel}>
+      {sub.text}
+      {/* R15 FIX (user report): a card with no model has title === text — the hidden copy made the header read
+          "Character Bible — look, references, voice — Character Bible — …". Add only what the visible text lacks. */}
+      {sub.title && sub.title !== sub.text && <span className="sr-only">{` — ${sub.title}`}</span>}
+    </div>
+  );
+}
+
 export interface WireHint {
   nodeId: string;
   portId: string;
@@ -241,6 +283,13 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const [resizing, setResizing] = React.useState(false);
   const [hasOverflow, setHasOverflow] = React.useState(false);
   const [peekVariantId, setPeekVariantId] = React.useState<string | null>(null);
+  // R15 PT-1: a collapsePorts card unrolls its folded inputs while hovered or while focus is inside it.
+  const [hovered, setHovered] = React.useState(false);
+  const [focusWithin, setFocusWithin] = React.useState(false);
+  // R15 CR-1 / CH-1: no Run on the card face (Character, Sheet) → no footer; a registered face fills the body.
+  const panelEntry = nodePanelFor(node.type);
+  const noCardRun = panelEntry?.cardRun === false;
+  const faceCard = noCardRun && !!panelEntry?.Card;
 
   // R12 P1: the Prompt card has the writing face of the former Write Script card (@tag chips, Unroll).
   const isScriptNode = node.type === 'prompt';
@@ -272,6 +321,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const measureOverflow = useCallback(() => {
     const root = cardRef.current;
     if (!root) { setHasOverflow(false); return; }
+    // R15 A11: a face card fits its FACE (not its hero picture) — offer ⤢ only while the face is cut.
+    if (faceCard) { setHasOverflow(faceNeedsFit({ w: size.w, h: size.h })); return; }
     if (isScriptNode) {
       const box = root.querySelector<HTMLElement>('[role="textbox"]');
       if (!box) { setHasOverflow(false); return; }
@@ -295,7 +346,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       }
     }
     setHasOverflow(false);
-  }, [isScriptNode, active?.image, active?.text, size.w, size.h]);
+  }, [isScriptNode, faceCard, active?.image, active?.text, size.w, size.h]);
 
   useEffect(() => {
     measureOverflow();
@@ -316,6 +367,24 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     }
     const store = usePipelineStore.getState();
     const root = cardRef.current;
+    /** R15 A11: every fit stops before the neighbouring cards (never grows over them). */
+    const fitRect = (w: number, h: number) => {
+      const fresh = usePipelineStore.getState();
+      const others: Rect[] = fresh.nodes.filter((n) => n.id !== node.id).map((n) => ({ ...nodePosition(n), ...nodeSize(n) }));
+      const r = fitWithoutOverlap({ x: pos.x, y: pos.y, w: size.w, h: size.h }, { w, h }, others, minNodeSize(node));
+      return { x: r.x, y: r.y, width: r.w, height: r.h };
+    };
+    if (faceCard) {
+      // The face gets its full size (a clamped fit still cut its text); the cards in the way are nudged right / down in
+      // the same undo step (both writes land inside one 160 ms undo group).
+      const want = faceFitSize(size, minNodeSize(node));
+      const fitted = { x: pos.x, y: pos.y, w: want.w, h: want.h };
+      const others = store.nodes.filter((n) => n.id !== node.id).map((n) => ({ id: n.id, ...nodePosition(n), ...nodeSize(n) }));
+      const moves = nudgeNeighbours({ x: pos.x, y: pos.y, w: size.w, h: size.h }, fitted, others);
+      store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: want.w, height: want.h });
+      if (moves.length) usePipelineStore.getState().moveNodes(Object.fromEntries(moves.map((m) => [m.id, { x: m.x, y: m.y }])));
+      return;
+    }
     const hasScriptContent = isScriptNode && (scriptRawText.trim().length > 0 || scriptParents.length > 0);
     const hasImageContent = !isScriptNode && !!active?.image;
     const hasTextContent = !isScriptNode && !active?.image && !!active?.text?.trim();
@@ -345,7 +414,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           imageNaturalW,
           imageNaturalH,
         });
-        store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: opt.w, height: opt.h });
+        store.setNodeRect(node.id, fitRect(opt.w, opt.h));
         return;
       }
     }
@@ -369,7 +438,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const min = minNodeSize(node);
     const targetW = Math.min(440, opt.w);
     // Frame 1: apply target width so browser reflows screenplay lines accurately.
-    store.setNodeRect(node.id, { x: pos.x, y: pos.y, width: targetW, height: opt.h });
+    const first = fitRect(targetW, opt.h);
+    store.setNodeRect(node.id, first);
 
     // Frame 2: measure true intrinsic post-reflow content height (without flex stretch bias)
     // and settle exact snug card height (coalesces into 1 Undo step).
@@ -390,11 +460,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       liveEl.style.height = prevHeight;
       const exactH = Math.min(820, Math.max(min.h, chromeH + intrinsicH + 8));
       if (Math.abs(exactH - liveRoot.clientHeight) > 1) {
-        usePipelineStore.getState().setNodeRect(node.id, { x: pos.x, y: pos.y, width: targetW, height: exactH });
+        usePipelineStore.getState().setNodeRect(node.id, fitRect(first.width, exactH));
       }
       requestAnimationFrame(() => measureOverflow());
     });
-  }, [isScriptNode, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, measureOverflow]);
+  }, [isScriptNode, faceCard, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, size.w, size.h, measureOverflow]);
 
   useEffect(() => {
     const onFit = (ev: Event) => {
@@ -755,7 +825,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     ? importDisplayTitle(node, active, def.title)
     : { title: displayTitle(node), subtitle: def.subtitle };
   const ports = nodePorts(node);
-  const inRows = inputRows(node, wiredInputIds(node.id, edges), wire?.picking ? { side: wire.side, type: wire.type } : null);
+  // R15 PT-1: hover / focus unrolls the folded inputs BELOW the at-rest rows (wire ends and card height never move).
+  const collapse = !folded && collapsesPorts(node.type);
+  const inRows = inputRows(node, wiredInputIds(node.id, edges), wire?.picking ? { side: wire.side, type: wire.type } : null,
+    { unrolled: collapse && (hovered || focusWithin) });
   /** Roving tab stop over inputs (rows) then outputs (R12 fix A1). */
   const portTabStop = Math.min(portFocus, inRows.length + ports.outputs.length - 1);
   const cardTitle = displayTitle(node);
@@ -776,7 +849,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         node.status === 'error' ? styles.nodeError : '',
         dragging || resizing ? styles.dragging : '',
         folded ? styles.nodeFolded : '',
+        noCardRun ? styles.nodeNoRun : '',
+        faceCard ? styles.nodeFaceCard : '',
       ].join(' ')}
+      data-ports-unrolled={collapse ? (hovered || focusWithin ? 'true' : 'false') : undefined}
+      onPointerEnter={collapse ? () => setHovered(true) : undefined}
+      onPointerLeave={collapse ? () => setHovered(false) : undefined}
+      // Keyboard focus only (a mouse press focuses the card too — that must not pin the unrolled rows open).
+      onFocus={collapse ? (e) => { if (safeFocusVisible(e.target)) setFocusWithin(true); } : undefined}
+      onBlur={collapse ? (e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false);
+      } : undefined}
       style={{
         left: fold ? LANE_PAD_X + fold.shiftX : pos.x,
         top: fold ? fold.top : pos.y + shiftY,
@@ -936,7 +1019,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               <span className={styles.nodeIcon}>{nodeIcon(def.icon)}</span>
               <div className={styles.nodeTitleBox}>
                 <div className={styles.nodeTitle}>{importLabels.title}</div>
-                <div className={styles.nodeSubtitle}>{importLabels.subtitle}</div>
+                {noCardRun
+                  ? <NoRunSubtitle node={node} base={importLabels.subtitle} apiKey={apiKey} />
+                  : <div className={styles.nodeSubtitle}>{importLabels.subtitle}</div>}
               </div>
               {canFanStack && (
                 <button
@@ -1023,9 +1108,28 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </div>
               )}
               {(() => { const Face = folded ? undefined : nodePanelFor(node.type)?.Card; return Face ? <Face node={node} active={active} /> : null; })()}
+              {/* R15 CS-1 / CH-1: no footer on cards without a card Run — the versions badge sits inside the picture / face,
+                  with its meaning written out ("1 version"). */}
+              {noCardRun && !picture && !folded && (
+                <button
+                  type="button"
+                  data-deck
+                  data-preview-badge
+                  // R15 FIX ADV-05: with 2+ pictured versions the version strip ("1/2 · name · This one | All") fills the
+                  // preview's bottom edge — the badge moves to the top-right corner so it never covers the switch.
+                  className={`${styles.previewBadge} ${node.variants.filter((v) => v.image).length > 1 ? styles.previewBadgeTop : ''}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
+                  title={`${versionsLabel(node.variants.length)} — open Layers & versions in the inspector`}
+                  aria-label={`${versionsLabel(node.variants.length)} — open Layers & versions`}
+                >
+                  <Layers size={12} aria-hidden />
+                  {versionsLabel(node.variants.length)}
+                </button>
+              )}
             </div>
 
-            {!picture && (
+            {!picture && !noCardRun && (
               <div className={styles.nodeFooter}>
                 {/* R12 R1: run-state button + provider/model chip (flow/CardRunButton.tsx, lib/pipeline/runState.ts). */}
                 {/* R13 DF8: a Film is free and immediate — Play/Export live on its face, no Run here. */}
@@ -1087,10 +1191,15 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   data-port-type="any"
                   role="button"
                   tabIndex={i === portTabStop ? 0 : -1}
-                  aria-label={`Add an input to ${cardTitle}`}
-                  className={`${styles.port} ${styles.portIn} ${promptStyles.addSlot} ${wire?.picking && wire.side === 'out' && wire.nodeId !== node.id ? styles.portReady : ''}`}
+                  data-add-slot-count={collapse ? row.hidden.length : undefined}
+                  aria-label={collapse
+                    ? `${row.hidden.length} more input${row.hidden.length === 1 ? '' : 's'} of ${cardTitle}: ${row.hidden.map((p) => p.label).join(', ')}`
+                    : `Add an input to ${cardTitle}`}
+                  className={`${styles.port} ${styles.portIn} ${promptStyles.addSlot} ${collapse ? styles.addSlotCount : ''} ${wire?.picking && wire.side === 'out' && wire.nodeId !== node.id ? styles.portReady : ''}`}
                   style={{ top: PORT_TOP + i * PORT_SPACING - 6 }}
-                  title={`Add input — free: ${row.free.map((p) => p.label).join(', ')}. Drop a wire here or click to choose.`}
+                  title={collapse
+                    ? `${row.hidden.length} more input${row.hidden.length === 1 ? '' : 's'}: ${row.hidden.map((p) => p.label).join(', ')} — shown below while the pointer is on the card. Drop a wire here or click to choose.`
+                    : `Add input — free: ${row.free.map((p) => p.label).join(', ')}. Drop a wire here or click to choose.`}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => { event.stopPropagation(); clickAddSlot(node.id, row.free); }}
                   onKeyDown={(event) => {
@@ -1098,7 +1207,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     portKeyDown(event, 'in', ADD_SLOT_PORT_ID, 'any', '+ input');
                   }}
                 >
-                  <span className={styles.portLabel}>+ input</span>
+                  {collapse && <span className={styles.addSlotNumber} aria-hidden>{row.label}</span>}
+                  <span className={styles.portLabel}>{collapse ? `${row.label} input${row.hidden.length === 1 ? '' : 's'}` : row.label}</span>
                 </div>
                 <AddSlotChooser nodeId={node.id} top={PORT_TOP + i * PORT_SPACING + 10} />
               </React.Fragment>
@@ -1121,7 +1231,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 ['--port-color' as string]: PORT_COLORS[port.type] ?? '#8a8aa2',
               }}
               role="button"
-              tabIndex={i === portTabStop ? 0 : -1}
+              // R15 PT-1: unrolled rows are extra Tab stops after the card's roving stop, so Tab reaches them.
+              tabIndex={i === portTabStop || (collapse && row.revealed) ? 0 : -1}
               aria-label={`${port.label} input of ${cardTitle}`}
               title={`${port.label} (${port.type}${port.multi ? ', multi' : ''}) — drag or click to connect an output (Enter from the keyboard)`}
               onKeyDown={(event) => portKeyDown(event, 'in', port.id, port.type, port.label)}

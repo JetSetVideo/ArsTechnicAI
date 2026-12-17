@@ -43,8 +43,8 @@ import { LIGHT_ROOM_VARIANT_CAP } from '@/lib/pipeline/runners/lightRoom';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
-import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, quoteRun, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
-import { modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
+import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, nodeRunEstimate, quoteRun, RAN_KEY_META, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
+import { cardEditLabel, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, pendingRun } from '@/lib/pipeline/runners/generate';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
 import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
@@ -63,6 +63,7 @@ import { installFilmSync } from '@/lib/pipeline/filmSync';
 // R14 lane CORE — Character Bible (docs/r14-assets/CONTRACT.md §3)
 import { BIBLE_NODE_TYPE, STYLE_DNA_TYPE, addRefs, addVoices, approveHero, bibleOf, negativeText, styleFromNode, withBible, type CharacterBible, type NewRef, type NewVoice } from '@/lib/bible';
 import { installBibleSync } from '@/lib/pipeline/bibleSync';
+import { installCharacterNames } from '@/components/workshop/cast/characterNames';
 import { withCharacterVersion } from '@/lib/pipeline/characterRefs';
 
 export { nodeSize };
@@ -340,7 +341,7 @@ interface PipelineState {
    * `needs-confirm` when the total is over the project limit and `approvedUsd` (the total the user confirmed) does
    * not cover it, skips done + unchanged nodes, and does nothing while any node runs (`busy`).
    */
-  runAll: (apiKey: string, opts?: { approvedUsd?: number; only?: readonly string[] }) => Promise<RunAllOutcome>;
+  runAll: (apiKey: string, opts?: { approvedUsd?: number; only?: readonly string[]; again?: boolean }) => Promise<RunAllOutcome>;
   stopRun: () => void;
   /** Drops errors left by retired Gemini ids so the node can be run again. */
   clearRetiredModelErrors: () => void;
@@ -429,10 +430,34 @@ const BATCHABLE_EXECUTIONS = new Set(['banana-image', 'banana-image-edit', 'nb3'
 export type RunAllOutcome =
   | { status: 'busy' }
   | { status: 'needs-confirm'; quote: RunQuote }
-  | { status: 'ran'; quote: RunQuote };
+  | { status: 'ran'; quote: RunQuote; /** R15 FIX BRK-01: cards not run because their price grew past the approval. */ priceGrew?: string[] };
 
 /** Node ids whose runNode call is in flight (covers the batch loop, which does not mark runningNodeIds). */
 const ACTIVE_RUNS = new Set<string>();
+
+/**
+ * R15 FIX (BRK-01): what Run pipeline approved for each paid card it is running (its quoted share). runNode re-prices
+ * the card right before it is sent — at the start and again right before a runner gets the card — and refuses when
+ * the card now costs more than its share (+5 %, approvalCovers): params changed mid-run (6 sheets instead of 1),
+ * more upstream pictures… Generate has its own batch approval (approveGenerateRun).
+ */
+const RUN_APPROVALS = new Map<string, number>();
+export const PRICE_GREW = 'Not run: the price grew';
+function priceGrewRefusal(id: string, nodes: PipelineNode[], edges: PipelineEdge[]): string | null {
+  const approved = RUN_APPROVALS.get(id);
+  const node = nodes.find((n) => n.id === id);
+  if (approved === undefined || !node || node.type === 'generate') return null;
+  const now = nodeRunEstimate(node, nodes, edges).usd;
+  if (approvalCovers(approved, now)) return null;
+  return `${PRICE_GREW} from ≈ $${approved.toFixed(2)} to ≈ $${now.toFixed(2)} after you confirmed — nothing was sent. Run it again to see and approve the new price.`;
+}
+
+/**
+ * R15 FIX (ADV-01): how the last runner call of a card ended. A warning raised BEFORE the first output is advice
+ * ("No hero master approved…"): the run is complete and the card is up to date. A warning after an output (a refused
+ * save, "N more not run") or a Stop leaves it not up to date — but a re-run on the same inputs still pays again.
+ */
+const RUN_OUTCOME = new Map<string, { clean: boolean; error?: string }>();
 /** `pick` sentinel: "the guarded outer call, no version picked" (behaves like no pick). */
 const GUARDED: Record<string, string> = Object.freeze({}) as Record<string, string>;
 
@@ -619,11 +644,11 @@ function describeEdit(before: UndoEntry, after: PipelineState): string {
     }
     if (prev.width !== node.width || prev.height !== node.height) return `Resized ${node.title}`;
     if (prev.x !== node.x || prev.y !== node.y || prev.slot !== node.slot) return `Moved ${node.title}`;
-    if (prev.params !== node.params) return `Edited ${node.title}`;
+    if (prev.params !== node.params) return cardEditLabel(prev, node) ?? `Edited ${node.title}`;
     if (prev.variants !== node.variants && node.variants[0]?.meta?.exported && node.variants[0] !== prev.variants[0]) return `Exported ${node.title} to ${String(node.variants[0].meta.name ?? 'MP4')}`;
     // R13 FIX DF5: a Film run re-versions its cut.
     if (node.type === FILM_TYPE && prev.variants !== node.variants && node.variants[0] !== prev.variants[0]) return `Updated the ${node.title} timeline`;
-    if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) return `Updated ${node.title}`;
+    if (prev.variants !== node.variants || prev.activeVariantId !== node.activeVariantId) return cardEditLabel(prev, node) ?? `Updated ${node.title}`;
   }
   if (before.collapsedStages !== after.collapsedStages) return 'Folded a stage';
   return 'Edited the pipeline';
@@ -2077,6 +2102,8 @@ export const usePipelineStore = create<PipelineState>()(
           const startState = get();
           const startNode = startState.nodes.find((n) => n.id === id);
           const runKey = startNode ? nodeFingerprint(startNode, startState.nodes, startState.edges) : undefined;
+          const frontBefore = startNode?.variants[0]?.id;
+          RUN_OUTCOME.delete(id);
           try {
             await get().runNode(id, apiKey, GUARDED);
           } finally {
@@ -2085,13 +2112,19 @@ export const usePipelineStore = create<PipelineState>()(
             // (Generate stamps its own batch keys per saved item — lib/pipeline/runners/generate.ts.)
             const after = get().nodes.find((n) => n.id === id);
             // R13 FIX DF5: a Film is up to date by its layout key (meta.filmKey) — no stamp, no extra undo step.
-            if (runKey && after && after.type !== 'generate' && after.type !== FILM_TYPE && after.status === 'done' && !after.error && after.variants.length) {
+            const outcome = RUN_OUTCOME.get(id);
+            RUN_OUTCOME.delete(id);
+            // R15 FIX ADV-01: advice-only warnings (raised before any output) do not block freshness.
+            const clean = !after?.error || (!!outcome?.clean && after.error === outcome.error);
+            // …and any run that made a new version is stamped `ranKey`, so re-paying the same inputs is always confirmed.
+            const made = !!after?.variants.length && after.variants[0].id !== frontBefore;
+            if (runKey && after && after.type !== 'generate' && after.type !== FILM_TYPE && after.status === 'done' && after.variants.length && (clean || made)) {
               // R12 L3: an AI writing Prompt rewrites its own text — stamp what it reads AFTER the run, or it would
               // never be up to date (Run pipeline would write it again every time).
               const stamp = isAiWritingPrompt(after) ? nodeFingerprint(after, get().nodes, get().edges) : runKey;
               set((st) => ({ nodes: st.nodes.map((n) => (n.id !== id ? n : {
                 ...n,
-                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), [RUN_KEY_META]: stamp } }, ...n.variants.slice(1)],
+                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), ...(clean ? { [RUN_KEY_META]: stamp } : {}), [RAN_KEY_META]: stamp } }, ...n.variants.slice(1)],
               })) }));
             }
           }
@@ -2101,6 +2134,9 @@ export const usePipelineStore = create<PipelineState>()(
         const state = get();
         const node = state.nodes.find((n) => n.id === id);
         if (!node) return;
+        // R15 FIX BRK-01: a card Run pipeline approved is re-priced before anything is sent.
+        const grew = fresh ? priceGrewRefusal(id, state.nodes, state.edges) : null;
+        if (grew) { set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? { ...n, status: 'error', error: grew, progress: undefined } : n)) })); return; }
         const def = PIPELINE_NODE_DEFS[node.type];
         if (!def) return;
 
@@ -2201,12 +2237,19 @@ export const usePipelineStore = create<PipelineState>()(
               }
             }
             let warning: string | undefined;
+            let made = 0;
+            let afterOutput = false;
+            // R15 FIX BRK-01: re-price right before the runner reads the card (params may have changed while the
+            // pictures were fetched); the runner gets exactly the card that was priced.
+            const runState = get();
+            const grewNow = priceGrewRefusal(id, runState.nodes, runState.edges);
+            if (grewNow) throw new Error(grewNow);
             await runner({
-              warn: (message) => { warning = warning ? `${warning} · ${message}` : message; },
+              warn: (message) => { if (made > 0) afterOutput = true; warning = warning ? `${warning} · ${message}` : message; },
               allPictures,
               inputs,
-              graph: { nodes: get().nodes, edges: get().edges },
-              node: get().nodes.find((n) => n.id === id) ?? node,
+              graph: { nodes: runState.nodes, edges: runState.edges },
+              node: runState.nodes.find((n) => n.id === id) ?? node,
               apiKey,
               pictures,
               texts,
@@ -2216,12 +2259,14 @@ export const usePipelineStore = create<PipelineState>()(
                   meta: { ...(v.meta ?? {}), ...(from?.length ? { from } : {}) },
                 });
                 if (added.image) set({ lastCookedNodeId: id });
+                made += 1;
                 return added;
               },
               progress: (p) => mark({ progress: Math.max(0, Math.min(1, p)) }),
               stopped: () => (stopHit ||= consumeExpandStop(id)),
             });
             mark({ status: 'done', progress: undefined, error: warning });
+            RUN_OUTCOME.set(id, { clean: !afterOutput && !stopHit, error: warning });
           } catch (err) {
             // R12 LK1/LK9: any runner's model failure (NB3 cards, AI writing Prompts…) turns the card into Fix model,
             // and the key remembers the models it could not reach.
@@ -2493,9 +2538,15 @@ export const usePipelineStore = create<PipelineState>()(
         // Price the WHOLE run first (J-critic D2): every paid node's plan, batch-multiplied; done + unchanged skipped.
         // R12 FIX: blocked cards (loop, model out of reach, set up first) are listed in the quote and never sent.
         const modelBlock = (n: PipelineNode) => (modelBlocked(n, apiKey) ? 'model unavailable to your key' : undefined);
-        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock });
+        // R15 RP-1 (D1): `again` = the user asked to run done + unchanged cards again; a paid re-run needs approval.
+        const again = opts?.again === true;
+        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock, again });
         if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         set({ isRunning: true });
+        // R15 FIX BRK-01: cards refused because their price grew past the approval, and everything downstream of them
+        // (their inputs did not change as approved) — never sent.
+        const halted = new Set<string>();
+        const grewTitles: string[] = [];
         try {
           // Topological layers (ties: stage order, slot); each layer's independent nodes run concurrently.
           for (const layer of quote.order) {
@@ -2506,19 +2557,35 @@ export const usePipelineStore = create<PipelineState>()(
               const now = get();
               const node = now.nodes.find((n) => n.id === id);
               if (!node) return;
+              if (now.edges.some((e) => e.to === id && halted.has(e.from))) { halted.add(id); return; }
               if (node.type === 'generate') {
                 // Re-check now that upstream ran: an unchanged, complete batch is not paid again.
                 const plan = generatePlan(node, runInputsFromGraph(id, now.nodes, now.edges), { project, hasKey: !!apiKey, graph: { nodes: now.nodes, edges: now.edges } });
-                if (pendingRun(node, plan, 'all').upToDate) return;
+                if (!q.again && pendingRun(node, plan, 'all').upToDate) return;
                 // The quoted price is the approval: the runner refuses a batch that grew past it.
                 approveGenerateRun(id, 'all', q.usd);
-              } else if (q.paid && isUpToDate(node, now.nodes, now.edges)) {
+              } else if (q.paid && !q.again && isUpToDate(node, now.nodes, now.edges)) {
                 return;
               }
-              await get().runNode(id, apiKey);
+              // R15 FIX BRK-01: every other paid card is approved for its quoted share; runNode re-prices it before sending.
+              if (q.paid && node.type !== 'generate') RUN_APPROVALS.set(id, q.usd);
+              try {
+                await get().runNode(id, apiKey);
+              } finally {
+                RUN_APPROVALS.delete(id);
+              }
+              const after = get().nodes.find((n) => n.id === id);
+              if (after?.error?.startsWith(PRICE_GREW)) { halted.add(id); grewTitles.push(after.title); }
             }));
           }
-          return { status: 'ran', quote };
+          if (grewTitles.length) {
+            useToastStore.getState().addToast({
+              type: 'warning', duration: 8000,
+              title: `Not run: ${grewTitles.length === 1 ? `${grewTitles[0]} costs` : `${grewTitles.length} cards cost`} more than you approved`,
+              message: `${grewTitles.join(', ')} changed after you confirmed — nothing was sent for ${grewTitles.length === 1 ? 'it' : 'them'} or the cards after. Press Run again to see the new price.`,
+            });
+          }
+          return { status: 'ran', quote, ...(grewTitles.length ? { priceGrew: grewTitles } : {}) };
         } finally {
           set({ isRunning: false });
         }
@@ -2877,3 +2944,7 @@ installFilmSync(usePipelineStore, { warn: (message) => console.warn(message) });
 // R14 lane CORE: Imports wired into a Character's `refs` / `voice` inputs ⇔ the bible's wired references / voice
 // samples, same tick = same undo step; never on load (lib/pipeline/bibleSync.ts).
 installBibleSync(usePipelineStore, { newId: uuidv4, warn: (message) => console.warn(message) });
+
+// R15 lane CAST (CH-6, D9): every Character added without a name gets a distinct generated one, same tick = same
+// undo step as the add; never on load / undo (components/workshop/cast/characterNames.ts).
+installCharacterNames(usePipelineStore, { newId: uuidv4 });

@@ -4,7 +4,7 @@
 .edit { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 
 .empty,
-.note { margin: 4px 0; font-size: 0.64rem; line-height: 1.45; color: #8d8da6; }
+.note { margin: 4px 0; font-size: 0.7rem; line-height: 1.45; color: #8d8da6; }
 .note b { color: #c9c9dc; font-weight: 600; }
 
 .group { margin: 4px 0 2px; min-width: 0; }
@@ -42,7 +42,7 @@
 .back:focus-visible,
 .mode:focus-visible { outline: 2px solid var(--stage-color, #8b8bff); outline-offset: 1px; }
 .toolName {
-  font-size: 0.62rem;
+  font-size: 0.7rem;
   font-weight: 600;
   line-height: 1.2;
   text-align: center;
@@ -85,3 +85,6 @@
 
 .form { min-width: 0; }
 .form textarea, .form input, .form select { max-width: 100%; box-sizing: border-box; }
+
+/* R15 SH-2: a refused "make a node" (no picture output). */
+.error { margin: 4px 0; font-size: 0.7rem; line-height: 1.4; color: #ffb4b4; }

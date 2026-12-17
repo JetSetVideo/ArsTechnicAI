@@ -28,8 +28,6 @@ import styles from './AuthoringPanels.module.css';
 import { registerCardNote, registerNodePanel, type NodePanelProps } from './registry';
 import { AiModelFixNote, useModelFixFocus } from './GenerateRunState';
 import { modelFailureOf } from '@/lib/pipeline/runState';
-// W10 fix (lane reuse): the Character panel/card registers itself here until nodePanels/index.ts lists it.
-import './CharacterPanel';
 
 function frontOf(node: PipelineNode): NodeVariant | undefined {
   return node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];

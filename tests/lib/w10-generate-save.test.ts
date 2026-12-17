@@ -121,10 +121,14 @@ describe('POST /api/pipeline/save-output', () => {
     expect(await fs.readFile(path.join(lib, sidecars[0]), 'utf8')).toContain('proj-hdr');
   });
 
-  it('405 on GET, 400 on a bad kind', async () => {
+  // R15 FIX ADV-02: GET now reads back an other-folder save (?file=); without a file it is a 400, other verbs 405.
+  it('405 on PUT, 400 on GET without a file, 400 on a bad kind', async () => {
     const g = mockRes();
-    await handleSaveOutput({ method: 'GET', headers: {} } as never, g, owner);
+    await handleSaveOutput({ method: 'PUT', headers: {} } as never, g, owner);
     expect(g.statusCode).toBe(405);
+    const g2 = mockRes();
+    await handleSaveOutput({ method: 'GET', headers: {}, query: {} } as never, g2, owner);
+    expect(g2.statusCode).toBe(400);
     const b = mockRes();
     await handleSaveOutput({ method: 'POST', headers: {}, body: { kind: 'video', stem: 'x' } } as never, b, owner);
     expect(b.statusCode).toBe(400);

@@ -82,7 +82,11 @@ describe('ADVOCATE-14 — the Sheet says which style it sends', () => {
     expect(ids).not.toContain('colorNotes');
     expect(ids).not.toContain('styleStrength');
     expect(PIPELINE_NODE_DEFS['character-sheet-gen'].params.find((p) => p.id === 'artStyle')?.label).toBe('Art style (if no Style DNA)');
-    expect(src('components/workshop/nodePanels/StyleDnaPanel.tsx')).toMatch(/registerNodePanel\(CHARACTER_SHEET_TYPE, \{ Panel: SheetSourcesPanel/);
+    // R15 SH-1: the sources block is now the top of the Sheet's own panel (SheetPanel.tsx, replaceForm), re-exported
+    // from StyleDnaPanel.tsx so loading that module still registers it.
+    expect(src('components/workshop/nodePanels/SheetPanel.tsx')).toMatch(/<SheetSourcesPanel node=\{node\}/);
+    expect(src('components/workshop/nodePanels/SheetPanel.tsx')).toMatch(/registerNodePanel\(CHARACTER_SHEET_TYPE, \{ Panel: SheetPanel, replaceForm: true/);
+    expect(src('components/workshop/nodePanels/StyleDnaPanel.tsx')).toMatch(/export \{ SheetSourcesPanel, SheetPanel \} from '\.\/SheetPanel'/);
   });
 });
 

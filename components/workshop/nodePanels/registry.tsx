@@ -24,11 +24,22 @@ export interface NodePanelEntry {
   /** W10 (lane import): drawn INSIDE the card's preview box as its last child (position it absolutely) — kind
    *  chips, counts, badges, a drop zone. Not drawn on folded cards. */
   Card?: React.ComponentType<{ node: PipelineNode; active?: NodeVariant }>;
+  /** R15 (CR-1): false = the card shows NO Run button and no price chip (the toolbar Run selection / pipeline runs it,
+   *  priced + confirmed there). The card keeps its status (needs setup / failed model) via its subtitle. */
+  cardRun?: false;
 }
 
 const PANELS = new Map<string, NodePanelEntry>();
+const OWNERS = new Map<string, string>();
 
-export function registerNodePanel(type: string, entry: NodePanelEntry): void {
+/** One panel per card type. `owner` names the registering module so a second registrar is reported (R15 CH-4:
+ *  a hot-reloaded legacy panel silently replaced the Character Bible panel). */
+export function registerNodePanel(type: string, entry: NodePanelEntry, owner?: string): void {
+  const prev = OWNERS.get(type);
+  if (owner && prev && prev !== owner && typeof console !== 'undefined') {
+    console.warn(`[nodePanels] ${type} panel registered by ${owner} replaces the one from ${prev} — only one module may register it.`);
+  }
+  if (owner) OWNERS.set(type, owner);
   PANELS.set(type, entry);
 }
 
