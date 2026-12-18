@@ -16,7 +16,8 @@
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
-import { generatePlan, runInputsFromGraph, runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
+import { runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
+import { planFromGraph } from '@/lib/pipeline/planCache';
 import { confirmLimit, hashKey, pendingRun } from '@/lib/pipeline/runners/generate';
 import { estimatePlanUsd, isNb3PlannedType, MASK_PARAMS, planNb3Node } from '@/lib/nb3/nodeOps';
 import { estimateUsd } from '@/lib/nb3/estimate';
@@ -424,8 +425,8 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
       } else if (inTarget && !inTarget.has(id)) {
         q.action = 'skip'; q.why = OUTSIDE_TARGET;
       } else if (node.type === 'generate') {
-        const inputs = runInputsFromGraph(id, nodes, edges);
-        const plan = generatePlan(node, inputs, { project: ctx.project, hasKey: ctx.hasKey, graph: { nodes, edges } });
+        // R16 PERF-02 (P-RUN-1/2): the same plan object the card face built (planCache; never what is paid).
+        const plan = planFromGraph(node, nodes, edges, { project: ctx.project, hasKey: ctx.hasKey });
         const pending = pendingRun(node, plan, 'all');
         if (pending.upToDate && again && plan.ok) {
           // R15 RP-1: the whole batch again (the runner starts a fresh batch for an up-to-date one).

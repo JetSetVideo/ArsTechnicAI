@@ -40,6 +40,7 @@ import { selectionMessage } from '@/lib/pipeline/selectionAnnounce';
 import { knownStage } from '@/lib/pipeline/stageGuard';
 import { displayTitle } from '@/lib/pipeline/nodeDisplay';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { useKeyModels } from '@/lib/ai/keyModels';
 import styles from './WorkshopFlow.module.css';
 import wireStyles from './flow/WireGesture.module.css';
 
@@ -68,6 +69,8 @@ export const WorkshopFlow: React.FC = () => {
   const settings = useSettingsStore((s) => s.settings);
   const currentProject = useUserStore((s) => s.currentProject);
   const apiKey = settings.aiProvider.apiKeys?.GOOGLE_IMAGEN || settings.aiProvider.apiKey || '';
+  // R16 H2: free ListModels probe (cached per key hash) + makes `newGenerateModel()` read this key.
+  useKeyModels(apiKey);
   const stageColor = useCallback(
     (stage: PipelineStageId) => settings.appearance?.stageLaneColors?.[stage] || STAGES[knownStage(stage)].color,
     [settings.appearance?.stageLaneColors],

@@ -30,7 +30,14 @@ export function writePrompt(nodeId: string, patch: { text?: string; negative?: s
   const listsText = patch.listsText ?? (typeof node.params.listsText === 'string' ? node.params.listsText : formatLists(cur.lists));
   const lists = patch.listsText !== undefined ? parseLists(patch.listsText) : cur.lists;
   const variables = portVariables(text, negative, lists);
-  st.retypeNode(nodeId, { text, negative, lists, listsText, variables });
+  // R16 PERF (integrate): the working version is updated in the SAME store write as the params (it was a 2nd write,
+  // which rebuilt every downstream Generate plan twice per keystroke). Same rule as below: only a hand-written front.
+  const before = frontOf(node);
+  const sameFront = !!before && before.text === text && before.meta?.negative === negative && sameLists(before.meta?.lists as Record<string, string[]> ?? {}, lists);
+  const inPlace = !!before && !isWrittenOutput(before) && !sameFront;
+  st.retypeNode(nodeId, { text, negative, lists, listsText, variables }, inPlace
+    ? (n) => ({ ...n, variants: n.variants.map((v) => (v.id === before!.id ? { ...v, text, meta: { ...(v.meta ?? {}), negative, lists }, updatedAt: Date.now() } : v)) })
+    : undefined);
   const after = usePipelineStore.getState().nodes.find((n) => n.id === nodeId);
   if (!after) return;
   const front = frontOf(after);

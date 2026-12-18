@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { STAGES } from '@/lib/pipeline/catalog';
+import { cardFamilies } from '@/lib/pipeline/typeFamily';
 import { promptBrief, TAG_INPUT_PORT, tagCandidates, tagSourceText, taggedIds, type TagCandidate } from '@/lib/pipeline/promptTags';
 import { countWords, expandTagsTree, summarizeScriptSnippet, tagTreeText, type ParentScriptInfo, type TagSource } from '@/lib/pipeline/scriptComposition';
 import { edgesInto, nodeIndex } from '@/lib/pipeline/planCache';
@@ -62,7 +62,7 @@ export function parentScriptsOf(nodeId: string, nodes: readonly PipelineNode[], 
       text: expandedParent,
       wordCount: countWords(expandedParent),
       preview: summarizeScriptSnippet(expandedParent, 120),
-      color: STAGES[src.stage]?.color,
+      color: cardFamilies(src).color,
     });
   }
 

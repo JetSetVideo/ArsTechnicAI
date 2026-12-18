@@ -18,7 +18,8 @@ import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
-import { generatePlan, runInputsFromGraph, TEXT_PRESETS, type GeneratePlan } from '@/lib/pipeline/generatePlan';
+import { runInputsFromGraph, TEXT_PRESETS, type GeneratePlan } from '@/lib/pipeline/generatePlan';
+import { planFromGraph } from '@/lib/pipeline/planCache';
 import { AddInputChips, GenerateInputList, radioStep, RequestSummary } from '../prompt/GenerateInputList';
 import { planBlockers, saveFolderProblem } from '@/lib/pipeline/runners/generate';
 import { NAME_TOKENS, outputLine } from '@/lib/files/outputName';
@@ -123,7 +124,8 @@ function usePlan(node: PipelineNode, apiKey: string | undefined): { plan: Genera
   const edges = usePipelineStore((st) => st.edges);
   const project = useUserStore((st) => st.currentProject?.name);
   const inputs = useMemo(() => runInputsFromGraph(node.id, nodes, edges), [node.id, nodes, edges]);
-  const plan = useMemo(() => generatePlan(node, inputs, { project, hasKey: !!apiKey, graph: { nodes, edges } }), [node, inputs, project, apiKey, nodes, edges]);
+  // R16 PERF-05 (P-PANEL-1): the same plan object as the card face/toolbar while this card's inputs are unchanged.
+  const plan = planFromGraph(node, nodes, edges, { project, hasKey: !!apiKey });
   return { plan, inputs };
 }
 

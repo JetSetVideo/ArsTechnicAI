@@ -49,8 +49,9 @@ export function CanvasToolbar(props: Props) {
       <AddNodeMenu stageColor={props.stageColor} laneStages={props.laneStages} onAddNode={props.onAddNode} />
       <RunTargetButton apiKey={props.apiKey} nodeCount={props.nodeCount} selectedIds={props.selectedIds} />
       {isRunning && (
-        <button type="button" className={styles.tbtn} onClick={() => usePipelineStore.getState().stopRun()}>
-          <Square size={13} /> Stop
+        <button type="button" className={styles.tbtn} data-run-stop aria-label="Stop the run" title="Stop the run (nothing more is sent)"
+          onClick={() => usePipelineStore.getState().stopRun()}>
+          <Square size={13} aria-hidden="true" /> Stop
         </button>
       )}
       {!props.apiKey && (

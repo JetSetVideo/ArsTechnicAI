@@ -41,10 +41,11 @@ export function edgesInto(edges: readonly PipelineEdge[]): Map<string, PipelineE
  * What a card's plan can read, as identities: its own params/title, then breadth-first over every wire INTO it and into
  * its ancestors (Prompt variables, @tags, Style DNA and Character inputs live one or more levels up).
  */
-export function planDeps(node: Pick<PipelineNode, 'id' | 'title' | 'params'>, nodes: readonly PipelineNode[], edges: readonly PipelineEdge[], extra = ''): unknown[] {
+export function planDeps(node: Pick<PipelineNode, 'id' | 'title' | 'params'> & { variants?: PipelineNode['variants'] }, nodes: readonly PipelineNode[], edges: readonly PipelineEdge[], extra = ''): unknown[] {
   const byId = nodeIndex(nodes);
   const into = edgesInto(edges);
-  const deps: unknown[] = [extra, nodes.length, node.params, node.title];
+  // R16 CARD P4: the plan's `{v}` name preview counts this card's own versions.
+  const deps: unknown[] = [extra, nodes.length, node.params, node.title, node.variants];
   const seen = new Set<string>([node.id]);
   const queue = [node.id];
   for (let q = 0; q < queue.length; q += 1) {

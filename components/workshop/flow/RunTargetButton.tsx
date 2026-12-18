@@ -155,6 +155,18 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     else if (wasRunAll.current) { wasRunAll.current = false; if (watch.current && usePipelineStore.getState().runningNodeIds.length > 0) watch.current.stopped = true; }
   }, [isRunning]);
 
+  // R16 A11Y-01 (RUN proposal): a toolbar run that starts with focus on Run (or on a dialog that hands it back to
+  // Run) moves focus to Stop — the one useful key while it runs. The end of the run gives it back to Run (above).
+  useEffect(() => {
+    if (!isRunning || typeof document === 'undefined') return;
+    const t = setTimeout(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || a === runRef.current) document.querySelector<HTMLElement>('[data-run-stop]')?.focus({ preventScroll: true });
+    }, 0);
+    return () => clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runRef is stable
+  }, [isRunning]);
+
   const selection = quote.target !== null;
   const selectedCount = selection ? selectedIds.filter((id) => quote.nodes[id]).length : 0;
   const upstreamCount = selection ? quote.target!.length - selectedCount : 0;

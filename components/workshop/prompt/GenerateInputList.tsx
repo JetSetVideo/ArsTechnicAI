@@ -232,7 +232,7 @@ export const GenerateInputList: React.FC<Props> = ({ node, inputs, plan, sketchF
               {v?.image && <div className={gs.inputThumb} data-gen-input-thumb><img src={v.image} alt="" /></div>}
               <div className={gs.inputBody}>
                 <div className={`${gs.inputHead} ${styles.inputHeadRow}`}>
-                  <span className={styles.portDot} style={{ background: typeColor(port?.type) }} aria-hidden />
+                  <span className={styles.portDot} data-family={familyOf(port?.type)} style={{ background: typeColor(port?.type) }} aria-hidden />
                   <b className={styles.portLabel}>{port?.label ?? i.port}</b> ·
                   <button type="button" className={`${styles.sourceBtn} ${styles.sourceBtnClip}`} data-gen-input-source
                     title={`${i.source.title} — select this card on the canvas`}

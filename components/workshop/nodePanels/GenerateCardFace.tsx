@@ -26,15 +26,23 @@ export { requestGenerateField, subscribeGenerateField, currentGenerateField, typ
 //    panel read); the face model is memoised per plan object, so drags/selection never rebuild it. ──
 
 const faceByPlan = new WeakMap<object, { params: unknown; model: FaceModel }>();
+/** R16 PERF-01 (P-CARD-2): the last face per card, so equal words keep the same object across plans. */
+const lastFace = new Map<string, { json: string; model: FaceModel }>();
 
 function useFaceModel(node: PipelineNode): FaceModel {
   const project = useUserStore((st) => st.currentProject?.name) ?? '';
+  React.useEffect(() => () => { lastFace.delete(node.id); }, [node.id]);
   return usePipelineStore((st) => {
     const live = st.nodes.find((n) => n.id === node.id) ?? node;
     const plan = planFromGraph(live, st.nodes, st.edges, { project: project || undefined });
     const hit = faceByPlan.get(plan);
     if (hit && hit.params === live.params) return hit.model;
-    const model = faceModel(plan as unknown as FacePlan, live.params ?? {});
+    const fresh = faceModel(plan as unknown as FacePlan, live.params ?? {});
+    // R16 PERF-01: a keystroke upstream changes the plan, rarely the face — equal words keep the same object (no re-render).
+    const json = JSON.stringify(fresh);
+    const prev = lastFace.get(node.id);
+    const model = prev && prev.json === json ? prev.model : fresh;
+    if (model === fresh) lastFace.set(node.id, { json, model });
     faceByPlan.set(plan, { params: live.params, model });
     return model;
   });

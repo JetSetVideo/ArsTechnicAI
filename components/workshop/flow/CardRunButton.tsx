@@ -9,7 +9,7 @@
 import React, { useEffect, useSyncExternalStore } from 'react';
 import { AlertTriangle, Loader2, Play, RotateCcw, Settings2, Wrench } from 'lucide-react';
 import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
-import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
+import { planFromGraph } from '@/lib/pipeline/planCache';
 import { approveGenerateRun, needsConfirm, pendingRun, planBlockers } from '@/lib/pipeline/runners/generate';
 import { cardRuns, isAiWritingPrompt, nodeRunEstimate, projectLimit } from '@/lib/pipeline/runQuote';
 import {
@@ -53,7 +53,7 @@ function usePricing(node: PipelineNode, apiKey: string, paid: boolean, ownsRun: 
     if (hit && sameDeps(hit.deps, deps)) return hit;
     let next: Pricing;
     if (node.type === 'generate') {
-      const plan = generatePlan(node, runInputsFromGraph(node.id, st.nodes, st.edges), { project, hasKey: !!apiKey, graph: { nodes: st.nodes, edges: st.edges } });
+      const plan = planFromGraph(node, st.nodes, st.edges, { project, hasKey: !!apiKey });
       const blockers = planBlockers(plan, node.params);
       next = { deps, usd: pendingRun(node, plan, 'all').usd, blockers, quickRun: !blockers.length && !needsConfirm(plan, 'all', node.params, node) };
     } else if (paid) {
@@ -85,7 +85,8 @@ export const CardRunButton: React.FC<{ node: PipelineNode; apiKey: string }> = (
   const runs = cardRuns(node);
   const ownsRun = !!nodePanelFor(node.type)?.ownsRun && node.type !== 'generate';
   const model = runs ? cardModel(node) : undefined;
-  const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id)) || node.status === 'running';
+  // R16 STAB-02 (P-WIRE-3): only a run the store is really doing — an undone delete brings back `status: 'running'`.
+  const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
   const failure = modelFailureFor(node.id);
   const pricing = usePricing(node, apiKey, !!model, ownsRun);

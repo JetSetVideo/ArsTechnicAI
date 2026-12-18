@@ -15,6 +15,7 @@ import { BIBLE_NODE_TYPE } from '@/lib/bible/model';
 import { NODE_H, NODE_W, nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import { useToastStore } from '@/stores/toastStore';
 import { PORT_COLORS } from '../geometry';
+import { familyOf } from '@/lib/pipeline/typeFamily';
 import { usualInputsFirst } from '@/lib/pipeline/wireGesture';
 import { menuKeyStep } from '@/lib/pipeline/addMenuSearch';
 import { announce } from '../flow/canvasAnnouncer';
@@ -197,10 +198,10 @@ export function makerLabel(node: Pick<PipelineNode, 'type'>, port: Pick<Pipeline
 }
 
 const dot = (type: string) => (
-  <span className={styles.portDot} style={{ background: PORT_COLORS[type] ?? '#8a8aa2' }} aria-hidden />
+  <span className={styles.portDot} data-family={familyOf(type)} style={{ background: PORT_COLORS[type] ?? '#8a8aa2' }} aria-hidden />
 );
 const hollowDot = (type: string) => (
-  <span className={`${styles.portDot} ${styles.portDotHollow}`} style={{ borderColor: PORT_COLORS[type] ?? '#8a8aa2' }} aria-hidden />
+  <span className={`${styles.portDot} ${styles.portDotHollow}`} data-family={familyOf(type)} style={{ borderColor: PORT_COLORS[type] ?? '#8a8aa2' }} aria-hidden />
 );
 
 /** The connector body (no wire pending): Connected + Can add. */

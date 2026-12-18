@@ -332,6 +332,11 @@ export function cardSubtitle(ctx: {
   blocker?: string;
   error?: string;
   progress?: number;
+  /**
+   * R16 H3 (Generate only): "≈ $0.04" — the toolbar's own number ('' = nothing to pay). When set (even ''), the subtitle
+   * reads status · model · price; other cards never pass it (R15 D6: no price, model only).
+   */
+  price?: string;
 }): CardSubtitle {
   const { model, answered } = ctx;
   const named = model ? (answered ? `${answered.short} (fallback)` : model.short) : ctx.base;
@@ -347,6 +352,10 @@ export function cardSubtitle(ctx: {
       return { text: `Running${pct}… · ${named}`, title: `Running${pct} on ${sentence}`, tone: 'busy' };
     }
     case 'needs-setup':
+      // R16 H3 (Generate): the face already asks what is missing — the subtitle stays short so the model never clips.
+      if (ctx.price !== undefined) {
+        return { text: `Set up first · ${named}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
+      }
       return { text: `Set up first: ${ctx.blocker ?? 'open the inspector'}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
     case 'failed:model':
       return {
@@ -356,8 +365,14 @@ export function cardSubtitle(ctx: {
       };
     case 'failed:other':
       return { text: `Last run failed · ${named}`, title: `Last run failed${ctx.error ? `: ${ctx.error}` : ''} · ${sentence}. ${where}`, tone: 'bad' };
-    default:
-      return { text: named, title: model ? `Runs on ${sentence}. ${where}` : sentence, tone: answered ? 'fallback' : 'plain' };
+    default: {
+      if (ctx.price === undefined) return { text: named, title: model ? `Runs on ${sentence}. ${where}` : sentence, tone: answered ? 'fallback' : 'plain' };
+      // R16 H3: Generate = status · model · price. Something left to pay (new, changed or a stopped batch) = Ready + its
+      // price; "Done" only when the toolbar would have nothing to send.
+      const status = ctx.price || ctx.state !== 'done' ? 'Ready' : 'Done';
+      const priced = ctx.price ? ` · ${ctx.price}` : '';
+      return { text: `${status} · ${named}${priced}`, title: `${status} · runs on ${sentence}${priced}. ${where}`, tone: answered ? 'fallback' : 'plain' };
+    }
   }
 }
 

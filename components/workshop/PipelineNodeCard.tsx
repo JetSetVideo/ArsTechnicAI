@@ -29,6 +29,7 @@ import {
 } from '@/lib/pipeline/runState';
 import { cardRuns } from '@/lib/pipeline/runQuote';
 import { runnerOptions } from '@/lib/pipeline/runners';
+import { formatUsd } from '@/lib/usage/pricing';
 import {
   bindFitStore, clearFitMemory, faceFitSize, faceNeedsFit, fitChangesSomething, fitToggleView, fitWithoutOverlap, isCardFitted, markFitted,
   nudgeNeighbours, relabelFit, toggleCardFit, type Rect,
@@ -57,6 +58,7 @@ import { announce } from './flow/canvasAnnouncer';
 import { CardRunButton } from './flow/CardRunButton';
 import { FilmFooterNote } from './film/band/FilmCardFace';
 import { PORT_COLORS, PORT_TOP, PORT_SPACING } from './geometry';
+import { cardFamilies } from '@/lib/pipeline/typeFamily';
 import { LayerOverlay } from './LayerSystem';
 import { ScriptTagEditor } from './ScriptTagEditor';
 import { useParentScripts, useTagPicker } from './useParentScripts';
@@ -221,6 +223,8 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
   // R16 STAB-02 (P-WIRE-3): only a run the store is really doing counts — an undone delete brings back `status: 'running'`.
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const blocker = usePipelineStore((st) => runnerOptions(node.type).blocker?.(node, st.nodes, st.edges));
+  // R16 H3: Generate's subtitle = status · model · price (the toolbar's number, via the runner's estimate).
+  const usd = usePipelineStore((st) => (node.type === 'generate' ? runnerOptions(node.type).estimate?.(node, st.nodes, st.edges)?.usd ?? 0 : undefined));
   React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
   const runs = cardRuns(node);
   const model = runs ? cardModel(node) : undefined;
@@ -232,6 +236,7 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
   const sub = cardSubtitle({
     base, state, model, answered: state === 'done' ? answeredBy(node, model) : undefined, blocker,
     error: failure?.message ?? node.error, progress: typeof node.progress === 'number' ? node.progress : undefined,
+    price: usd === undefined ? undefined : usd > 0 ? `≈ ${formatUsd(usd)}` : '',
   });
   return (
     <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title !== sub.text ? sub.title : undefined}
@@ -1035,6 +1040,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       ref={cardRef}
       data-node
       data-node-id={node.id}
+      data-family={cardFamilies(node).accent}
       data-folded-card={folded ? '' : undefined}
       data-stack-open={stackOpen ? 'true' : undefined}
       className={[
@@ -1064,6 +1070,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         height: folded ? NODE_H : size.h,
         zIndex: fold ? foldCount - foldIndex! : (resizing || connectorOpen ? 50 : isSelected ? 20 : 10),
         ['--stage-color' as string]: stage.color,
+        ['--family-color' as string]: cardFamilies(node).color,
+        ['--family-gradient' as string]: cardFamilies(node).gradient,
         ['--fold-alpha' as string]: fold ? String(fold.alpha) : undefined,
       }}
       role="group"
@@ -1275,7 +1283,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 <div className={styles.previewText}>{active.text}</div>
               ) : node.status === 'error' ? (
                 <div className={styles.errorText}>{friendlyNodeError(node.error)}</div>
-              ) : (
+              ) : faceCard ? null : (
                 <div className={styles.previewEmpty}>
                   <ImageOff size={16} />
                   <span>

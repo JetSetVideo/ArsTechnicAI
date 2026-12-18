@@ -15,7 +15,8 @@
 import { registerRunner, type RunContext } from '@/lib/pipeline/runners';
 import { checkSaveTarget, needsSaveCheck, savedPictureUrl } from '@/lib/files/saveClient';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
-import { memoBatchKey, memoItemKey } from '@/lib/pipeline/planCache';
+import { memoBatchKey, memoItemKey, planFromGraph } from '@/lib/pipeline/planCache';
+import { noteModelOutcome } from '@/lib/ai/keyModels';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
 import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
@@ -229,11 +230,12 @@ export interface GenerateDeps {
 /** R16 STR-07: an answer that says the model does not exist / is not served — every later item fails the same way. */
 export const MODEL_GONE_RE = /not found|not supported|no longer available|is not available|unknown model|model .*does not exist/i;
 
-async function postJson(f: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}): Promise<any> {
+async function postJson(f: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}, model?: string): Promise<any> {
   const resp = await f(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const data = await resp.json().catch(() => ({}));
   // R12 R4: `code: 'model-unavailable'` answers become a ModelUnavailableError (the card shows "Fix model").
-  if (!resp.ok) throw apiErrorFrom(url, resp.status, data);
+  // R16 STR-07: the model rides along so a raw "not found" becomes a model failure that stops the batch.
+  if (!resp.ok) throw apiErrorFrom(url, resp.status, data, model);
   return data;
 }
 
@@ -350,7 +352,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
             ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
           },
           ...(baseData ? { image: baseData } : {}), ...(mask ? { mask } : {}), ...(refData.length ? { refs: refData } : {}),
-        });
+        }, {}, plan.call.model);
         fromUrl = r?.images?.[0]?.url;
         usedModel = r?.model ?? usedModel;
         if (!fromUrl) throw new Error('Nano Banana 3 returned no picture');
@@ -360,7 +362,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           kind: plan.call.kind, prompt: item.prompt, images: pics.map((p) => p.src), model: plan.call.model, apiKey: ctx.apiKey,
           ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
           ...(plan.call.imageSize ? { imageSize: plan.call.imageSize } : {}),
-        });
+        }, {}, plan.call.model);
         usedModel = r?.model ?? usedModel;
         // R16 SEC-03: the server may only fall back to a model at or below the quoted price — say which one made it.
         if (typeof r?.fellBackFrom === 'string' && !switchNote) switchNote = `Made with ${r.model}: ${r.fellBackFrom} is not available to your key (same price or less)`;
@@ -372,6 +374,9 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           if (!image) throw new Error('The model returned no picture');
         }
       }
+
+      // R16 H2: remember what worked for this key (a new card then defaults to a model known to work).
+      if (usedModel) noteModelOutcome(ctx.apiKey, usedModel, true);
 
       // Text: JSON fields, alt-text length.
       let format: string = item.ext;
@@ -438,7 +443,12 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       }
       // The model is out of reach for this key: every later run fails the same way (and costs the server ~10 tries).
       const failure = modelFailureOf(err);
-      if (failure) { noteModelFailure(node.id, failure, ctx.apiKey); break; }
+      if (failure) {
+        noteModelFailure(node.id, failure, ctx.apiKey);
+        failure.tried.forEach((m) => noteModelOutcome(ctx.apiKey, m, false));
+        if (items.length - done - 1 > 0) problems.push(`Stopped: the model is not available — ${items.length - done - 1} not run.`);
+        break;
+      }
       // A bad key or an exhausted quota fails every run the same way: stop instead of retrying 200 times.
       if (/api key|quota|rate limit|permission/i.test(message)) break;
       // R16 STR-07: any "model not found / not supported" answer (any route, with or without a code) stops the batch.
@@ -484,4 +494,21 @@ export function browserGenerateDeps(): GenerateDeps {
   };
 }
 
-registerRunner('generate', (ctx) => runGenerate(ctx, browserGenerateDeps()), { ownsBatch: true });
+/** R16 H3: the plan the card face already built (same project → same planCache entry, no second plan per key). */
+const facePlan = (node: Parameters<typeof planFromGraph>[0], nodes: Parameters<typeof planFromGraph>[1], edges: Parameters<typeof planFromGraph>[2]) =>
+  planFromGraph(node, nodes, edges, { project: useUserStore.getState().currentProject?.name || undefined });
+
+registerRunner('generate', (ctx) => runGenerate(ctx, browserGenerateDeps()), {
+  ownsBatch: true,
+  // R16 H3: the card subtitle says "Set up first: …" (short form) and the price the toolbar quotes. quoteRun keeps its
+  // own Generate branch first, so the toolbar quote is unchanged.
+  blocker: (node, nodes, edges) => {
+    const plan = facePlan(node, nodes, edges);
+    return plan.blockers.length ? (plan.blockerShort ?? plan.blockers[0]) : undefined;
+  },
+  estimate: (node, nodes, edges) => {
+    const plan = facePlan(node, nodes, edges);
+    const run = pendingRun(node, plan, 'all');
+    return run.upToDate ? { usd: 0, runs: 0 } : { usd: run.usd, runs: run.items.length };
+  },
+});

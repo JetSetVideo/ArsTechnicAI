@@ -16,6 +16,7 @@ import {
 import { textModelOf } from '@/lib/pipeline/bananaModels';
 import { planBlockers } from '@/lib/pipeline/runners/generate';
 import { usePipelineStore } from '@/stores/pipelineStore';
+import { useKeyModels } from '@/lib/ai/keyModels';
 import s from './GenerateRunState.module.css';
 
 export interface GenerateRunState {
@@ -64,8 +65,17 @@ export function useModelFixFocus(nodeId: string, rootRef: React.RefObject<HTMLEl
 /** PWR-7: option value → " — not available to your key" for models this key already failed on. */
 export function useModelOptionNotes(node: PipelineNode, apiKey?: string): (value: string) => string | undefined {
   useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
-  const choices = modelChoices(node, { failure: modelFailureFor(node.id), apiKey });
-  return (value) => (choices.find((c) => c.id === value)?.tried ? ' — not available to your key' : undefined);
+  // R16 H2 (MODEL P-M4): what the free probe / earlier runs know about the key.
+  const km = useKeyModels(apiKey);
+  const choices = modelChoices(node, { failure: modelFailureFor(node.id), apiKey, served: km.served, worked: km.worked });
+  return (value) => {
+    const c = choices.find((x) => x.id === value);
+    if (!c) return undefined;
+    if (c.tried) return ' — not available to your key';
+    if (c.worked) return ' · worked with your key';
+    if (c.listed === false) return ' · not listed for your key';
+    return c.listed ? ' · listed for your key' : undefined;
+  };
 }
 
 /**

@@ -307,7 +307,10 @@ describe('store — no junk versions, spec-only video nodes, RunContext.inputs',
       ]);
       expect(inputs[2].variant?.meta?.negative).toBe('text');
       expect(seen[0].texts.prompt).toBe('a cup on {bg}');
-      expect(seen[0].pictures.find((p) => p.port === 'sketch')?.src).toBe('data:image/png;base64,Q09NUA==');
+      // R16 PERF-06 (P-PARENT-1): an ownsBatch runner reads ctx.inputs — the store no longer flattens/fetches pictures
+      // for it; the port-specific picture is still there, on the wired version.
+      expect(seen[0].pictures.find((p) => p.port === 'sketch')?.src).toBeUndefined();
+      expect((inputs[1].variant?.meta?.ports as Record<string, string> | undefined)?.composite).toBe('data:image/png;base64,Q09NUA==');
     } finally {
       registerRunner('generate', original, { ownsBatch: true });
     }

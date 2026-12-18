@@ -28,7 +28,8 @@ import {
 import { applyGroup, applyUngroup, createLayer, compositeVariant, layerDirectives, pictureForGenerator, transformImage, type ImageTransformOptions } from '@/lib/pipeline/layers';
 import { useLogStore } from '@/stores/logStore';
 import { freeSpot } from '@/lib/pipeline/placement';
-import { clearExpandStop, consumeExpandStop, expandParamsFrom, listExpandSources, parseSourceLines, runExpandOne } from '@/lib/expand/client';
+import { clearExpandStop, consumeExpandStop, expandParamsFrom, listExpandSources, parseSourceLines, requestExpandStop, runExpandOne } from '@/lib/expand/client';
+import { newGenerateModel } from '@/lib/ai/keyModels';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
 import { runnerFor, runnerOptions, type RunInput, type UpstreamPicture } from '@/lib/pipeline/runners';
@@ -180,7 +181,11 @@ interface PipelineState {
    * toast "N links removed". Returns the number of dropped wires. setParam routes here for port-driving params
    * (Import `kind`, Generate `mode`, Prompt `variables`).
    */
-  retypeNode: (id: string, patch?: Record<string, unknown>) => number;
+  /**
+   * R16 PERF (integrate): `withNode` maps the card in the SAME write (a Prompt edit updates its working version with
+   * its params: one store write per keystroke instead of two, so every Generate card's plan is rebuilt once).
+   */
+  retypeNode: (id: string, patch?: Record<string, unknown>, withNode?: (node: PipelineNode) => PipelineNode) => number;
   moveNodeToSlot: (id: string, stage: PipelineStageId, slot: number) => void;
   setNodePosition: (id: string, x: number, y: number) => void;
   /**
@@ -600,6 +605,26 @@ let restoringUndo = false;
 const redoStack: { entry: UndoEntry; label: string }[] = [];
 
 /**
+ * R16 STAB-03: a Generate batch's versions = ONE undo step. `batchRun` → the history entry taken just before its first
+ * version (the step's baseline), the card and how many versions it added. Later versions of the run add no step:
+ * they are written into every newer snapshot too, so undoing an edit made DURING the run never drops a paid picture.
+ */
+const batchSteps = new Map<string, { entry: UndoEntry; nodeId: string; title: string; count: number; kind: 'picture' | 'text' }>();
+
+function batchStepLabel(step: { count: number; title: string; kind: 'picture' | 'text' }): string {
+  return `Generated ${step.count} ${step.kind}${step.count === 1 ? '' : 's'} with ${step.title}`;
+}
+
+/** Undone batch steps waiting on the redo stack (redo makes the step's new baseline its entry again). */
+const redoBatch = new WeakMap<object, { entry: UndoEntry }>();
+
+/** The batch step whose baseline is `entry` (undo of it removes the run's versions — the files stay in the Library). */
+function batchStepOf(entry: UndoEntry) {
+  for (const [run, step] of batchSteps) if (step.entry === entry) return { run, step };
+  return null;
+}
+
+/**
  * History / undo label of one edit (the user-facing word for a node is "card"). Group edits
  * (group, ungroup, rename, arrange, fold, fit, frame resize, header drag) are worded by
  * describeGroupEdit in lib/pipeline/groupHeader.ts; the rest is about cards, links and stages.
@@ -749,10 +774,18 @@ function rememberUndo(prev: PipelineState) {
   publishUndo();
 }
 
+/** R16 STAB-02: a snapshot taken mid-run says `status: 'running'`; only a run the store is really doing may say so. */
+function settleRunning(nodes: PipelineNode[]): PipelineNode[] {
+  const running = new Set(usePipelineStore.getState().runningNodeIds);
+  if (!nodes.some((n) => n.status === 'running' && !running.has(n.id))) return nodes;
+  return nodes.map((n) => (n.status === 'running' && !running.has(n.id) ? { ...n, status: 'idle', progress: undefined } : n));
+}
+
 function applyUndo(entry: UndoEntry) {
   restoringUndo = true;
   usePipelineStore.setState({
     ...entry,
+    nodes: settleRunning(entry.nodes),
     pendingEdge: null,
   });
   restoringUndo = false;
@@ -769,6 +802,7 @@ function resetUndo() {
   undoStack.length = 0;
   undoLabels.length = 0;
   redoStack.length = 0;
+  batchSteps.clear();
   publishUndo();
 }
 
@@ -949,6 +983,8 @@ export const usePipelineStore = create<PipelineState>()(
         if (!def) return null;
         const siblings = get().nodes.filter((n) => n.stage === def.stage);
         const params = defaultParams(def);
+        // R16 H2: a NEW Generate asks for the cheapest model the workshop key serves (free probe + run memory); unknown → nb2.
+        if (type === 'generate') params.model = newGenerateModel();
         const node: PipelineNode = {
           id: uuidv4(),
           type,
@@ -974,6 +1010,9 @@ export const usePipelineStore = create<PipelineState>()(
       removeNodes: (ids) => {
         const drop = new Set(ids);
         if (drop.size === 0) return;
+        // R16 STR-02/STAB-02 (SPEND P-SPEND-1): a deleted card stops its run before the next paid call (every runner
+        // checks ctx.stopped()); an Undo of the delete then shows it idle, not "Running…" (applyUndo).
+        for (const id of get().runningNodeIds) if (drop.has(id)) requestExpandStop(id);
         set((s) => {
           const kept = s.nodes.filter((node) => !drop.has(node.id));
           const laneNodes = new Map<string, typeof kept>();
@@ -1017,12 +1056,16 @@ export const usePipelineStore = create<PipelineState>()(
         }));
       },
 
-      retypeNode: (id, patch) => {
+      retypeNode: (id, patch, withNode) => {
         const state = get();
         const node = state.nodes.find((n) => n.id === id);
         if (!node) return 0;
-        const nodes = patch && Object.keys(patch).length
-          ? state.nodes.map((n) => (n.id === id ? { ...n, params: { ...n.params, ...patch } } : n))
+        const nodes = (patch && Object.keys(patch).length) || withNode
+          ? state.nodes.map((n) => {
+            if (n.id !== id) return n;
+            const next = patch && Object.keys(patch).length ? { ...n, params: { ...n.params, ...patch } } : n;
+            return withNode ? withNode(next) : next;
+          })
           : state.nodes;
         const { edges, dropped } = reconcileNodeEdges(nodes, state.edges, id);
         if (nodes === state.nodes && edges === state.edges) return 0;
@@ -1220,13 +1263,49 @@ export const usePipelineStore = create<PipelineState>()(
           updatedAt: now,
           version: variant.version ?? nextVersion,
         };
-        set((s) => ({
-          nodes: s.nodes.map((n) =>
-            n.id === nodeId
-              ? { ...n, variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
-              : n
-          ),
-        }));
+        const addTo = (n: PipelineNode): PipelineNode => (n.id === nodeId
+          ? { ...n, variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
+          : n);
+        // R16 STAB-03: a version from a running Generate batch joins that batch's ONE undo step.
+        const run = typeof v.meta?.batchRun === 'string' ? v.meta.batchRun : undefined;
+        if (run && node && get().runningNodeIds.includes(nodeId)) {
+          const step = batchSteps.get(run);
+          const at = step ? undoStack.indexOf(step.entry) : -1;
+          if (step && at >= 0) {
+            step.count += 1;
+            // Every snapshot NEWER than the batch's baseline gets the version too (edits made during the run).
+            const inject = (e: UndoEntry): UndoEntry => (e.nodes.some((n) => n.id === nodeId) ? { ...e, nodes: e.nodes.map(addTo) } : e);
+            for (let i = at + 1; i < undoStack.length; i += 1) {
+              const old = undoStack[i];
+              const next = inject(old);
+              if (next === old) continue;
+              undoStack[i] = next;
+              for (const other of batchSteps.values()) if (other.entry === old) other.entry = next;
+            }
+            if (undoGroup) undoGroup.baseline = inject(undoGroup.baseline);
+            for (const item of redoStack) item.entry = inject(item.entry);
+            undoLabels[at] = batchStepLabel(step);
+            restoringUndo = true; // no step of its own; autosave still sees it
+            try { set((s) => ({ nodes: s.nodes.map(addTo) })); } finally { restoringUndo = false; }
+            publishUndo();
+            return v;
+          }
+          // First version of the run: its own labelled step (any open edit group is closed first, never merged in).
+          if (undoGroup) { clearTimeout(undoGroup.timer); commitUndoGroup(); }
+          const baseline = undoEntryOf(get());
+          const fresh = { entry: baseline, nodeId, title: node.title || 'Generate', count: 1, kind: (v.image || !v.text ? 'picture' : 'text') as 'picture' | 'text' };
+          restoringUndo = true;
+          try { set((s) => ({ nodes: s.nodes.map(addTo) })); } finally { restoringUndo = false; }
+          redoStack.length = 0;
+          undoStack.push(baseline);
+          undoLabels.push(batchStepLabel(fresh));
+          if (undoStack.length > UNDO_LIMIT) { undoStack.shift(); undoLabels.shift(); }
+          batchSteps.set(run, fresh);
+          useLogStore.getState().log('workshop_edit', batchStepLabel(fresh), undefined, true);
+          publishUndo();
+          return v;
+        }
+        set((s) => ({ nodes: s.nodes.map(addTo) }));
         return v;
       },
 
@@ -1732,7 +1811,8 @@ export const usePipelineStore = create<PipelineState>()(
         // W10: a new Import / Generate takes the kind / mode that makes its port fit the wire (null = cannot fit).
         const fitParams = paramsToFit(type, newPortId, sourceSide === 'out' ? 'in' : 'out', sourcePort.type);
         if (!fitParams) return null;
-        const startParams = { ...defaultParams(def), ...fitParams };
+        // R16 H2: same default-from-the-key for a Generate spawned off a wire (fitParams never sets a model).
+        const startParams = { ...defaultParams(def), ...(type === 'generate' ? { model: newGenerateModel() } : {}), ...fitParams };
         const newPort = findPort({ type, params: startParams }, newPortId, sourceSide === 'out' ? 'in' : 'out');
         if (!newPort) return null;
 
@@ -2233,7 +2313,8 @@ export const usePipelineStore = create<PipelineState>()(
               // W10: a node with several picture outputs (Sketch `composite`) sends the one this wire leaves from.
               const portSrc = portPicture(v, e.fromPort);
               // R13: a Film reads the graph, never pixels — no flattening/fetching of every wired picture.
-              const picture = node.type === FILM_TYPE ? undefined
+              // R16 PERF-06 (P-PARENT-1): an ownsBatch runner (Generate) reads ctx.inputs and fetches each item's picture itself.
+              const picture = node.type === FILM_TYPE || runnerOptions(node.type).ownsBatch ? undefined
                 : await pictureForGenerator(v && portSrc !== v.image ? { ...v, image: portSrc, layers: undefined } : v);
               if (picture && v) {
                 pictures.push({
@@ -2635,14 +2716,28 @@ export const usePipelineStore = create<PipelineState>()(
         redoStack.push({ entry: current, label });
         noteReturned();
         applyUndo(entry);
+        // R16 STAB-03: undoing a batch removes its versions from the card, never the paid files — say so.
+        const batch = batchStepOf(entry);
+        if (batch) {
+          redoBatch.set(redoStack[redoStack.length - 1], batch.step);
+          const { count, kind } = batch.step;
+          useToastStore.getState().info(
+            `Undid: ${label}`,
+            `The ${count === 1 ? kind : `${count} ${kind}s`} stay${count === 1 ? 's' : ''} in the Library (nothing is deleted). Redo puts ${count === 1 ? 'it' : 'them'} back on the card; running it again would pay again.`,
+          );
+        }
       },
 
       redo: () => {
         const next = redoStack.pop();
         if (!next) return;
         if (undoGroup) commitUndoGroup();
-        undoStack.push(undoEntryOf(get()));
+        const base = undoEntryOf(get());
+        undoStack.push(base);
         undoLabels.push(next.label);
+        // R16 STAB-03: a redone batch is the same batch step again (its Undo says the files stay in the Library).
+        const batch = redoBatch.get(next);
+        if (batch) batch.entry = base;
         if (undoStack.length > UNDO_LIMIT) { undoStack.shift(); undoLabels.shift(); }
         // The History list mirrors the stacks: Redo re-applies the original line instead of adding one.
         useLogStore.getState().markLatestRestored();
