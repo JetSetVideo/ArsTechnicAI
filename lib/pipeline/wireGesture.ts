@@ -203,6 +203,22 @@ const USUAL_INPUT: Readonly<Record<string, readonly string[]>> = {
   text: ['prompt'],
 };
 
+/** R16 GN-1: usual inputs of a wire type, most common first ([] when none is usual). */
+export function usualInputIds(wireType: string): readonly string[] {
+  return USUAL_INPUT[wireType] ?? [];
+}
+
+/**
+ * R16 GN-1: wire types that land STRAIGHT on their usual input when the card has it free — a picture dropped
+ * anywhere on Generate is a Pictures wire (Subject first); the user switches its role afterwards in one click. The
+ * other compatible inputs (Sketch, Picture + notes) are never offered as an equal drop target beside it.
+ */
+const DIRECT_TO_USUAL: ReadonlySet<string> = new Set(['image', 'image-set']);
+
+export function landsOnUsualInput(wireType: string): boolean {
+  return DIRECT_TO_USUAL.has(wireType);
+}
+
 export function usualInputsFirst<P extends { id: string }>(ports: readonly P[], wireType: string): P[] {
   const usual = USUAL_INPUT[wireType] ?? [];
   const rank = (port: P) => {

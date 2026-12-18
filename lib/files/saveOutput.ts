@@ -10,6 +10,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
@@ -26,6 +27,105 @@ export { checkSaveFolder, isBlockedFolder } from './saveFolder';
 
 /** Server folder guard: the old expand blocklist + ~/Library, /private, dot-folders (lib/files/saveFolder.ts). */
 const offLimits = (folder: string): boolean => isSystemPath(folder) || isBlockedFolder(folder, os.homedir());
+
+// ── R16 SEC-04/05: real paths, not typed paths ───────────────────────────────
+// The typed path is only half the story: `/Volumes/Macintosh HD` links to `/`, a folder can be a symlink into
+// ~/Library… Every server decision runs again on the REAL path: the deepest existing ancestor is resolved with
+// realpath and the part that does not exist yet is appended. macOS shows /tmp as /private/tmp: that one alias is
+// mapped back (typed /tmp is allowed, typed /private is not).
+function macAlias(real: string): string {
+  return real === '/private/tmp' || real.startsWith('/private/tmp/') ? real.slice('/private'.length) : real;
+}
+
+/** The real path of `abs` (existing part resolved, missing tail kept), or null when nothing on the way resolves. */
+export async function realPathOf(abs: string): Promise<string | null> {
+  let cur = path.resolve(abs);
+  const tail: string[] = [];
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      const real = await fs.realpath(cur);
+      return macAlias(tail.length ? path.join(real, ...tail.reverse()) : real);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return null;
+      tail.push(path.basename(cur));
+      cur = up;
+    }
+  }
+  return null;
+}
+
+/** Throws when the folder's REAL location is a system / blocked folder (typed path already checked). */
+export async function assertRealFolder(folder: string): Promise<string> {
+  const real = await realPathOf(folder);
+  const home = await fs.realpath(os.homedir()).catch(() => os.homedir());
+  if (!real || isSystemPath(real) || isBlockedFolder(real, home)) throw new SaveOutputError('System folders are off limits');
+  return real;
+}
+
+/**
+ * R16 SEC-07: can this process write there? The folder itself when it exists, else the nearest existing parent
+ * (the save creates the rest). Throws a plain sentence; nothing is written.
+ */
+export async function assertWritableFolder(folder: string): Promise<void> {
+  let cur = path.resolve(folder);
+  for (let i = 0; i < 64; i += 1) {
+    const st = await fs.stat(cur).catch(() => null);
+    if (st) {
+      if (!st.isDirectory()) throw new SaveOutputError(`Save to: “${cur}” is a file, not a folder. Nothing was sent.`);
+      try { await fs.access(cur, fsConstants.W_OK); } catch {
+        throw new SaveOutputError(`Save to: no permission to write in “${cur}”. Pick another folder. Nothing was sent.`, 403);
+      }
+      return;
+    }
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+  throw new SaveOutputError(`Save to: “${folder}” cannot be reached. Nothing was sent.`);
+}
+
+// ── R16 SEC-05: the preview only shows files this app saved ─────────────────
+// Every picture written outside the library is recorded (real path) in .ars-data/saved-outputs.jsonl; GET ?file=
+// serves a file only when it is listed, is a plain file (no symlink) and starts with real picture bytes.
+// Under vitest the list stays in memory unless ARS_DATA_DIR is set (no writes into the repo's .ars-data).
+const SAVED = new Set<string>();
+let savedLoaded = false;
+function savedLedgerPath(): string | null {
+  if (process.env.ARS_DATA_DIR) return path.join(process.env.ARS_DATA_DIR, 'saved-outputs.jsonl');
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
+  return path.join(process.cwd(), '.ars-data', 'saved-outputs.jsonl');
+}
+async function loadSaved(): Promise<void> {
+  if (savedLoaded) return;
+  savedLoaded = true;
+  const file = savedLedgerPath();
+  if (!file) return;
+  const text = await fs.readFile(file, 'utf8').catch(() => '');
+  for (const line of text.split('\n')) {
+    try { const p = JSON.parse(line)?.path; if (typeof p === 'string') SAVED.add(p); } catch { /* skip */ }
+  }
+}
+export async function rememberSavedFile(abs: string): Promise<void> {
+  const real = (await fs.realpath(abs).catch(() => null)) ?? abs;
+  await loadSaved();
+  if (SAVED.has(real)) return;
+  SAVED.add(real);
+  const file = savedLedgerPath();
+  if (!file) return;
+  await fs.mkdir(path.dirname(file), { recursive: true }).catch(() => {});
+  await fs.appendFile(file, `${JSON.stringify({ path: real, at: new Date().toISOString() })}\n`).catch(() => {});
+}
+/** Test hook. */
+export function forgetSavedFiles(): void { SAVED.clear(); savedLoaded = false; }
+
+/** PNG / JPEG / WebP signatures (the only types the preview serves). */
+export function pictureTypeOfBytes(head: Buffer): string | null {
+  if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
+  if (head.length >= 12 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
 
 export type SaveTo = 'project' | 'same' | 'subfolder' | 'folder';
 
@@ -155,6 +255,8 @@ async function encode(buf: Buffer, fmt: OutputFormat, quality = 92, lossless = f
 export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResult> {
   if (!req || (req.kind !== 'image' && req.kind !== 'text')) throw new SaveOutputError('kind must be image | text');
   const { folder, library, fellBack } = resolveOutputFolder(req);
+  // R16 SEC-04: the typed folder passed; its REAL location must pass too (no /Volumes/<start disk>/…, no links).
+  if (!library) await assertRealFolder(folder);
   const rawStem = typeof req.stem === 'string' ? req.stem : '';
   // `{v}` (next free version for this name) survives cleaning and is resolved against the folder below.
   const clean = (x: string) => (library ? libraryStem(sanitizeStem(x)) : sanitizeStem(x));
@@ -210,6 +312,8 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
     fileName = await writeExclusive(folder, uniqueName(stem, ext, (f) => taken.has(f)), data);
   }
   const outputPath = path.join(folder, fileName);
+  // R16 SEC-05: the card may read this file back through GET ?file= — only files recorded here are served.
+  if (!library) await rememberSavedFile(outputPath);
   const owner = library ? cleanProjectId(req.projectId) : null;
   if (owner) {
     await fs.writeFile(path.join(folder, ownerSidecarName(fileName)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
@@ -240,17 +344,35 @@ export async function savedPictureFile(raw: unknown): Promise<{ abs: string; typ
   if (typeof raw !== 'string' || !raw.trim()) throw new SaveOutputError('file is required');
   let abs: string;
   try { abs = cleanUserPath(raw); } catch (err) { throw new SaveOutputError((err as Error).message); }
-  const type = PREVIEW_TYPES[path.extname(abs).toLowerCase()];
-  if (!type) throw new SaveOutputError('Only saved pictures can be shown');
+  if (!PREVIEW_TYPES[path.extname(abs).toLowerCase()]) throw new SaveOutputError('Only saved pictures can be shown');
   if (offLimits(path.dirname(abs))) throw new SaveOutputError('System folders are off limits');
-  const st = await fs.stat(abs).catch(() => null);
-  if (!st || !st.isFile()) throw new SaveOutputError('The saved picture is not there any more', 404);
-  return { abs, type, size: st.size };
+  // R16 SEC-05: never follow a link, check the REAL folder, serve only files this app saved, sniff the bytes.
+  const lst = await fs.lstat(abs).catch(() => null);
+  if (!lst) throw new SaveOutputError('The saved picture is not there any more', 404);
+  if (lst.isSymbolicLink() || !lst.isFile()) throw new SaveOutputError('Only saved pictures can be shown');
+  const real = await assertRealFolder(path.dirname(abs)).then((dir) => path.join(dir, path.basename(abs)));
+  await loadSaved();
+  const realFile = (await fs.realpath(abs).catch(() => real));
+  if (!SAVED.has(realFile) && !SAVED.has(macAlias(realFile))) throw new SaveOutputError('Only pictures this app saved can be shown', 404);
+  const fh = await fs.open(abs, 'r');
+  let head: Buffer;
+  try { head = Buffer.alloc(16); await fh.read(head, 0, 16, 0); } finally { await fh.close(); }
+  const type = pictureTypeOfBytes(head);
+  if (!type) throw new SaveOutputError('Only saved pictures can be shown');
+  return { abs: realFile, type, size: lst.size };
 }
 
-/** R15 FIX BRK-08: the folder a save WOULD use (same checks as saveOutput), without writing anything. */
-export function checkSaveTarget(req: Pick<SaveOutputRequest, 'saveTo' | 'folder' | 'subfolder' | 'originPath'>): { folder: string; library: boolean } {
+/**
+ * R15 FIX BRK-08: the folder a save WOULD use (same checks as saveOutput), without writing anything.
+ * R16 SEC-04/07: async — also checks the REAL folder and that this process can write there (a paid picture must
+ * never be refused after the call).
+ */
+export async function checkSaveTarget(req: Pick<SaveOutputRequest, 'saveTo' | 'folder' | 'subfolder' | 'originPath'>): Promise<{ folder: string; library: boolean }> {
   const { folder, library } = resolveOutputFolder(req);
+  if (!library) {
+    await assertRealFolder(folder);
+    await assertWritableFolder(folder);
+  }
   return { folder, library };
 }
 

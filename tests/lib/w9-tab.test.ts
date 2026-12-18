@@ -133,9 +133,10 @@ describe('Make a node: params carried', () => {
 
 describe('Inspector tabs: Edit replaces Retouch + Banana 3', () => {
   const labels = (type: string, importNode = false) => inspectorTabsFor(PIPELINE_NODE_DEFS[type], { importNode }).map((t) => t.label);
-  it('picture nodes: Params · Edit · Layers · Info', () => {
-    expect(labels('keyframe-gen')).toEqual(['Params', 'Edit', 'Layers', 'Info']);
-    expect(labels('image-import', true)).toEqual(['Pictures', 'Edit', 'Layers', 'Info']);
+  // R16 H10: Layers + Info merged into one Versions tab.
+  it('picture nodes: Params · Edit · Versions', () => {
+    expect(labels('keyframe-gen')).toEqual(['Params', 'Edit', 'Versions']);
+    expect(labels('image-import', true)).toEqual(['Pictures', 'Edit', 'Versions']);
   });
   it('legacy retouch / nb3 land on edit (or params where there is no Edit)', () => {
     const pic = inspectorTabsFor(PIPELINE_NODE_DEFS['keyframe-gen']);
@@ -147,6 +148,7 @@ describe('Inspector tabs: Edit replaces Retouch + Banana 3', () => {
     expect(effectiveTab(video, 'edit')).toBe('params');
     expect(canonicalTab('retouch')).toBe('edit');
     expect(canonicalTab('layers')).toBe('layers');
+    expect(canonicalTab('info')).toBe('layers');
   });
 });
 

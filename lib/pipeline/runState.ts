@@ -181,6 +181,10 @@ export interface ModelChoice {
   tried: boolean;
   /** It cannot run with the card's inputs as they are ("needs a picture wired first"). */
   needs?: string;
+  /** R16 H2: Google lists it for the key (free probe) — "listed for your key", not a promise it works. */
+  listed?: boolean;
+  /** R16 H2: a real run with this key answered with it (session memory). */
+  worked?: boolean;
 }
 
 /**
@@ -189,16 +193,23 @@ export interface ModelChoice {
  */
 export function modelChoices(
   node: Pick<PipelineNode, 'type' | 'params'>,
-  ctx: { failure?: Pick<ModelFailure, 'tried'>; apiKey?: string; hasPicture?: boolean } = {},
+  ctx: { failure?: Pick<ModelFailure, 'tried'>; apiKey?: string; hasPicture?: boolean; served?: readonly string[] | null; worked?: readonly string[] } = {},
 ): ModelChoice[] {
   const tried = new Set(ctx.failure?.tried ?? []);
+  // R16 H2: what the free probe / earlier runs know about the key (keyModels.ts `useKeyModels(apiKey)`).
+  const known = (apiModel: string) => ({
+    ...(ctx.served ? { listed: ctx.served.includes(apiModel) } : {}),
+    ...(ctx.worked?.includes(apiModel) ? { worked: true } : {}),
+  });
   const wasTried = (apiModel: string) => tried.has(apiModel) || isModelUnreachable(apiModel, ctx.apiKey);
-  const textChoices = (): ModelChoice[] => BANANA_TEXT_MODELS.map((id) => ({ id, apiModel: id, label: BANANA_TEXT_MODEL_NAMES[id], tried: wasTried(id) }));
+  const textChoices = (): ModelChoice[] => BANANA_TEXT_MODELS.map((id) => ({ id, apiModel: id, label: BANANA_TEXT_MODEL_NAMES[id], tried: wasTried(id), ...known(id) }));
   if (node.type === 'prompt') return textChoices();
   if (node.type !== 'generate') return [];
   if ((node.params?.mode ?? 'image') === 'text') return textChoices();
   return (Object.keys(GENERATE_MODELS) as GenerateModel[]).map((id) => ({
     id, apiModel: GENERATE_MODELS[id].apiModel, label: GENERATE_MODELS[id].label, tried: wasTried(GENERATE_MODELS[id].apiModel),
+    ...known(GENERATE_MODELS[id].apiModel),
+    // R16 H1: no Generate model needs a picture any more (needsPicture false) — kept for a future words-less model.
     ...(GENERATE_MODELS[id].needsPicture && ctx.hasPicture === false ? { needs: 'needs a picture wired first' } : {}),
   }));
 }

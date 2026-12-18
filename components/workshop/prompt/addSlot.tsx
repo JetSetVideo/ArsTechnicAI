@@ -7,7 +7,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import type { PipelineNode, PipelinePort } from '@/types/pipeline';
-import { connectorModel, routeWire, wiredInputIds, type ConnectorMaker } from '@/lib/pipeline/adaptivePorts';
+import { connectorModel, dropRoute, wiredInputIds, type ConnectorMaker } from '@/lib/pipeline/adaptivePorts';
+import { PICTURE_ROLE_LABEL, hasPictureRoles, pictureRoleOf } from '@/lib/pipeline/pictureRoles';
+import { findPort } from '@/lib/pipeline/nodePorts';
 import { cardName } from '@/lib/pipeline/nodeDisplay';
 import { BIBLE_NODE_TYPE } from '@/lib/bible/model';
 import { NODE_H, NODE_W, nodePosition, usePipelineStore } from '@/stores/pipelineStore';
@@ -52,13 +54,39 @@ export function routeDroppedWire(targetId: string): DropOutcome {
   const pending = store.pendingEdge;
   const target = store.nodes.find((n) => n.id === targetId);
   if (!pending || pending.origin !== 'output' || !target || pending.from === targetId) return 'none';
-  const route = routeWire(target, pending.portType, wiredInputIds(targetId, store.edges));
+  // R16 GN-1: a picture lands straight on Pictures (Subject first) — the card label then says its role.
+  const route = dropRoute(target, pending.portType, wiredInputIds(targetId, store.edges));
   if (route.kind === 'none') return 'none';
-  if (route.kind === 'port') return store.completeEdge(targetId, route.port.id, route.port.type, 'in') ? 'linked' : 'none';
+  if (route.kind === 'port') {
+    const from = pending.from;
+    if (!store.completeEdge(targetId, route.port.id, route.port.type, 'in')) return 'none';
+    announceLanding(targetId, from, route.port.label);
+    return 'linked';
+  }
   // R12 fix PWR-10: the usual input for this wire is listed first (a picture is a reference before it is a sketch).
   useAddSlotChooser.getState().open(targetId, usualInputsFirst(route.ports, pending.portType), { from: pending.from, fromPort: pending.fromPort, type: pending.portType });
   store.cancelEdge();
   return 'choosing';
+}
+
+/**
+ * R16 GN-1: say where a wire landed — for a picture, its ROLE ("Connected Portrait as Subject of Generate"), so a
+ * picture never lands on a role silently. Exported for the card's own drops.
+ */
+export function landingText(targetId: string, fromId: string, portLabel: string): string {
+  const { nodes, edges } = usePipelineStore.getState();
+  const target = nodes.find((n) => n.id === targetId);
+  const source = nodes.find((n) => n.id === fromId);
+  const edge = [...edges].reverse().find((e) => e.to === targetId && e.from === fromId);
+  const role = edge && target && hasPictureRoles(target.type) ? pictureRoleOf(edge, target, edges) : null;
+  const to = target ? cardName(target) : 'the card';
+  const portName = (edge && target && findPort(target, edge.toPort, 'in')?.label) || portLabel;
+  if (role) return `Connected ${source ? cardName(source) : 'the picture'} as ${PICTURE_ROLE_LABEL[role]} of ${to}. Change its role in the inspector.`;
+  return `Connected to ${to} · ${portName}.`;
+}
+
+export function announceLanding(targetId: string, fromId: string, portLabel: string): void {
+  announce(landingText(targetId, fromId, portLabel));
 }
 
 /** Click on the add slot: finish a pending output wire there, or open the connector (a second click closes it). */
@@ -87,7 +115,7 @@ function pick(nodeId: string, port: PipelinePort, source: WireSource | null): vo
   useAddSlotChooser.getState().close();
   if (source) {
     store.startEdge(source.from, source.fromPort, source.type, 'out');
-    if (store.completeEdge(nodeId, port.id, port.type, 'in')) announce(`Connected to ${port.label}.`);
+    if (store.completeEdge(nodeId, port.id, port.type, 'in')) announceLanding(nodeId, source.from, port.label);
     refocusCard(nodeId, port.id);
     return;
   }

@@ -93,7 +93,8 @@ describe('1 · a Prompt with text only in params runs (starters out of the box)'
     // {sku}_{bg}_v{v} under shop/ → library prefix, {v} kept for the server, preview predicts v1
     expect(plan.items[0].stem).toBe('shop-SKU101_white_v{v}');
     expect(plan.names.first).toBe('shop-SKU101_white_v1.webp');
-    expect(plan.folderLabel).toContain('saved as shop-… (folders: W11)');
+    // R16 H9: the library is flat — "Library", the sub-folder is a name prefix (no internal "W11" jargon).
+    expect(plan.folderLabel).toBe('Library · names start with shop-');
     const calls: Call[] = [];
     approveGenerateRun(shots.id, 'first', 1);
     await runGenerate(ctxFor(shots, inputs, { nodes: s.nodes, edges: s.edges }, []), deps(calls));

@@ -6,17 +6,17 @@ import fs from 'fs/promises';
 import path from 'path';
 import sharp from 'sharp';
 import type { Principal } from '@/lib/auth/requestAuth';
-import { hasAtLeast } from '@/lib/auth/requestAuth';
 import { makeOutputMatcher } from './geometry';
 import { cleanUserPath, ExpandPathError, isSourceImage, isSystemPath } from './paths';
 
 /**
- * Reading and writing the machine's own folders is for the machine's owner:
- * the loopback principal, or a signed-in admin of a self-hosted server.
+ * Reading and writing the machine's own folders is for the machine's owner: the loopback principal only
+ * (a request from this machine, lib/auth/requestAuth isTrustedLoopback).
+ * R16 SEC-06: a signed-in ADMIN is NOT the owner — on a deployed server that role would read and write the
+ * server's disk. Admins keep every app feature; local folders, previews and the trash stay with the machine.
  */
 export function canUseLocalPaths(principal: Principal): boolean {
-  if (principal.kind === 'local') return true;
-  return hasAtLeast(principal.roles, 'ADMIN');
+  return principal.kind === 'local';
 }
 
 export interface ListedPicture {

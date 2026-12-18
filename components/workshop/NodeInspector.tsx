@@ -411,9 +411,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         <div className={insp.tabList} role="tablist" aria-label="Inspector sections" aria-orientation="horizontal">
           {tabs.map((t, i) => {
             const selected = t.id === tab;
-            const count = t.id === 'layers'
-              ? (pictureNode ? (variant?.layers?.length ?? 0) : node.variants.length)
-              : 0;
+            // R16 H10: the one Versions tab counts versions on every card type.
+            const count = t.id === 'layers' ? node.variants.length : 0;
             return (
               <button
                 key={t.id}
@@ -651,6 +650,14 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
             )}
           </div>
 
+          {/* R16 H10 / GN-8: what the old Info tab showed — the active version's facts + actions, right under the list. */}
+          {variant && (
+            <div className={styles.section} data-versions-section="this-version">
+              <div className={styles.sectionTitle}>This version · v{variant.version ?? 1}</div>
+              <VariantInfoBody node={node} variant={variant} />
+            </div>
+          )}
+
           {/* Picture overlay layers — visual nodes only (never shown on text-only nodes) */}
           {pictureNode && (
             <div className={styles.section}>
@@ -697,8 +704,9 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
             </div>
           )}
 
-          {/* D10: lineage both ways (wires + meta.from + parentVariantId), every row selects that node/version. */}
-          <div className={styles.section}>
+          {/* D10: lineage both ways (wires + meta.from + parentVariantId), every row selects that node/version.
+              R16 H10: shown ONCE (it used to be in both Layers and Info). */}
+          <div className={styles.section} data-versions-section="linked">
             <div className={styles.sectionTitle}>
               <Link2 size={10} aria-hidden="true" /> Linked assets
             </div>
@@ -745,17 +753,6 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                 })}
               </div>
             </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'info' && (
-        <div className={styles.inspectorBody} {...panelProps('info')}>
-          <LinkedAssetsPanel node={node} />
-          {variant ? (
-            <VariantInfoBody node={node} variant={variant} />
-          ) : (
-            <div className={styles.layerEmptyHint}>No versions yet — type inside the node or run Generate.</div>
           )}
         </div>
       )}

@@ -26,12 +26,7 @@
 }
 .fixBtn:hover { background: rgba(251, 146, 60, 0.34); color: #fff; }
 
-/* R12 FIX — SF-6: the run block (Save to + reason + buttons) sticks to the inspector's bottom. Sticky works only
-   inside its parent, so it is the block itself (a child of the whole panel); the scroller .inspectorBody pads 10 px. */
-.runBlock {
-  position: sticky; bottom: -10px; z-index: 2; margin-left: -8px; margin-right: -8px; padding: 8px 8px 10px;
-  background: rgb(16, 16, 28); box-shadow: 0 -8px 14px -10px rgba(0, 0, 0, 0.8);
-}
+/* R16 PANEL (A11Y-02): the sticky run block is gone — the toolbar runs (H4); the panel's status line is not sticky. */
 .runActions { display: grid; gap: 6px; }
 /* One-line reason above the buttons: jumps to the explained error at the model field. */
 .reason {

@@ -2759,3 +2759,88 @@
   outline-offset: 3px;
   border-radius: 999px;
 }
+
+/* ── R16 GN-5 / H8 (lane COLOUR): data families on cards and ports ─────────────────────────────────────────────────
+   Colours: lib/pipeline/typeFamily.ts (PORT_COLORS reads it). Card accent = the card's OUTPUT family: the card root
+   gets `--family-color` (+ `--family-gradient` for Generate) — inline from PipelineNodeCard (proposal to WIRE), else
+   the :has() fallback below. Inside the card every `--stage-color` use now reads that accent; the stage hue stays on
+   lanes/plates/add menu only. Port SHAPE = colour-blind cue: square picture · circle text · diamond characters &
+   places · bar audio · triangle video · dashed ring other. Hollow = not wired, filled = wired (R15.2 SP-1). */
+.nodeWrap { --card-accent: var(--family-color, var(--stage-color)); }
+.nodeWrap > * { --stage-color: var(--card-accent); }
+.nodeWrap:has(.portOut[data-port-type='data']),
+.nodeWrap:has(.portOut[data-port-type='any']),
+.nodeWrap:has(.portOut[data-port-type='3d']),
+.nodeWrap:has(.portOut[data-port-type='format']) { --family-color: #a1a1aa; }
+.nodeWrap:has(.portOut[data-port-type='audio']) { --family-color: #34d399; }
+.nodeWrap:has(.portOut[data-port-type='video']),
+.nodeWrap:has(.portOut[data-port-type='media']),
+.nodeWrap:has(.portOut[data-port-type='timeline']) { --family-color: #a78bfa; }
+.nodeWrap:has(.portOut[data-port-type='character']),
+.nodeWrap:has(.portOut[data-port-type='location']) { --family-color: #fb7185; }
+.nodeWrap:has(.portOut[data-port-type='text']),
+.nodeWrap:has(.portOut[data-port-type='script']),
+.nodeWrap:has(.portOut[data-port-type='shotlist']),
+.nodeWrap:has(.portOut[data-port-type='subtitle']) { --family-color: #38bdf8; }
+.nodeWrap:has(.portOut[data-port-type='image']),
+.nodeWrap:has(.portOut[data-port-type='image-set']),
+.nodeWrap:has(.portOut[data-port-type='palette']),
+.nodeWrap:has(.portOut[data-port-type='style']),
+.nodeWrap:has(.portOut[data-port-type='mask']),
+.nodeWrap:has(.portOut[data-port-type='storyboard']) { --family-color: #fbbf24; }
+/* Mix cards (Generate: words + pictures in, pictures or text out): the icon and the accent strip carry the gradient. */
+.nodeIcon { background: var(--family-gradient, var(--stage-color)); }
+.node::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 18px;
+  right: 18px;
+  height: 4px;
+  border-radius: 0 0 4px 4px;
+  background: var(--family-gradient, var(--stage-color));
+  pointer-events: none;
+}
+.nodeFolded .node::before { display: none; }
+
+/* Port shapes (the add slots carry type "any" — never reshape them). */
+.port { --shape-mask: var(--shape-hollow); }
+.port[data-port-wired='true'], .portOn, .portLive { --shape-mask: var(--shape-solid); }
+/* picture = square */
+.port[data-port-type='image'], .port[data-port-type='image-set'], .port[data-port-type='palette'],
+.port[data-port-type='style'], .port[data-port-type='mask'], .port[data-port-type='storyboard'] { border-radius: 2px; }
+/* audio = rounded bar, same centre */
+.port.portIn[data-port-type='audio'] { width: 16px; height: 8px; left: -8px; margin-top: 2px; border-radius: 3px; }
+.port.portOut[data-port-type='audio'] { width: 16px; height: 8px; right: -8px; margin-top: 2px; border-radius: 3px; }
+/* other = dashed ring */
+.port:not(.addSlotPill):not(.addSlotCount)[data-port-type='data'],
+.port:not(.addSlotPill):not(.addSlotCount)[data-port-type='any'],
+.port:not(.addSlotPill):not(.addSlotCount)[data-port-type='3d'],
+.port:not(.addSlotPill):not(.addSlotCount)[data-port-type='format'] { border-style: dashed; }
+/* characters & places = diamond, video = triangle: drawn by ::after through an SVG mask (a rotated/clipped box would
+   rotate or clip the port's own label). The box itself goes transparent; the hit area (::before) is unchanged. */
+.port.port[data-port-type='character'], .port.port[data-port-type='location'] {
+  --shape-hollow: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'><path d='M7 1.6 12.4 7 7 12.4 1.6 7Z' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'/></svg>");
+  --shape-solid: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'><path d='M7 1.6 12.4 7 7 12.4 1.6 7Z' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'/></svg>");
+}
+.port.port[data-port-type='video'], .port.port[data-port-type='media'], .port.port[data-port-type='timeline'] {
+  --shape-hollow: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'><path d='M3 1.8 12.6 7 3 12.2Z' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'/></svg>");
+  --shape-solid: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'><path d='M3 1.8 12.6 7 3 12.2Z' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'/></svg>");
+}
+.port.port[data-port-type='character'], .port.port[data-port-type='location'],
+.port.port[data-port-type='video'], .port.port[data-port-type='media'], .port.port[data-port-type='timeline'] {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 0 1px #0d0d19) drop-shadow(0 0 1px #0d0d19);
+}
+.port.port[data-port-type='character']::after, .port.port[data-port-type='location']::after,
+.port.port[data-port-type='video']::after, .port.port[data-port-type='media']::after, .port.port[data-port-type='timeline']::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  background: var(--port-tone, var(--port-color, #a1a1aa));
+  -webkit-mask: var(--shape-mask) center / 100% 100% no-repeat;
+  mask: var(--shape-mask) center / 100% 100% no-repeat;
+  pointer-events: none;
+}

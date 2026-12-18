@@ -33,7 +33,11 @@ describe('validateOp', () => {
     expect(validateOp({ kind: 'edit', image: IMG }).ok).toBe(false);
     expect(validateOp({ kind: 'cutout', image: IMG, targets: ['  '] }).ok).toBe(false);
     expect(validateOp({ kind: 'edit', image: IMG, prompt: 'x', brandColors: ['red'] }).ok).toBe(false);
-    expect(validateOp({ kind: 'edit', prompt: 'x' }).ok).toBe(false);
+    // R16 H1: `edit` without an image is a picture made from words (allowed); a mask still needs its picture.
+    expect(validateOp({ kind: 'edit', prompt: 'x' }).ok).toBe(true);
+    expect(validateOp({ kind: 'edit', prompt: 'x', mask: IMG }).ok).toBe(false);
+    expect(validateOp({ kind: 'edit' }).ok).toBe(false);
+    expect(validateOp({ kind: 'layers', prompt: 'x' }).ok).toBe(false);
   });
 });
 

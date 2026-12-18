@@ -217,6 +217,10 @@ export interface QuoteNode {
   blockedUsd?: number;
   /** R15 RP-1: done and unchanged, run again on purpose (quoteRun({ again: true })) — a paid one is paid again. */
   again?: boolean;
+  /** R16 GN-3: the blocker as a short "what to do" (toolbar line 2 + card): Generate's `plan.blockerShort`, else `shortFix`. */
+  short?: string;
+  /** R16 STR-09: not set up yet, but upstream cards that run first will fill it — their titles (it runs after them). */
+  waitsFor?: string[];
 }
 
 export type BlockKind = 'setup' | 'model' | 'loop';
@@ -247,6 +251,8 @@ export interface RunQuote {
   /** Done + unchanged cards this quote runs again, and what those re-runs cost (part of `usd`). */
   againCount: number;
   againUsd: number;
+  /** R16 STR-09: runnable cards of a selection run that were NOT selected (unmet upstream, run first). 0 for the pipeline. */
+  upstreamRunnable?: number;
 }
 
 /** The project-wide limit: the lowest "Ask before spending more than" among the Generates on the canvas ($1 default). */
@@ -425,8 +431,17 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
           // R15 RP-1: the whole batch again (the runner starts a fresh batch for an up-to-date one).
           q.usd = plan.usdTotal; q.runs = plan.items.length; q.again = true; q.why = RUN_AGAIN;
         } else if (!upstreamChanges && pending.upToDate) { q.action = 'skip'; q.why = 'done, nothing changed'; }
-        else if (!plan.ok && !upstreamChanges) { q.usd = 0; q.runs = 0; q.why = plan.blockers[0]; q.blocker = plan.blockers[0]; q.blockKind = 'setup'; }
-        else if (upstreamChanges) { q.usd = plan.usdTotal; q.runs = plan.items.length; }
+        else if (!plan.ok && !upstreamChanges) {
+          q.usd = 0; q.runs = 0; q.why = plan.blockers[0]; q.blocker = plan.blockers[0]; q.blockKind = 'setup';
+          // R16 GN-3: MODEL's one-line fix when the plan has one (CONTRACT `GeneratePlan.blockerShort`).
+          const short = (plan as { blockerShort?: unknown }).blockerShort;
+          q.short = typeof short === 'string' && short.trim() ? short.trim() : undefined;
+        } else if (upstreamChanges) {
+          q.usd = plan.usdTotal; q.runs = plan.items.length;
+          // R16 STR-09: not ready yet, but the cards feeding it run first — it waits for them (not "set up first").
+          if (!plan.ok) q.waitsFor = edges.filter((e) => e.to === id && changes.has(e.from)).map((e) => byId.get(e.from)?.title ?? e.from)
+            .filter((t, i, all) => all.indexOf(t) === i);
+        }
         else { q.usd = pending.usd; q.runs = pending.items.length; q.resuming = pending.resuming; }
       } else if (!again && !upstreamChanges && isUpToDate(node, nodes, edges)) {
         q.action = 'skip'; q.why = 'done, nothing changed';
@@ -455,6 +470,7 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         if (loop || model) { q.blocker = loop ?? model; q.blockKind = loop ? 'loop' : 'model'; }
       }
       if (q.action === 'run' && q.blocker) {
+        q.short ??= shortFix(q);
         q.blockedUsd = q.usd; blockedUsd += q.usd; q.usd = 0; q.runs = 0;
         blocked.push(q);
       } else if (q.action === 'run') {
@@ -473,7 +489,12 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
   // cards downstream of a free re-run (their inputs change, so they are paid again too).
   // R15 FIX ADV-01: the same for a plain run that would re-pay a card that already ran on the same inputs.
   const needsConfirm = usd > limit || (againCount > 0 && usd > 0 && (again || againUsd > 0));
-  return { usd, runs, paidRun, paidSkipped, nodes: out, order, limit, needsConfirm, summary, target, blocked, blockedUsd, runnable, again, againCount, againUsd };
+  // R16 STR-09: what a selection really runs = the selected cards + the upstream ones it adds (counted apart).
+  const picked = new Set(ctx.only ?? []);
+  const upstreamRunnable = target
+    ? target.filter((id) => !picked.has(id) && out[id]?.action === 'run' && !out[id]?.blocker).length
+    : 0;
+  return { usd, runs, paidRun, paidSkipped, nodes: out, order, limit, needsConfirm, summary, target, blocked, blockedUsd, runnable, again, againCount, againUsd, upstreamRunnable };
 }
 
 /**
@@ -567,4 +588,85 @@ export function runButtonState(a: { nodeCount: number; anyRunning: boolean; quot
 /** An again quote that would run something and is not blocked. */
 export function canRunAgain(q: RunQuote | null | undefined): q is RunQuote {
   return !!q && q.againCount > 0 && q.blocked.length === 0;
+}
+
+// ── R16 RUN (GN-3 short fix, A11Y-01/A11Y-04 run announcements) ─────────────────────────────────────────────────
+
+/** Cut a sentence to `max` chars on a word boundary (… when cut). */
+function clip(text: string, max: number): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.5 ? cut.slice(0, sp) : cut).replace(/[\s,;:—-]+$/, '')}…`;
+}
+
+/**
+ * R16 GN-3: a blocked card's fix as a few plain words (no card name), for the toolbar's second line when this card
+ * is the only thing stopping the run. Generate's own `plan.blockerShort` wins (quoteRun sets `short` from it).
+ */
+export function shortFix(b: Pick<QuoteNode, 'blocker' | 'blockKind' | 'short'>): string {
+  if (b.short) return b.short;
+  if (b.blockKind === 'model') return 'switch to a model your key can use';
+  if (b.blockKind === 'loop') return 'remove one wire of the loop';
+  const raw = (b.blocker ?? '').replace(/\s*Nothing was sent\.?/i, '').trim();
+  if (!raw) return 'open its settings';
+  // "Free instruction: write what you want…" → "write what you want…" (a short label before the colon is not the fix).
+  let fix = raw;
+  const colon = fix.indexOf(': ');
+  if (colon > 0 && colon < 28) fix = fix.slice(colon + 2);
+  // "“Import” is wired but empty — give it a picture first." → "give it a picture first" (an "— or …" is an option, kept).
+  const dash = fix.indexOf(' — ');
+  if (dash > 0 && !/^or\b/i.test(fix.slice(dash + 3))) fix = fix.slice(dash + 3);
+  fix = fix.replace(/\.$/, '');
+  // Lower-case the first word unless it is a name ("Nano Banana…", "NB3").
+  if (/^[A-Z][a-z]/.test(fix) && !/^(Nano|Google|Gemini|Settings)\b/.test(fix)) fix = fix.charAt(0).toLowerCase() + fix.slice(1);
+  return clip(fix, 60);
+}
+
+/** R16 GN-3: the visible one-liner for ONE blocked card: which card + what to do ("Generate: add a prompt or a picture"). */
+export function blockedLine(b: Pick<QuoteNode, 'title' | 'blocker' | 'blockKind' | 'short'>): string {
+  const fix = shortFix(b);
+  // After "<card>: " the fix reads as a phrase ("Generate: wire a prompt…"), unless it starts with a name.
+  return `${b.title}: ${/^[A-Z][a-z]/.test(fix) && !/^(Nano|Google|Gemini|Settings)\b/.test(fix) ? fix.charAt(0).toLowerCase() + fix.slice(1) : fix}`;
+}
+
+/** R16 (A11Y-04): what the live region says when a run starts. */
+export function runStartLine(titles: readonly string[], usd = 0): string {
+  const price = usd > 0 ? ` · ≈ ${formatUsdShort(usd)}` : '';
+  if (titles.length === 1) return `Running ${titles[0]}${price}…`;
+  return `Running ${titles.length} cards${price}…`;
+}
+
+export interface RunResult {
+  title: string;
+  /** The run ended with an error on the card (failed, refused, or a warning). */
+  error?: string;
+  /** Versions this run added. */
+  added: number;
+}
+
+/** First sentence of an error, without the trailing "Nothing was sent." boilerplate. */
+function firstSentence(text: string): string {
+  const t = text.replace(/\s*Nothing was sent\.?/i, '').trim();
+  const m = /^(.+?[.!?])(\s|$)/.exec(t);
+  return clip(m ? m[1] : t, 120);
+}
+
+/** R16 (A11Y-04): what the live region says when the run ends — finished, failed or stopped, per card or in total. */
+export function runEndLine(results: readonly RunResult[], stopped = false): string {
+  if (!results.length) return stopped ? 'Run stopped · nothing new' : 'Run finished · nothing new';
+  const versions = (n: number) => `${n} new version${n === 1 ? '' : 's'}`;
+  const failed = results.filter((r) => r.error);
+  const added = results.reduce((sum, r) => sum + r.added, 0);
+  if (results.length === 1) {
+    const r = results[0];
+    if (r.error && !r.added) return `${r.title} failed: ${firstSentence(r.error)}`;
+    const head = `${r.title} ${stopped ? 'stopped' : 'finished'} · ${versions(r.added)}`;
+    return r.error ? `${head} · then: ${firstSentence(r.error)}` : head;
+  }
+  const head = `Run ${stopped ? 'stopped' : 'finished'} · ${results.length} cards · ${versions(added)}`;
+  if (!failed.length) return head;
+  const f = failed[0];
+  return `${head} · ${failed.length} failed: ${f.title} — ${firstSentence(f.error!)}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`;
 }

@@ -10,7 +10,7 @@ import {
   rankDiscoveredTextModels,
 } from '@/lib/pipeline/bananaModels';
 import { recordUsage } from '@/lib/usage/ledger';
-import { tokensFromGenerateContent } from '@/lib/usage/pricing';
+import { costOf, tokensFromGenerateContent } from '@/lib/usage/pricing';
 
 // Workshop pipeline generation — Nano Banana 2 (Gemini image) + Gemini text.
 // Uses the user's own Google API key. Other model providers plug in later.
@@ -150,53 +150,81 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   const tried: string[] = [];
-  /** At least one model answered but could not serve the call (missing, refused, no picture). */
+  /** At least one model answered but could not serve the call (missing, refused). */
   let unavailableSeen = false;
   let lastError = 'No image model is available for this key';
+  // R16 SEC-02: one quoted item = at most ONE billed call. Google bills every 200 answer; after one, the route
+  // never calls another model (a refusal / text-only answer is returned as it is). Unbilled failures (model not
+  // found, no permission, bad request) may move on, but never past MAX_MODELS models / MAX_UPSTREAM requests.
+  let upstream = 0;
+  const requested = candidates[0];
+  // R16 SEC-03: never a silent pricier model. A fallback must have a known price that is not above the requested
+  // model's price for the same call; an unknown (unpriced) model is never called as a fallback.
+  const refUsd = requestCostUsd(requested, isImage, refImages.length, prompt.length);
+  const priceOk = (candidate: string): boolean => {
+    if (candidate === requested) return true;
+    if (refUsd === null) return false;
+    const usd = requestCostUsd(candidate, isImage, refImages.length, prompt.length);
+    return usd !== null && usd <= refUsd + 1e-9;
+  };
+  type Outcome = { done: true; payload: unknown; status?: number } | { done: false; fatal?: { status: number; error: string } };
 
-  const attempt = async (candidate: string): Promise<{ done: true; payload: unknown } | { done: false; fatal?: { status: number; error: string } }> => {
+  const call = async (candidate: string, b: Record<string, unknown>) => {
+    upstream += 1;
+    return callGemini(candidate, apiKey, b);
+  };
+
+  const attempt = async (candidate: string): Promise<Outcome> => {
     tried.push(candidate);
-    let result = await callGemini(candidate, apiKey, body);
+    let result = await call(candidate, body);
     let sentImageSize: string | undefined = imageConfig.imageSize;
 
-    if (!result.ok && result.status === 400) {
+    if (!result.ok && result.status === 400 && upstream < MAX_UPSTREAM) {
       // Older image models refuse imageSize (and some refuse temperature): retry without them,
-      // keeping the aspect ratio; only then drop imageConfig entirely.
+      // keeping the aspect ratio; only then drop imageConfig entirely. A 400 is not billed.
       const cfg = { ...((body.generationConfig ?? {}) as Record<string, unknown>) };
       delete cfg.temperature;
       if (imageConfig.imageSize && imageConfig.aspectRatio) {
         cfg.imageConfig = { aspectRatio: imageConfig.aspectRatio };
         sentImageSize = undefined;
-        result = await callGemini(candidate, apiKey, { ...body, generationConfig: cfg });
+        result = await call(candidate, { ...body, generationConfig: cfg });
       }
-      if (!result.ok && result.status === 400) {
+      if (!result.ok && result.status === 400 && upstream < MAX_UPSTREAM) {
         delete cfg.imageConfig;
         sentImageSize = undefined;
-        result = await callGemini(candidate, apiKey, { ...body, generationConfig: cfg });
+        result = await call(candidate, { ...body, generationConfig: cfg });
       }
     }
 
     if (result.ok) {
       const { text, dataUrl } = extractParts(result.json);
+      const served = String(result.json?.modelVersion || candidate).replace(/^models\//, '');
+      const tokens = tokensFromGenerateContent(result.json?.usageMetadata);
       // Google bills every successful call, picture or not: log it for the Spend panel.
       await recordUsage({
-        model: String(result.json?.modelVersion || candidate).replace(/^models\//, ''),
+        model: served,
         provider: 'google',
         feature: isImage ? `pipeline-${kind}` : 'pipeline-text',
-        tokens: tokensFromGenerateContent(result.json?.usageMetadata),
+        tokens,
         images: dataUrl ? 1 : 0,
       });
+      const usd = costOf(served, tokens, { images: dataUrl ? 1 : 0 });
+      const switched = candidate !== requested ? { fellBackFrom: requested } : {};
       if (isImage && !dataUrl) {
-        unavailableSeen = true;
-        lastError = text
-          ? `${candidate} returned no image: ${text.slice(0, 180)}`
-          : `${candidate} returned no image`;
-        return { done: false };
+        // R16 SEC-02: billed, no picture (usually a safety refusal). Stop here — another model would bill again.
+        return {
+          done: true,
+          status: 422,
+          payload: {
+            error: text ? `The model made no picture: ${text.slice(0, 300)}` : 'The model made no picture for this prompt.',
+            code: 'no-picture', model: candidate, billed: true, ...(usd !== null ? { usd } : {}), ...switched,
+          },
+        };
       }
       return {
         done: true,
         payload: {
-          text, dataUrl, model: candidate,
+          text, dataUrl, model: candidate, ...(usd !== null ? { usd } : {}), ...switched,
           ...(isImage && sentImageSize ? { imageSize: sentImageSize } : {}),
           ...(isImage && aspectRatio ? { aspectRatio } : {}),
         },
@@ -219,28 +247,38 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return { done: false, fatal: { status: result.status, error: message } };
   };
 
+  const answer = (o: Outcome & { done: true }) => res.status(o.status ?? 200).json(o.payload);
+  const budgetLeft = () => upstream < MAX_UPSTREAM && [...new Set(tried)].length < MAX_MODELS;
+  const skippedPricier: string[] = [];
+
   for (const candidate of [...new Set(candidates)]) {
+    if (!budgetLeft()) break;
+    if (!priceOk(candidate)) { skippedPricier.push(candidate); continue; }
     try {
       const outcome = await attempt(candidate);
-      if (outcome.done) return res.status(200).json(outcome.payload);
+      if (outcome.done) return answer(outcome);
       if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate });
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }
   }
 
-  try {
-    const listed = await discoverModelIds(apiKey);
-    const discovered = isImage
-      ? rankDiscoveredImageModels(listed, tried)
-      : rankDiscoveredTextModels(listed, tried);
-    for (const candidate of discovered.slice(0, 4)) {
-      const outcome = await attempt(candidate);
-      if (outcome.done) return res.status(200).json(outcome.payload);
-      if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate });
+  if (budgetLeft()) {
+    try {
+      const listed = await discoverModelIds(apiKey);
+      const discovered = isImage
+        ? rankDiscoveredImageModels(listed, tried)
+        : rankDiscoveredTextModels(listed, tried);
+      for (const candidate of discovered) {
+        if (!budgetLeft()) break;
+        if (!priceOk(candidate)) { skippedPricier.push(candidate); continue; }
+        const outcome = await attempt(candidate);
+        if (outcome.done) return answer(outcome);
+        if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate });
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
     }
-  } catch (err) {
-    lastError = err instanceof Error ? err.message : String(err);
   }
 
   const triedOnce = tried.filter((name, index) => tried.indexOf(name) === index);
@@ -249,13 +287,32 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   // Nothing answered (network down): say what happened, not "model unavailable".
   if (!names || !unavailableSeen) return res.status(502).json({ error: lastError });
   // R12 R4: structured, so the workshop shows "Fix model" without parsing the sentence (`error` stays for old clients).
+  const pricier = skippedPricier.length
+    ? ` Not tried because they cost more than the price you were shown: ${[...new Set(skippedPricier)].slice(0, 3).join(', ')}.`
+    : '';
   return res.status(502).json({
     error: `Model unavailable (${names}). Use a Google AI Studio key that can call ${kindLabel}.`,
     code: 'model-unavailable',
     tried: triedOnce,
     suggestion: `Your key could not call any of the ${triedOnce.length} ${isImage ? 'picture' : 'text'} models tried. `
-      + `Pick another model on the card, or use a Google AI Studio key that can call ${kindLabel}.`,
+      + `Pick another model on the card, or use a Google AI Studio key that can call ${kindLabel}.${pricier}`,
   });
+}
+
+/** R16 SEC-02: at most this many models and upstream requests for ONE item (400 retries included). */
+const MAX_MODELS = 3;
+const MAX_UPSTREAM = 6;
+
+/**
+ * R16 SEC-03: comparable price of one call on `model` (same prompt, same pictures, one 1K picture out), or null
+ * when the model has no price row. Only used to compare a fallback with the requested model.
+ */
+export function requestCostUsd(model: string, isImage: boolean, pictures: number, promptChars: number): number | null {
+  const tokens = {
+    input: Math.ceil(promptChars / 4) + pictures * 1290,
+    outputText: isImage ? 0 : 1000, outputImage: isImage ? 1290 : 0, thoughts: 0, searches: 0,
+  };
+  return costOf(model, tokens, { images: isImage ? 1 : 0 });
 }
 
 // Owner over trusted loopback, or a signed-in user (lib/auth/requestAuth).

@@ -81,9 +81,13 @@ export function isBlockedFolder(abs: string, home?: string): boolean {
   const lower = `${p.toLowerCase().replace(/\/+$/, '')}/`;
   if (lower === '/' || /^[a-z]:\/$/.test(lower)) return true;
   if (BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  // R16 SEC-04: `/Volumes/Macintosh HD` is the start disk again (a link to /), so `/Volumes/<disk>/etc`,
+  // `/Volumes/<disk>/Users/<me>/Library`… are the same system folders. The server also resolves real paths.
+  const onVolume = /^\/volumes\/[^/]+(\/.*)$/.exec(lower)?.[1];
+  if (onVolume && BLOCKED_PREFIXES.some((prefix) => onVolume.startsWith(prefix))) return true;
   // Home folders (as "~", or a literal /Users/<x>, /home/<x>): Library and the dot-folders that hold keys,
   // shell and tool config (.ssh, .config…). Other dot-folders (app caches, scratch dirs) stay allowed.
-  const homeRest = /^\/~home\/(.*)$/.exec(lower)?.[1] ?? /^\/(?:users|home)\/[^/]+\/(.*)$/.exec(lower)?.[1];
+  const homeRest = /^\/~home\/(.*)$/.exec(lower)?.[1] ?? /^\/(?:volumes\/[^/]+\/)?(?:users|home)\/[^/]+\/(.*)$/.exec(lower)?.[1];
   if (homeRest !== undefined && (/^library\//.test(homeRest) || HOME_DOT_BLOCKED.some((d) => homeRest.startsWith(`${d}/`)))) return true;
   return false;
 }

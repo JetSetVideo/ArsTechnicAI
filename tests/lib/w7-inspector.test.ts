@@ -16,11 +16,14 @@ const labels = (type: string, importNode = false) => inspectorTabsFor(PIPELINE_N
 describe('D11 inspector tabs by output kind', () => {
   const defs = Object.values(PIPELINE_NODE_DEFS);
 
-  it('covers every node type (45+) and always ends with Info', () => {
+  // R16 H10: Layers + Info merged into one Versions tab (id `layers`), always last.
+  it('covers every node type (45+) and always ends with Versions', () => {
     expect(defs.length).toBeGreaterThanOrEqual(45);
     for (const d of defs) {
       const tabs = inspectorTabsFor(d);
-      expect(tabs[tabs.length - 1].id).toBe('info');
+      expect(tabs[tabs.length - 1].id).toBe('layers');
+      expect(tabs[tabs.length - 1].label).toBe('Versions');
+      expect(tabs.some((t) => (t.id as string) === 'info')).toBe(false);
       expect(tabs[0].id).toBe('params');
       expect(new Set(tabs.map((t) => t.id)).size).toBe(tabs.length);
     }
@@ -38,15 +41,16 @@ describe('D11 inspector tabs by output kind', () => {
     }
   });
 
-  it('picture nodes: Params · Edit · Layers · Info', () => {
-    expect(labels('keyframe-gen')).toEqual(['Params', 'Edit', 'Layers', 'Info']);
-    expect(labels('moodboard-import', true)).toEqual(['Pictures', 'Edit', 'Layers', 'Info']);
+  it('picture nodes: Params · Edit · Versions', () => {
+    expect(labels('keyframe-gen')).toEqual(['Params', 'Edit', 'Versions']);
+    expect(labels('moodboard-import', true)).toEqual(['Pictures', 'Edit', 'Versions']);
+    expect(ids('keyframe-gen')).toEqual(['params', 'edit', 'layers']);
   });
 
-  it('video / audio / data / manual nodes: Params · Versions · Info', () => {
+  it('video / audio / data / manual nodes: Params · Versions', () => {
     for (const t of ['image-to-video', 'video-import', 'audio-mix', 'sequence', 'palette-extract', 'character-profile', 'publish', 'script-gen', 'transcode', 'model3d-import']) {
-      expect(labels(t)).toEqual(['Params', 'Versions', 'Info']);
-      expect(ids(t)).toEqual(['params', 'layers', 'info']);
+      expect(labels(t)).toEqual(['Params', 'Versions']);
+      expect(ids(t)).toEqual(['params', 'layers']);
     }
   });
 
@@ -54,9 +58,23 @@ describe('D11 inspector tabs by output kind', () => {
     const video = inspectorTabsFor(PIPELINE_NODE_DEFS['image-to-video']);
     expect(effectiveTab(video, 'retouch')).toBe('params');
     expect(effectiveTab(video, 'nb3')).toBe('params');
-    expect(effectiveTab(video, 'info')).toBe('info');
+    // R16 H10: a remembered Info tab (store, saved state, old walks) lands on Versions on every card type.
+    expect(effectiveTab(video, 'info')).toBe('layers');
+    expect(effectiveTab(inspectorTabsFor(PIPELINE_NODE_DEFS['keyframe-gen']), 'info')).toBe('layers');
+    expect(effectiveTab(video, 'layers')).toBe('layers');
     // W9: the legacy picture tab ids land on Edit.
     expect(effectiveTab(inspectorTabsFor(PIPELINE_NODE_DEFS['image-import'], { importNode: true }), 'retouch')).toBe('edit');
+  });
+
+  it('R16 H10: the inspector renders one Versions body — linked assets once, version facts inside it, no Info body', () => {
+    const src = readFileSync(resolve(__dirname, '../../components/workshop/NodeInspector.tsx'), 'utf8');
+    expect(src.match(/<LinkedAssetsPanel /g)?.length).toBe(1);
+    expect(src.match(/<VariantInfoBody /g)?.length).toBe(1);
+    expect(src).not.toMatch(/tab === 'info'/);
+    const body = src.slice(src.indexOf("{tab === 'layers' && ("), src.indexOf("{tab === 'params' &&"));
+    expect(body).toContain('<VariantInfoBody ');
+    expect(body).toContain('<LinkedAssetsPanel ');
+    expect(body).toContain('<LayersPanelBody');
   });
 
   it('roving arrows wrap, Home/End jump, other keys ignored', () => {

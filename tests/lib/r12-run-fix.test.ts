@@ -226,13 +226,15 @@ describe('model choices', () => {
     expect(choices.map((c) => [c.id, c.tried])).toEqual([['gemini-3.8-flash', true], ['gemini-3.7-flash', false], ['gemini-3.6-flash', false], ['gemini-3.5-flash', false]]);
     expect(untriedAlternatives(def, choices).map((c) => c.id)).toEqual(['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash']);
   });
-  it('image mode marks tried models and says Nano Banana 3 needs a picture', () => {
+  // R16 H1: Nano Banana 3 makes pictures from words, so no choice "needs a picture" any more.
+  it('image mode marks tried models; no model needs a picture', () => {
     const g = mk('generate', 'g1');
     const choices = modelChoices(g, { failure: { tried: ['gemini-3.1-flash-image'] }, hasPicture: false });
     expect(choices).toEqual([
       expect.objectContaining({ id: 'nb2', tried: true }),
-      expect.objectContaining({ id: 'nb3', tried: false, needs: 'needs a picture wired first' }),
+      expect.objectContaining({ id: 'nb3', tried: false }),
     ]);
+    expect(choices[1].needs).toBeUndefined();
     expect(untriedAlternatives(g, choices).map((c) => c.id)).toEqual(['nb3']);
     expect(modelChoices(g, { hasPicture: true })[1].needs).toBeUndefined();
     expect(modelChoices(mk('resize', 'r1'))).toEqual([]);

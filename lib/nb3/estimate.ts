@@ -12,10 +12,12 @@ export const THINKING_TOKENS: Record<Nb3Thinking, number> = { minimal: 0, medium
 /**
  * USD estimate of ONE call. `outputs` = pictures returned (layers, cutouts). A mask is a
  * second input picture, and masked outputs bill at 2K even when 1K is asked.
+ * `basePictures` (default 1): source pictures sent before the mask/refs.
  */
-export function estimateUsd(kind: Nb3Kind, size: Nb3Size, outputs: number, thinking: Nb3Thinking, masked: boolean): number {
+export function estimateUsd(kind: Nb3Kind, size: Nb3Size, outputs: number, thinking: Nb3Thinking, masked: boolean, basePictures = 1): number {
   const p = MODEL_PRICES['gemini-nano-banana-3'];
-  const input = kind === 'svg' ? 400 : 1120 * (masked ? 2 : 1) + 200;
+  // R16 (H1): `basePictures` 0 = a picture made from words (Generate with no Subject) — no source picture is billed.
+  const input = kind === 'svg' ? 400 : 1120 * (Math.max(0, basePictures) + (masked ? 1 : 0)) + 200;
   const tier: Nb3Size = masked && size === '1K' ? '2K' : size;
   const think = kind === 'upscale' ? 0 : THINKING_TOKENS[thinking];
   return (input * p.input + think * p.outputText + outputs * NB3_IMAGE_TOKENS[tier] * (p.outputImage ?? 0)) / 1e6;

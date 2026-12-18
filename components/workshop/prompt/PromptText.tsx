@@ -4,16 +4,16 @@
 import React, { useMemo, useState } from 'react';
 import { ListTree } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
-import { STAGES } from '@/lib/pipeline/catalog';
+import { cardFamilies, familyColor } from '@/lib/pipeline/typeFamily';
 import { expandText, tagChip } from '@/lib/pipeline/promptTags';
 import { parseScriptSegments, TAG_CYCLE_MARK, tagTreeDepth, type TagTreePart } from '@/lib/pipeline/scriptComposition';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import styles from './PromptComposition.module.css';
 
-const FALLBACK_COLOR = '#818cf8';
-
-function chipColor(stage: string | undefined): string {
-  return (stage && STAGES[stage as keyof typeof STAGES]?.color) || FALLBACK_COLOR;
+/** R16 GN-5: a tag chip wears the DATA FAMILY of the tagged card's output (same hue as its port and wires), not its stage. */
+function chipColor(id: string, nodes: readonly PipelineNode[]): string {
+  const n = nodes.find((x) => x.id === id);
+  return n ? cardFamilies(n).color : familyColor('other');
 }
 
 function selectCard(id: string): void {
@@ -27,7 +27,7 @@ export const TagChip: React.FC<{ id: string; nodes: readonly PipelineNode[] }> =
     return <span className={`${styles.chip} ${styles.chipMissing}`} data-tag-chip={id} data-tag-missing title="This card no longer exists — nothing is sent for it">@missing card</span>;
   }
   return (
-    <button type="button" className={styles.chip} data-tag-chip={id} style={{ ['--chip-color' as string]: chipColor(info.stage) }}
+    <button type="button" className={styles.chip} data-tag-chip={id} style={{ ['--chip-color' as string]: chipColor(id, nodes) }}
       title={`@${info.title} — click to select that card`} onClick={(e) => { e.stopPropagation(); selectCard(id); }}>
       @{info.title}
     </button>
@@ -56,7 +56,7 @@ const TagTree: React.FC<{ parts: TagTreePart[]; nodes: readonly PipelineNode[] }
     {parts.map((p, i) => {
       if (p.kind === 'text') return <React.Fragment key={i}>{p.value}</React.Fragment>;
       const info = tagChip(p.nodeId, nodes);
-      const color = info.missing ? '#ef4444' : chipColor(info.stage);
+      const color = info.missing ? '#ef4444' : chipColor(p.nodeId, nodes);
       return (
         <span key={i} className={styles.part} style={{ ['--chip-color' as string]: color }} data-unroll-part={p.nodeId} data-depth={p.depth} data-status={p.status}>
           <span className={styles.partHead}>

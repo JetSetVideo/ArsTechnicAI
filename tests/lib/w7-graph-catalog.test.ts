@@ -188,7 +188,9 @@ describe('D13 · output quality param', () => {
       const p = d.params.find((x) => x.id === 'imageSize');
       expect(p, d.type).toBeTruthy();
       expect(p!.default).toBe('1K');
-      expect(p!.options?.map((o) => o.value)).toEqual(IMAGE_SIZES.map((o) => o.value));
+      // R16 GN-9: Generate also lists 8K (Nano Banana 3 only — the plan sends 4K for Nano Banana 2).
+      const want = IMAGE_SIZES.map((o) => o.value);
+      expect(p!.options?.map((o) => o.value)).toEqual(d.type === 'generate' ? [...want, '8K'] : want);
     }
   });
 

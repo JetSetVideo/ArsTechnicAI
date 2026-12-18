@@ -1,0 +1,137 @@
+/* R16 lane CARD — Generate card face (the runnable sentence). Text ≥ 11 px at 100 %, every colour ≥ 4.5:1 on the
+   face surface rgb(19,17,33) (pinned in tests/lib/r16-card.test.ts). Targets ≥ 24 px tall. */
+
+.face {
+  /* z-index auto on purpose: the band (z 4) must rise above the version scrubber (z 3) to stay clickable. */
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgb(19, 17, 33);
+  color: #e6e6f2;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  pointer-events: none;
+}
+
+.band {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px 6px;
+  background: rgb(19, 17, 33);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  pointer-events: auto;
+  min-width: 0;
+}
+/* 2+ pictured versions: the versions badge moves to the top-right corner of the preview — keep the words clear of it. */
+.band[data-badge-top='1'] .sentence { padding-right: 104px; }
+
+.sentence,
+.status,
+.failed,
+.output {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  min-width: 0;
+}
+
+.lead { color: #c4c4d6; font-weight: 600; }
+
+.word {
+  min-height: 24px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: none;
+  border-bottom: 1px dotted rgba(230, 230, 242, 0.55);
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #f1f1fa;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.word:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.word:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+/* S3: a default printed dim — still readable (≥ 4.5:1). */
+.wordDim { color: #b3b3c9; font-weight: 500; border-bottom-color: rgba(179, 179, 201, 0.5); }
+
+/* S4: an empty slot is a question, neutral grey — never red. Two lines max, then the inspector has the rest. */
+.question,
+.batch {
+  font-weight: 500;
+  white-space: normal;
+  text-align: left;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+.question { color: #c9c9db; border-bottom-style: dashed; }
+.batch { color: #d9d9e8; }
+
+.failed {
+  color: #fca5a5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.output { flex-wrap: nowrap; align-items: flex-start; }
+.arrow { flex-shrink: 0; color: #b3b3c9; margin-top: 6px; }
+/* The real file name must be readable: wrap (any character) up to two lines instead of an ellipsis. */
+.file {
+  font-weight: 500;
+  color: #e6e6f2;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* One full-size cell, or the picture's 100 % height resolves to its natural size and overflows (crop). */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+}
+.picture {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+/* The card's `.nodePreview img { object-fit: cover }` (0,1,1) beats one class: prefix it. */
+.face .picture { object-fit: contain; }
+.text {
+  align-self: stretch;
+  justify-self: stretch;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: #d6d6e6;
+  white-space: pre-wrap;
+  overflow: hidden;
+}
+.empty { color: #8a8aa3; display: grid; place-items: center; }

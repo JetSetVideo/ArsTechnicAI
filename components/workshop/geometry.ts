@@ -1,5 +1,6 @@
 import type { PipelineNode } from '@/types/pipeline';
 import { portIndex } from '@/lib/pipeline/nodePorts';
+import { familyColor, FAMILY_OF_TYPE } from '@/lib/pipeline/typeFamily';
 import { inputRowIndex, liveWiredInputs, setAdaptiveEdgeSource } from '@/lib/pipeline/adaptivePorts';
 import { nodePosition, nodeSize, NODE_W, NODE_H, usePipelineStore } from '@/stores/pipelineStore';
 
@@ -9,16 +10,13 @@ setAdaptiveEdgeSource(() => usePipelineStore.getState().edges);
 export const PORT_TOP = 52;
 export const PORT_SPACING = 22;
 
-/** Port colors by data type — used for dots and edges. */
-export const PORT_COLORS: Record<string, string> = {
-  image: '#a855f7', 'image-set': '#f59e0b', video: '#ec4899', audio: '#14b8a6',
-  text: '#38bdf8', script: '#818cf8', shotlist: '#0ea5e9', storyboard: '#60a5fa',
-  character: '#22c55e', location: '#4ade80', palette: '#f59e0b', style: '#fbbf24',
-  mask: '#94a3b8', subtitle: '#f97316', timeline: '#fb923c', format: '#84cc16',
-  data: '#8a8aa2', any: '#cbd5e1', '3d': '#2dd4bf',
-  // R13: Film input (pictures or videos) — between the picture violet and the video pink.
-  media: '#c084fc',
-};
+/**
+ * Port colors by data type — used for dots and edges. R16 GN-5: one colour per data FAMILY (lib/pipeline/typeFamily.ts),
+ * so image / image-set / palette / style … all read the picture amber; ports also carry a family SHAPE in CSS.
+ */
+export const PORT_COLORS: Record<string, string> = Object.fromEntries(
+  Object.entries(FAMILY_OF_TYPE).map(([type, family]) => [type, familyColor(family)]),
+);
 
 export function inputPortPos(node: PipelineNode, portId: string): { x: number; y: number } | null {
   const wired = liveWiredInputs(node);

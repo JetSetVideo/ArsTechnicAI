@@ -57,7 +57,8 @@ describe('W10 stub defs — final ports + params skeleton', () => {
     expect(['prompt', 'sketch', 'annotate'].map((t) => PIPELINE_NODE_DEFS[t].execution)).toEqual(['author', 'author', 'author']);
     expect(PIPELINE_NODE_DEFS.import.execution).toBe('import');
     expect(PIPELINE_NODE_DEFS.generate.params.map((p) => p.id)).toEqual(expect.arrayContaining(
-      ['mode', 'model', 'aspectRatio', 'imageSize', 'variantCount', 'seed', 'textPreset', 'nameTemplate', 'saveTo', 'format', 'confirmAbove'],
+      // R16 H5: 'seed' removed (no Generate model takes one); R16 GN-9: NB3 'thinking' + 'background'.
+      ['mode', 'model', 'aspectRatio', 'imageSize', 'variantCount', 'thinking', 'background', 'textPreset', 'nameTemplate', 'saveTo', 'format', 'confirmAbove'],
     ));
   });
 

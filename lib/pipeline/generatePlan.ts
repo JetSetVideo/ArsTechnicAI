@@ -26,7 +26,8 @@ import type { AssetLayer, NodeVariant, PipelineEdge, PipelineNode } from '@/type
 import type { LineageRef, RunInput } from '@/lib/pipeline/runners';
 import { PIPELINE_NODE_DEFS, describeReferencePictures } from '@/lib/pipeline/catalog';
 import { findPort, portPicture } from '@/lib/pipeline/nodePorts';
-import { BANANA_TEXT_MODEL_NAMES, normalizeAspectRatio, normalizeImageSize, textModelOf } from '@/lib/pipeline/bananaModels';
+import { BANANA_TEXT_MODEL_NAMES, textModelOf } from '@/lib/pipeline/bananaModels';
+import { MODEL_OPTIONS, backgroundFor, ratioFor, sizeFor, thinkingFor, type GenerateModelId, type ModelBackground, type ModelThinking } from '@/lib/pipeline/generateModels';
 import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
 import { estimateUsd } from '@/lib/nb3/estimate';
 import { fillTemplate, promptPayload, replaceTags, wiredPromptVars } from '@/lib/pipeline/promptVars';
@@ -42,7 +43,7 @@ import { STYLE_DNA_TYPE, bibleFor, hasStoredBible, negativeText, refCap, styleFr
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
 export type GenerateMode = 'image' | 'text';
-export type GenerateModel = 'nb2' | 'nb3';
+export type GenerateModel = GenerateModelId;
 export type PictureRole = 'subject' | 'reference' | 'style' | 'location';
 export type TextPreset = 'describe' | 'label' | 'defects' | 'alt' | 'product' | 'shot' | 'dialogue' | 'free';
 
@@ -60,10 +61,13 @@ const ROLE_PHRASE: Record<PictureRole, string> = {
   location: 'location — use this place as the setting',
 };
 
-/** Plain-language model names (no "banana2 / NB3" jargon alone). */
+/**
+ * Plain-language model names (no "banana2 / NB3" jargon alone). R16 (H1): derived from MODEL_OPTIONS — both models make
+ * pictures from words, so `needsPicture` is false for both (kept for old readers).
+ */
 export const GENERATE_MODELS: Record<GenerateModel, { label: string; apiModel: string; needsPicture: boolean }> = {
-  nb2: { label: 'Nano Banana 2 · fast, text → picture', apiModel: 'gemini-3.1-flash-image', needsPicture: false },
-  nb3: { label: 'Nano Banana 3 · editing, needs a picture', apiModel: 'gemini-nano-banana-3', needsPicture: true },
+  nb2: { label: MODEL_OPTIONS.nb2.label, apiModel: MODEL_OPTIONS.nb2.apiModel, needsPicture: !MODEL_OPTIONS.nb2.makesFromWords },
+  nb3: { label: MODEL_OPTIONS.nb3.label, apiModel: MODEL_OPTIONS.nb3.apiModel, needsPicture: !MODEL_OPTIONS.nb3.makesFromWords },
 };
 export const TEXT_MODEL = { label: 'Gemini 3.8 Flash · reads pictures and documents', apiModel: 'gemini-3.8-flash' };
 /** R12 LK4: label of the text model a Generate card picked (params.textModel). */
@@ -86,7 +90,7 @@ export const TEXT_PRESETS: Record<TextPreset, { label: string; task: string; fie
 export const ALT_TEXT_MAX = 125;
 export const MAX_RUNS = 500;
 /** /api/pipeline/generate takes 14 pictures (R14: refCap of Gemini 3.x image); Nano Banana 3 takes the source + 12 references. */
-export const MAX_PICTURES: Record<'generate' | 'nb3', number> = { generate: refCap(GENERATE_MODELS.nb2.apiModel), nb3: 13 };
+export const MAX_PICTURES: Record<'generate' | 'nb3', number> = { generate: refCap(GENERATE_MODELS.nb2.apiModel), nb3: MODEL_OPTIONS.nb3.maxPictures };
 const PROMPT_TOKENS_PER_CHAR = 0.25;
 const IMAGE_INPUT_TOKENS = 1120;
 const TEXT_OUTPUT_TOKENS = 600;
@@ -110,9 +114,15 @@ export interface PlanCall {
   kind: 'image' | 'image-edit' | 'text' | 'edit';
   model: string;
   aspectRatio?: string;
-  imageSize?: '1K' | '2K' | '4K';
+  imageSize?: '1K' | '2K' | '4K' | '8K';
   /** Nano Banana 3: the change regions of the annotated picture become a hard mask (outside stays pixel-identical). */
   masked: boolean;
+  /**
+   * R16 (GN-9) Nano Banana 3 only, and ONLY when not the default (so done cards keep their item keys — `itemKey`
+   * hashes `call`): thinking ≠ 'minimal', background ≠ 'auto'.
+   */
+  thinking?: ModelThinking;
+  background?: ModelBackground;
 }
 
 export interface PlanItem {
@@ -126,6 +136,12 @@ export interface PlanItem {
   copy: number;
   prompt: string;
   pictures: PlanPicture[];
+  /**
+   * R16 (H1): `pictures[0]` is the picture to EDIT (Subject / Picture + notes). False = a picture made from words:
+   * every picture is a labelled extra (sketch, reference, character…) and none may become the edit base.
+   */
+  editsBase: boolean;
+  /** R16 (H5): never set — no Generate model takes a seed (kept optional so old readers compile). */
   seed?: number;
   /** Stem without extension, already library-safe for "project" (the server adds _2 on a clash). */
   stem: string;
@@ -155,6 +171,10 @@ export interface GeneratePlan {
   call: PlanCall;
   /** Wired-but-empty inputs, missing picture for Nano Banana 3, nothing to say, too many runs… Run stays off. */
   blockers: string[];
+  /** R16 GN-3 (CONTRACT): blockers[0] as a short "what to do" for the toolbar line 2 and the card subtitle. */
+  blockerShort?: string;
+  /** Short forms of every blocker, same order as `blockers`. */
+  blockerShorts?: string[];
   /** R12 fix C5: wire ids of the wired-but-empty inputs (the input list marks them — never match wording). */
   emptyInputs: string[];
   /** Shown, never blocking: "uses 1 of 4", pictures over the cap, unfilled {x}. */
@@ -382,19 +402,21 @@ const usableDir = (p: string | undefined): string | undefined =>
 // ── Cost ─────────────────────────────────────────────────────────────────────
 
 /** USD of ONE run (one call → one picture or one text). */
-export function runUsd(call: PlanCall, promptChars: number, pictures: number): number {
+export function runUsd(call: PlanCall, promptChars: number, pictures: number, editsBase = true): number {
   const promptTokens = Math.max(50, Math.round(promptChars * PROMPT_TOKENS_PER_CHAR));
   if (call.route === 'nb3') {
     const size = call.imageSize ?? '1K';
-    const extra = Math.max(0, pictures - 1) * IMAGE_INPUT_TOKENS + promptTokens;
-    return estimateUsd('edit', size, 1, 'minimal', call.masked) + (extra * MODEL_PRICES['gemini-nano-banana-3'].input) / 1e6;
+    // R16 (H1): from words, every picture is an extra input (no base picture is billed inside estimateUsd).
+    const base = editsBase ? 1 : 0;
+    const extra = Math.max(0, pictures - base) * IMAGE_INPUT_TOKENS + promptTokens;
+    return estimateUsd('edit', size, 1, call.thinking ?? 'minimal', call.masked, base) + (extra * MODEL_PRICES['gemini-nano-banana-3'].input) / 1e6;
   }
   if (call.kind === 'text') {
     const p = MODEL_PRICES[TEXT_MODEL.apiModel];
     return ((promptTokens + pictures * IMAGE_INPUT_TOKENS) * p.input + TEXT_OUTPUT_TOKENS * p.outputText) / 1e6;
   }
   const p = MODEL_PRICES[GENERATE_MODELS.nb2.apiModel];
-  const out = NB3_IMAGE_TOKENS[call.imageSize ?? '1K'];
+  const out = NB3_IMAGE_TOKENS[call.imageSize === '8K' ? '4K' : call.imageSize ?? '1K'];
   return ((promptTokens + pictures * IMAGE_INPUT_TOKENS) * p.input + out * (p.outputImage ?? 0)) / 1e6;
 }
 
@@ -407,6 +429,9 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const mode: GenerateMode = paramOf<string>(params, 'mode') === 'text' ? 'text' : 'image';
   const model: GenerateModel = paramOf<string>(params, 'model') === 'nb3' ? 'nb3' : 'nb2';
   const blockers: string[] = [];
+  const shorts: string[] = [];
+  /** Every blocker with its short "what to do" (CONTRACT blockerShort). */
+  const block = (long: string, short: string) => { blockers.push(long); shorts.push(short); };
   const warnings: string[] = [];
   const emptyInputs: string[] = [];
   const by = (port: string) => inputs.filter((i) => i.port === port);
@@ -431,7 +456,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     if (empty) {
       emptyInputs.push(i.edge.id);
       const port = findPort({ type: 'generate', params } as PipelineNode, i.port, 'in')?.label ?? i.port;
-      blockers.push(`${port}: ${label(i)} is wired but empty — ${wantsPicture ? 'give it a picture' : wantsText ? 'write or run it' : 'fill it'} first. Nothing was sent.`);
+      block(`${port}: ${label(i)} is wired but empty — ${wantsPicture ? 'give it a picture' : wantsText ? 'write or run it' : 'fill it'} first. Nothing was sent.`,
+        `${wantsPicture ? 'Give' : wantsText ? 'Write or run' : 'Fill'} ${label(i)} (${port} is empty)`);
     }
   }
 
@@ -458,7 +484,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
       const empty = own.variables.filter((v) => !filled[v]?.trim());
       empty.forEach((v) => emptyPromptVars.add(v));
       if (empty.length) {
-        blockers.push(`Prompt: ${empty.map((v) => `{${v}}`).join(' ')} in ${label(i)} ${empty.length === 1 ? 'is' : 'are'} empty — wire text into ${empty.length === 1 ? 'it' : 'them'} or give ${empty.length === 1 ? 'it' : 'them'} a list. Nothing was sent.`);
+        block(`Prompt: ${empty.map((v) => `{${v}}`).join(' ')} in ${label(i)} ${empty.length === 1 ? 'is' : 'are'} empty — wire text into ${empty.length === 1 ? 'it' : 'them'} or give ${empty.length === 1 ? 'it' : 'them'} a list. Nothing was sent.`,
+          `Fill ${empty.map((v) => `{${v}}`).join(' ')} in ${label(i)}`);
       }
       const ghosts = missingTagIds(promptBrief(i.source), ctx.graph.nodes).length;
       if (ghosts) warnings.push(`${label(i)} has ${ghosts} tag${ghosts === 1 ? '' : 's'} to a card that no longer exists — nothing is sent for ${ghosts === 1 ? 'it' : 'them'}.`);
@@ -565,9 +592,20 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
 
   // 4. Model / call.
   const hasBase = !!(axis || single);
-  const sizeParam = normalizeImageSize(paramOf<string>(params, 'imageSize')) ?? '1K';
-  const ratioParam = str(paramOf<string>(params, 'aspectRatio'));
-  const aspectRatio = ratioParam === 'source' ? undefined : normalizeAspectRatio(ratioParam);
+  // R16 (GN-9): shape and size from the MODEL's own lists (NB3: 14 shapes, 8K); a stored value the model does not
+  // take is moved to the nearest one it does, and the plan says so (never sent as-is, never silently).
+  const sized = sizeFor(model, paramOf<string>(params, 'imageSize'));
+  const sizeParam = sized.size as PlanCall['imageSize'];
+  const shaped = ratioFor(model, str(paramOf<string>(params, 'aspectRatio')));
+  const aspectRatio = shaped.ratio;
+  if (mode === 'image' && sized.changed) warnings.push(`${MODEL_OPTIONS[model].short} has no ${str(paramOf<string>(params, 'imageSize'))} size — ${sizeParam} is sent.`);
+  if (mode === 'image' && shaped.changed && aspectRatio) warnings.push(`${MODEL_OPTIONS[model].short} has no ${str(paramOf<string>(params, 'aspectRatio'))} shape — the closest, ${aspectRatio}, is sent.`);
+  const thinking = model === 'nb3' ? thinkingFor(model, params.thinking) : undefined;
+  const background = model === 'nb3' ? backgroundFor(model, params.background) : undefined;
+  const nb3Extras = {
+    ...(thinking && thinking !== MODEL_OPTIONS.nb3.thinking![0] ? { thinking } : {}),
+    ...(background && background !== MODEL_OPTIONS.nb3.background![0] ? { background } : {}),
+  };
   // Regions are drawn on ONE picture: they go to every batch item of the same size (or that very picture), as a hard
   // mask when Nano Banana 3 edits and there is a change region; otherwise as words, never promising pixel identity.
   const annSize = sizeOf(annotatedPic);
@@ -584,12 +622,12 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const call: PlanCall = mode === 'text'
     ? { route: 'generate', kind: 'text', model: textModelOf(params), masked: false }  // R12 LK4: params.textModel
     : model === 'nb3'
-      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked }  // any item masked (see PlanItem.masked)
+      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked, ...nb3Extras }  // any item masked (see PlanItem.masked)
       : { route: 'generate', kind: hasBase ? 'image-edit' : 'image', model: GENERATE_MODELS.nb2.apiModel, aspectRatio, imageSize: sizeParam, masked: false };
-  if (mode === 'image' && model === 'nb3' && !hasBase) {
-    blockers.push('Nano Banana 3 edits a picture: wire one into Pictures (as Subject) or Picture + notes — or switch to Nano Banana 2 to make one from words.');
-  }
-  const cap = MAX_PICTURES[call.route];
+  // R16 (H1): Nano Banana 3 makes pictures from words too (Google docs) — no base picture is no longer a blocker. With
+  // no Subject, every wired picture (sketch, reference, character…) goes as a labelled extra, never as the edit base.
+  // Nano Banana 3 from words: no source picture, so every picture is a ref (ops.ts: refs ≤ 12).
+  const cap = call.route === 'nb3' && !hasBase ? MODEL_OPTIONS.nb3.maxPictures - 1 : MAX_PICTURES[call.route];
 
   // 5. Text mode task.
   const preset = (TEXT_PRESETS[paramOf<string>(params, 'textPreset') as TextPreset] ? paramOf<string>(params, 'textPreset') : 'describe') as TextPreset;
@@ -597,13 +635,13 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const fieldsRaw = str(paramOf<string>(params, 'jsonFields')).split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
   const jsonFields = fieldsRaw.length ? fieldsRaw : TEXT_PRESETS[preset].fields;
   if (mode === 'text' && preset === 'free' && !instruction && !promptTexts.length) {
-    blockers.push('Free instruction: write what you want in Instruction (or wire a Prompt).');
+    block('Free instruction: write what you want in Instruction (or wire a Prompt).', 'Write the instruction');
   }
   if (mode === 'text' && !hasBase && !fixed.length && !docs.length && !promptTexts.length && !instruction) {
-    blockers.push('Nothing to read: wire a picture, a document or a prompt.');
+    block('Nothing to read: wire a picture, a document or a prompt.', 'Wire a picture, a document or a prompt');
   }
   if (mode === 'image' && !promptTexts.length && !instruction && !regionsAll.lines.length && !hasBase && !fixed.length) {
-    blockers.push('Nothing to make: write an Instruction or wire a Prompt.');
+    block('Nothing to make: write an Instruction or wire a Prompt.', 'Wire a prompt or a picture');
   }
 
   // 6. Batch size.
@@ -611,7 +649,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const count = Math.max(1, Math.min(6, Math.round(Number(paramOf<number>(params, 'variantCount') ?? 1)) || 1));
   const sets = items0.length;
   const runs = sets * combos.length * count;
-  if (runs > MAX_RUNS) blockers.push(`${runs} runs is over the ${MAX_RUNS}-run limit of one Run all — split the set or the lists.`);
+  if (runs > MAX_RUNS) block(`${runs} runs is over the ${MAX_RUNS}-run limit of one Run all — split the set or the lists.`, `${runs} runs — over ${MAX_RUNS}, split it`);
 
   // 7. Save settings.
   const saveTo = str(paramOf<string>(params, 'saveTo')) || 'project';
@@ -619,9 +657,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const ext = mode === 'text' ? (textFormat === 'json' ? 'json' : 'txt') : fmt;
   // Folder rules shared with the runner + server (lane safety): a refused folder blocks BEFORE anything is paid.
   const folderProblem = checkSaveFolder({ saveTo, folder: params.folder, subfolder: params.subfolder });
-  if (folderProblem) blockers.push(folderProblem);
-  const seedParam = Number(paramOf<number>(params, 'seed') ?? -1);
-  const seedLock = paramOf<boolean>(params, 'seedLock') === true;
+  if (folderProblem) block(folderProblem, 'Pick another save folder');
+  // R16 (H5): Seed / "Same seed for the whole batch" are gone — no Generate model takes a seed; stored values are ignored.
   const template = paramOf<string>(params, 'nameTemplate');
 
   // 8. Prompt (shared part).
@@ -762,11 +799,10 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
         }
         const name = it.label ?? node.title;
         const stem = finalStem(renderOutputStem(template, { project: ctx.project, node: node.title, name, n, vars, now: ctx.now }), saveAs, params.subfolder);
-        const seed = seedLock ? (seedParam >= 0 ? seedParam : lockedSeed(node.id)) : seedParam >= 0 ? seedParam + n - 1 : undefined;
         const from: LineageRef[] = sent.map((p) => ({ nodeId: p.nodeId, variantId: p.variantId, port: p.port }));
         items.push({
           n, setIndex: axis ? setIndex : undefined, setLabel: axis ? it.label : undefined, vars, copy, prompt,
-          pictures: sent, seed, stem, ext, from, originPath: origin, usd: runUsd({ ...call, masked: itemMasked }, prompt.length, sent.length),
+          pictures: sent, editsBase: !!(it.v && it.i), stem, ext, from, originPath: origin, usd: runUsd({ ...call, masked: itemMasked }, prompt.length, sent.length, !!(it.v && it.i)),
           name: nextName(stem), masked: itemMasked, regions: hasRegions,
           lossless: mode === 'image' && (isLossless(it.v) || (!!nodesOf && !ownName(it.v) && isLossless(lineageSource(it.v, nodesOf)))),
           docs: itemDocs.map((d) => d.name || d.title),
@@ -779,7 +815,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   if (allPics > cap) warnings.push(`Only the first ${cap} pictures are sent per run (${allPics} wired).`);
   const unfilled = [...new Set([...(items[0]?.prompt ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].filter((u) => !emptyPromptVars.has(u));
   if (unfilled.length) warnings.push(`Unfilled ${unfilled.map((u) => `{${u}}`).join(' ')} in the prompt — sent as written.`);
-  if (ctx.hasKey === false) blockers.push('Add your Google API key in Settings → AI Provider first.');
+  if (ctx.hasKey === false) block('Add your Google API key in Settings → AI Provider first.', 'Add your Google key in Settings');
 
   if (noFolder) warnings.push(`${noFolder === items0.length ? 'The pictures have' : `${noFolder} of ${items0.length} pictures have`} no folder on this machine (imports are library copies): saved to the project folder${sub ? ` as ${sub}-…` : ''}.`);
   const usdTotal = items.reduce((s, it) => s + it.usd, 0);
@@ -789,9 +825,11 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const folderLabel = saveTo === 'folder' ? (str(params.folder).trim() || 'the folder you choose')
     : saveTo === 'same' ? 'the same folder as the picture'
     : saveTo === 'subfolder' ? `a sub-folder “${str(params.subfolder).trim() || 'generated'}” beside the picture`
-    : `${ctx.project || 'project'}/Generated${sub ? ` · saved as ${sub}-… (folders: W11)` : ''}`;
+    // R16 (H9): the library is flat — say "Library", never "<project>/Generated"; a sub-folder is a name prefix.
+    : `Library${sub ? ` · names start with ${sub}-` : ''}`;
   return {
-    mode, model, modelLabel: mode === 'text' ? textModelLabel(params) : GENERATE_MODELS[model].label, call, blockers, emptyInputs, warnings,
+    mode, model, modelLabel: mode === 'text' ? textModelLabel(params) : GENERATE_MODELS[model].label, call, blockers,
+    ...(shorts.length ? { blockerShort: shorts[0], blockerShorts: shorts } : {}), emptyInputs, warnings,
     counts: { sets, lists: combos.length, count, runs },
     formula: `${sets} × ${combos.length} × ${count} = ${runs} run${runs === 1 ? '' : 's'}`,
     items, usdPerRun: items[0]?.usd ?? 0, usdTotal,

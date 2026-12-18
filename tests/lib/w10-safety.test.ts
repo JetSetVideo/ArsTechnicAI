@@ -334,8 +334,10 @@ describe('store — legacy empty imports never get a junk spec version (D9)', ()
 
 describe('confirm dialogs (D4)', () => {
   const src = (f: string) => readFileSync(resolve(__dirname, '../../', f), 'utf8');
-  it('Generate panel + Run pipeline focus Cancel and swallow Enter', () => {
-    for (const f of ['components/workshop/nodePanels/GeneratePanel.tsx', 'components/workshop/flow/RunTargetButton.tsx']) {
+  // R16 H4: the Generate panel's run row (and its confirm) is gone — the toolbar runs, so the gate moved with the
+  // confirm to RunTargetButton (runAll gives Generate its approveGenerateRun from that confirmed quote).
+  it('Run selection / Run pipeline focuses Cancel and swallows Enter', () => {
+    for (const f of ['components/workshop/flow/RunTargetButton.tsx']) {
       const s = src(f);
       expect(s, f).toMatch(/cancelRef\.current\?\.focus\(\)/);
       expect(s, f).toMatch(/ref=\{cancelRef\}[\s\S]{0,120}>Cancel</);

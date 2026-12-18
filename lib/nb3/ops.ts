@@ -6,7 +6,8 @@
 // (pages/api/nb3/run.ts) sends it; the workshop panel (Nb3Panel) builds ops.
 // Source: https://ai.google.dev/gemini-api/docs/image-generation (Dec 2026).
 //
-//   edit      prompt edit, optional hard mask (white = editable), alpha control
+//   edit      prompt edit, optional hard mask (white = editable), alpha control; without `image` = a picture
+//             made from words (+ labelled refs) — R16 H1
 //   layers    split into 3–6 full-canvas PNG layers (0 = inpainted background)
 //   cutout    isolate 1+ objects onto transparent RGBA PNGs
 //   upscale   direct upsampling to 2K / 4K / 8K (image only, no prompt)
@@ -31,7 +32,7 @@ export interface Nb3Image { mime: string; data: string }
 
 export interface Nb3Op {
   kind: Nb3Kind;
-  /** Source picture (base64, no data: prefix). Optional only for `svg`. */
+  /** Source picture (base64, no data: prefix). Optional for `svg` and for `edit` (from words, no mask). */
   image?: Nb3Image;
   /** Binary PNG mask, same pixel size as `image`; white (>127) = editable. `edit` only. */
   mask?: Nb3Image;
@@ -92,11 +93,14 @@ export function validateOp(op: unknown): { ok: true; op: Nb3Op } | { ok: false; 
   const okImage = (img: unknown) =>
     !!img && typeof (img as Nb3Image).data === 'string' && (img as Nb3Image).data.length > 0
     && /^image\/(png|jpeg|webp)$/.test(String((img as Nb3Image).mime));
-  if (o.kind !== 'svg' && !okImage(o.image)) return { ok: false, error: 'image (png/jpeg/webp base64) is required' };
+  // R16 (H1): `edit` without an image = a picture made from words (+ labelled refs) — Google documents text-to-image
+  // for gemini-nano-banana-3. A mask still needs its base picture (checked below).
+  if (o.kind !== 'svg' && o.kind !== 'edit' && !okImage(o.image)) return { ok: false, error: 'image (png/jpeg/webp base64) is required' };
   if (o.image && !okImage(o.image)) return { ok: false, error: 'image must be png/jpeg/webp base64' };
   if (o.mask !== undefined) {
     if (o.kind !== 'edit') return { ok: false, error: 'mask is only for edit' };
     if (!okImage(o.mask) || o.mask.mime !== 'image/png') return { ok: false, error: 'mask must be a PNG' };
+    if (!o.image) return { ok: false, error: 'a mask needs the picture it was drawn on' };
   }
   if (o.prompt !== undefined && (typeof o.prompt !== 'string' || o.prompt.length > 20000)) return { ok: false, error: 'prompt must be text (max 20000 chars)' };
   if ((o.kind === 'edit' || o.kind === 'svg') && !o.prompt?.trim()) return { ok: false, error: 'prompt is required' };

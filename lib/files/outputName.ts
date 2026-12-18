@@ -139,3 +139,59 @@ export function finalStem(stem: string, saveTo: string, subfolder: unknown): str
   if (saveTo === 'project') return libraryStem(sub ? `${sub}-${stem}` : stem);
   return aroundVersion(stem, (x) => x.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')) || 'image';
 }
+
+
+// ── R16 CARD (GN-6 / H9): the one "where and under which name" line, shared by the card face and the panel top ──
+
+/** The slice of a Generate plan the output line reads (structural, so this file stays free of plan imports). */
+export interface OutputLinePlan {
+  names: { first: string; last: string; repeats?: number };
+  folderLabel?: string;
+  items?: { name?: string; ext?: string; originPath?: string }[];
+}
+
+export interface OutputLine {
+  /** Next file name (first of the batch), e.g. "Paris_Generate_1.webp". '' when nothing will be saved. */
+  name: string;
+  /** Where it goes: "Library" (flat project library, H9) or the real folder. */
+  where: string;
+  /** Visible line: "Library · Paris_Generate_1.webp" / "Library · Paris_1.webp … Paris_6.webp". */
+  text: string;
+  /** Hover / screen-reader sentence (says the name is a preview and nothing is overwritten). */
+  title: string;
+  /** Files this batch writes. */
+  files: number;
+  /** True when the line names the library (project folder). */
+  library: boolean;
+}
+
+/**
+ * GN-6 / H9: `outputLine(plan, params)` — one truth for the card face and the panel header. The library is flat (a
+ * sub-folder becomes a name prefix), so the place reads "Library", never "<project>/Generated". `params.saveTo` picks
+ * the place; Same folder / Sub-folder with pictures that have no folder on this machine (imports) also land in the
+ * library — exactly what the plan's stems already say.
+ */
+export function outputLine(plan: OutputLinePlan, params: Record<string, unknown> = {}): OutputLine {
+  const items = plan.items ?? [];
+  const files = items.length;
+  const first = plan.names?.first ?? '';
+  const last = plan.names?.last ?? '';
+  const saveTo = typeof params.saveTo === 'string' && params.saveTo ? params.saveTo : 'project';
+  const folder = typeof params.folder === 'string' ? params.folder.trim() : '';
+  const sub = cleanSubfolderText(params.subfolder);
+  const noOrigin = items.length > 0 && items.every((it) => !it.originPath);
+  const library = saveTo === 'project' || ((saveTo === 'same' || saveTo === 'subfolder') && noOrigin);
+  const where = library ? 'Library'
+    : saveTo === 'folder' ? (folder || 'the folder you choose')
+    : saveTo === 'same' ? 'the picture’s folder'
+    : `sub-folder “${sub || 'generated'}” beside the picture`;
+  if (!first) {
+    return { name: '', where, text: `${where} · no file yet`, title: `Saves to ${where} — nothing to save until the card can run.`, files: 0, library };
+  }
+  const name = files > 1 && last && last !== first ? `${first} … ${last}` : first;
+  const repeats = plan.names?.repeats ?? 0;
+  const title = `Next file${files > 1 ? `s (${files})` : ''}: ${files > 1 && last !== first ? `${first} to ${last}` : first} in ${where}`
+    + ' — a preview of the next free name; a taken name gets _2, nothing is overwritten.'
+    + (repeats > 0 ? ` ${repeats} name${repeats > 1 ? 's repeat' : ' repeats'} in this batch.` : '');
+  return { name, where, text: `${where} · ${name}`, title, files, library };
+}

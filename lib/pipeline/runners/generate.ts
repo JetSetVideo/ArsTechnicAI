@@ -13,7 +13,9 @@
 // `meta.batchKey/batchRun/batchTotal/itemKey`, so Run all after a partial failure (or a Stop) resumes: items
 // already saved are not paid again. A complete batch with unchanged inputs = "up to date" (Run pipeline skips it).
 import { registerRunner, type RunContext } from '@/lib/pipeline/runners';
-import { savedPictureUrl } from '@/lib/files/saveClient';
+import { checkSaveTarget, needsSaveCheck, savedPictureUrl } from '@/lib/files/saveClient';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { memoBatchKey, memoItemKey } from '@/lib/pipeline/planCache';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
 import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
@@ -64,23 +66,52 @@ export function hashKey(text: string): string {
   return `${(h >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
 }
 
-/** What one run sends and where it lands: same key = the same paid call. */
+/**
+ * R16 H6 (SEC-01): what one run SENDS — same key = the same paid call. The file name, title, project name, format and
+ * Save to are NOT in it (renaming never re-pays); neither is the seed (no Generate model takes one, H5).
+ */
 export function itemKey(plan: GeneratePlan, item: PlanItem): string {
+  return memoItemKey(item, () => hashKey(JSON.stringify([
+    item.n, item.setLabel ?? '', item.vars, item.copy, item.prompt,
+    item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), plan.call,
+  ])));
+}
+
+/** The R10–R15 key (stem, ext and seed inside): only read, so batches saved before R16 still count as done. */
+function legacyItemKey(plan: GeneratePlan, item: PlanItem): string {
   return hashKey(JSON.stringify([
     item.n, item.setLabel ?? '', item.vars, item.copy, item.prompt,
     item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), item.seed ?? null, item.stem, item.ext, plan.call,
   ]));
 }
 
-/** Params that change the files but not the prompt (folder, format…); the spend limit is not part of a batch. */
+/** Params that never reach the model: the Save section (name, folder, format…), the spend limit, retired seeds. */
+const NOT_SENT = new Set(['confirmAbove', 'nameTemplate', 'saveTo', 'folder', 'subfolder', 'format', 'seed', 'seedLock']);
+function isNotSent(k: string): boolean {
+  if (k.startsWith('__') || NOT_SENT.has(k)) return true;
+  return PIPELINE_NODE_DEFS.generate?.params?.find((p) => p.id === k)?.section === 'Save';
+}
+
+/** Params that change what is sent (prompt, model, shape…); naming / saving params are left out (H6). */
 function batchParams(params: Record<string, unknown>): string {
+  return JSON.stringify(Object.keys(params ?? {}).sort()
+    .filter((k) => !isNotSent(k))
+    .map((k) => [k, params[k]]));
+}
+
+function legacyBatchParams(params: Record<string, unknown>): string {
   return JSON.stringify(Object.keys(params ?? {}).sort()
     .filter((k) => k !== 'confirmAbove' && !k.startsWith('__'))
     .map((k) => [k, params[k]]));
 }
 
 export function batchKeyOf(plan: GeneratePlan, scope: RunScope, params: Record<string, unknown>): string {
-  return hashKey(`${scope}|${batchParams(params)}|${itemsFor(plan, scope).map((it) => itemKey(plan, it)).join(',')}`);
+  return memoBatchKey(plan, scope, params, () =>
+    hashKey(`${scope}|${batchParams(params)}|${itemsFor(plan, scope).map((it) => itemKey(plan, it)).join(',')}`));
+}
+
+function legacyBatchKeyOf(plan: GeneratePlan, scope: RunScope, params: Record<string, unknown>): string {
+  return hashKey(`${scope}|${legacyBatchParams(params)}|${itemsFor(plan, scope).map((it) => legacyItemKey(plan, it)).join(',')}`);
 }
 
 export interface PendingRun {
@@ -96,30 +127,58 @@ export interface PendingRun {
   batchKey: string;
   /** Run id to stamp on the new versions (kept when resuming). */
   batchRun: string;
+  /** R16 STAB-01: item keys (R16 format) of this batch already saved — the runner carries them on in `meta.doneItems`. */
+  doneItems: string[];
 }
 
 const metaStr = (v: NodeVariant | undefined, k: string): string | undefined =>
   typeof v?.meta?.[k] === 'string' ? (v.meta[k] as string) : undefined;
 
-/** What a Run (scope) would do now, given the node's saved versions. Pure: panel, runner and Run pipeline share it. */
+const metaList = (v: NodeVariant | undefined, k: string): string[] => {
+  const raw = v?.meta?.[k];
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+};
+
+/**
+ * What a Run (scope) would do now, given the node's saved versions. Pure: panel, runner and Run pipeline share it.
+ * R16 STAB-01/STR-01: "done" no longer depends on the versions the card KEEPS (24): the newest version of a batch
+ * carries `meta.doneItems` = every item of that batch saved so far, so a 30-item batch is up to date after 30 saves.
+ */
 export function pendingRun(node: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }, plan: GeneratePlan, scope: RunScope, now = Date.now()): PendingRun {
   const all = itemsFor(plan, scope);
   const batchKey = batchKeyOf(plan, scope, node.params);
-  const newest = (node.variants ?? []).find((v) => metaStr(v, 'batchKey'));
+  const variants = node.variants ?? [];
+  const newest = variants.find((v) => metaStr(v, 'batchKey'));
   const lastRun = metaStr(newest, 'batchRun');
   const fresh = (): PendingRun => ({
     items: all, usd: all.reduce((s, it) => s + it.usd, 0), saved: 0, resuming: false, upToDate: false,
-    batchKey, batchRun: `${node.id}-${now.toString(36)}`,
+    batchKey, batchRun: `${node.id}-${now.toString(36)}`, doneItems: [],
   });
-  if (!newest || !lastRun || metaStr(newest, 'batchKey') !== batchKey) return fresh();
-  const done = new Set((node.variants ?? [])
-    .filter((v) => metaStr(v, 'batchRun') === lastRun && metaStr(v, 'batchKey') === batchKey)
-    .map((v) => metaStr(v, 'itemKey')).filter((k): k is string => !!k));
-  const left = all.filter((it) => !done.has(itemKey(plan, it)));
-  if (left.length === 0) return { ...fresh(), upToDate: true, saved: all.length };
+  if (!newest || !lastRun) return fresh();
+  // A batch saved before R16 carries the old key (file name inside): still recognised, never re-paid for that.
+  let legacy: string | undefined;
+  const sameBatch = (v: NodeVariant): boolean => {
+    const k = metaStr(v, 'batchKey');
+    if (k === batchKey) return true;
+    legacy ??= legacyBatchKeyOf(plan, scope, node.params);
+    return k === legacy;
+  };
+  if (!sameBatch(newest)) return fresh();
+  const done = new Set<string>(metaList(newest, 'doneItems'));
+  for (const v of variants) {
+    if (metaStr(v, 'batchRun') !== lastRun || !sameBatch(v)) continue;
+    const k = metaStr(v, 'itemKey');
+    if (k) done.add(k);
+    for (const d of metaList(v, 'doneItems')) done.add(d);
+  }
+  const isDone = (it: PlanItem): boolean => done.has(itemKey(plan, it)) || (legacy !== undefined && done.has(legacyItemKey(plan, it)));
+  const left = all.filter((it) => !isDone(it));
+  const leftSet = new Set(left);
+  const doneItems = all.filter((it) => !leftSet.has(it)).map((it) => itemKey(plan, it));
+  if (left.length === 0) return { ...fresh(), upToDate: true, saved: all.length, doneItems };
   return {
     items: left, usd: left.reduce((s, it) => s + it.usd, 0), saved: all.length - left.length, resuming: true,
-    upToDate: false, batchKey, batchRun: lastRun,
+    upToDate: false, batchKey, batchRun: lastRun, doneItems,
   };
 }
 
@@ -163,7 +222,12 @@ export interface GenerateDeps {
   buildMask?: (src: string, layers: AssetLayer[]) => Promise<{ base: string; mask: string } | null>;
   project: () => { id?: string; name?: string };
   now?: () => number;
+  /** R16 STR-02: false once the card was deleted — the batch stops before the next paid call. */
+  alive?: (nodeId: string) => boolean | Promise<boolean>;
 }
+
+/** R16 STR-07: an answer that says the model does not exist / is not served — every later item fails the same way. */
+export const MODEL_GONE_RE = /not found|not supported|no longer available|is not available|unknown model|model .*does not exist/i;
 
 async function postJson(f: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}): Promise<any> {
   const resp = await f(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -229,35 +293,63 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
 
   const items = pending.items;
   const batchTotal = itemsFor(plan, scope).length;
+  const params0 = node.params;
+  const saveTo0 = String(paramOf<string>(params0, 'saveTo') ?? 'project');
+  // R16 SEC-07/STR-03: ask the server BEFORE the first paid call whether it can save there (owner-only folders,
+  // real path, write permission) — the same preflight as the Character Sheet. A no = nothing paid.
+  if (items.length && needsSaveCheck(saveTo0)) {
+    const origins = saveTo0 === 'folder' ? [undefined] : [...new Set(items.map((it) => it.originPath))];
+    for (const originPath of origins.slice(0, 20)) {
+      try {
+        await checkSaveTarget({ saveTo: saveTo0, folder: params0.folder as string | undefined, subfolder: params0.subfolder as string | undefined, originPath, projectId: project.id }, { fetch: deps.fetch });
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        throw new Error(`Not run: ${why.replace(/\s*Nothing was sent\.?$/i, '')} — nothing was sent or spent.`);
+      }
+    }
+  }
   clearModelFailure(node.id);
   const cache = new Map<string, string | undefined>();
   const problems: string[] = [];
   let done = 0;
   let saved = 0;
+  /** R16 STAB-01: every item of this batch saved so far (earlier runs + this one), stamped on each new version. */
+  const doneItems = [...pending.doneItems];
+  let switchNote: string | undefined;
   const params = node.params;
   const saveTo = String(paramOf<string>(params, 'saveTo') ?? 'project');
   const headers: Record<string, string> = project.id ? { 'x-ars-project': encodeURIComponent(project.id) } : {};
 
   for (const item of items) {
     if (ctx.stopped()) { problems.push(`Stopped after ${done} of ${items.length}.`); break; }
+    // R16 STR-02: a deleted card stops its batch before the next paid call (its saved files stay in the Library).
+    if (deps.alive && !(await deps.alive(node.id))) { problems.push(`Stopped: the card was deleted — ${saved} of ${items.length} saved, nothing more was sent.`); break; }
     try {
       let image: string | undefined;
       let fromUrl: string | undefined;
       let text: string | undefined;
       let usedModel = plan.call.model;
       if (plan.call.route === 'nb3') {
-        const [base, ...refs] = item.pictures;
-        let baseData = (await sendPictures([base], deps, cache))[0].src;
+        // R16 H1: a Subject (or Picture + notes) is the picture to EDIT; without one, Nano Banana 3 makes the
+        // picture from words and every wired picture (sketch, reference, character…) is a labelled extra — never edited.
+        const editsBase = (item as { editsBase?: boolean }).editsBase !== false && item.pictures.length > 0;
+        const [base, ...rest] = editsBase ? item.pictures : [undefined, ...item.pictures];
+        let baseData = base ? (await sendPictures([base], deps, cache))[0].src : undefined;
         let mask: string | undefined;
-        if (plan.call.masked && deps.buildMask && base.layers?.length) {
+        if (base && baseData && plan.call.masked && deps.buildMask && base.layers?.length) {
           const built = await deps.buildMask(baseData, base.layers);
           if (built) { baseData = built.base; mask = built.mask; }
         }
-        const refData = await sendPictures(refs, deps, cache);
+        const refData = await sendPictures(rest as PlanPicture[], deps, cache);
+        const call = plan.call as typeof plan.call & { thinking?: string; background?: string };
         const r = await postJson(deps.fetch, '/api/nb3/run', {
           apiKey: ctx.apiKey,
-          op: { kind: 'edit', prompt: item.prompt, size: plan.call.imageSize, thinking: 'minimal', ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}) },
-          image: baseData, ...(mask ? { mask } : {}), refs: refData,
+          op: {
+            kind: 'edit', prompt: item.prompt, size: plan.call.imageSize, thinking: call.thinking ?? 'minimal',
+            ...(call.background ? { background: call.background } : {}),
+            ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
+          },
+          ...(baseData ? { image: baseData } : {}), ...(mask ? { mask } : {}), ...(refData.length ? { refs: refData } : {}),
         });
         fromUrl = r?.images?.[0]?.url;
         usedModel = r?.model ?? usedModel;
@@ -268,9 +360,10 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           kind: plan.call.kind, prompt: item.prompt, images: pics.map((p) => p.src), model: plan.call.model, apiKey: ctx.apiKey,
           ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
           ...(plan.call.imageSize ? { imageSize: plan.call.imageSize } : {}),
-          ...(item.seed !== undefined ? { seed: item.seed } : {}),
         });
         usedModel = r?.model ?? usedModel;
+        // R16 SEC-03: the server may only fall back to a model at or below the quoted price — say which one made it.
+        if (typeof r?.fellBackFrom === 'string' && !switchNote) switchNote = `Made with ${r.model}: ${r.fellBackFrom} is not available to your key (same price or less)`;
         if (plan.mode === 'text') {
           text = String(r?.text ?? '').trim();
           if (!text) throw new Error('The model returned no text');
@@ -293,17 +386,27 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       }
 
       let savedFile: any;
+      const saveBody = {
+        kind: text !== undefined ? 'text' : 'image',
+        ...(image ? { data: image } : {}), ...(fromUrl ? { url: fromUrl } : {}), ...(text !== undefined ? { text } : {}),
+        stem: item.stem, format, saveTo,
+        folder: params.folder, subfolder: params.subfolder, originPath: item.originPath, projectId: project.id,
+        ...((item as { lossless?: boolean }).lossless ? { lossless: true } : {}),
+      };
+      let saveStop: string | undefined;
       try {
-        savedFile = await postJson(deps.fetch, '/api/pipeline/save-output', {
-          kind: text !== undefined ? 'text' : 'image',
-          ...(image ? { data: image } : {}), ...(fromUrl ? { url: fromUrl } : {}), ...(text !== undefined ? { text } : {}),
-          stem: item.stem, format, saveTo,
-          folder: params.folder, subfolder: params.subfolder, originPath: item.originPath, projectId: project.id,
-          ...((item as { lossless?: boolean }).lossless ? { lossless: true } : {}),
-        }, headers);
+        savedFile = await postJson(deps.fetch, '/api/pipeline/save-output', saveBody, headers);
       } catch (err) {
         // A refused save fails every later run the same way: stop before paying for the next one.
-        throw new SaveStop(err instanceof Error ? err.message : String(err));
+        saveStop = err instanceof Error ? err.message : String(err);
+        // R16 SEC-07: this item is PAID — keep it in the Library rather than dropping it.
+        if (saveTo === 'project') throw new SaveStop(saveStop);
+        try {
+          savedFile = await postJson(deps.fetch, '/api/pipeline/save-output', { ...saveBody, saveTo: 'project', folder: undefined, subfolder: undefined, originPath: undefined }, headers);
+          problems.push(`Run ${item.n}: could not save to your folder (${saveStop.replace(/\.$/, '')}) — kept in the Library instead.`);
+        } catch {
+          throw new SaveStop(saveStop);
+        }
       }
       if (savedFile.fellBack) problems.push(`Run ${item.n}: the picture has no folder — saved to the project folder.`);
       ctx.addVersion({
@@ -318,13 +421,17 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           width: savedFile.width, height: savedFile.height, model: usedModel, __prompt: item.prompt,
           vars: item.vars, item: item.setLabel, run: item.n, generated: true,
           batchKey: pending.batchKey, batchRun: pending.batchRun, batchTotal, itemKey: itemKey(plan, item),
+          doneItems: [...doneItems, itemKey(plan, item)],
+          ...(switchNote ? { fellBackFrom: plan.call.model } : {}),
         },
         from: item.from,
       });
+      doneItems.push(itemKey(plan, item));
       saved += 1;
+      if (saveStop) throw new SaveStop(saveStop, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      problems.push(`Run ${item.n}${item.setLabel ? ` (${item.setLabel})` : ''}: ${message}`);
+      if (!(err instanceof SaveStop && err.kept)) problems.push(`Run ${item.n}${item.setLabel ? ` (${item.setLabel})` : ''}: ${message}`);
       if (err instanceof SaveStop) {
         problems.push(`Stopped: the file could not be saved, so nothing more was sent (${items.length - done - 1} not run). Fix Save to and press Run all — saved items are not paid again.`);
         break;
@@ -334,17 +441,23 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       if (failure) { noteModelFailure(node.id, failure, ctx.apiKey); break; }
       // A bad key or an exhausted quota fails every run the same way: stop instead of retrying 200 times.
       if (/api key|quota|rate limit|permission/i.test(message)) break;
+      // R16 STR-07: any "model not found / not supported" answer (any route, with or without a code) stops the batch.
+      if (MODEL_GONE_RE.test(message)) { problems.push(`Stopped: the model is not available — ${items.length - done - 1} not run.`); break; }
     }
     done += 1;
     ctx.progress(done / items.length);
   }
   const before = pending.saved;
+  if (switchNote) problems.unshift(switchNote);
   if (saved === 0) throw new Error(problems.join('\n') || 'Nothing was generated');
   if (problems.length) ctx.warn?.(`${before + saved} of ${batchTotal} saved · ${problems.join(' · ')}`);
 }
 
 /** A save-output refusal: the runner stops the batch on it (the next runs would be paid for nothing). */
-class SaveStop extends Error {}
+class SaveStop extends Error {
+  /** R16 SEC-07: the paid picture was kept in the Library (already reported). */
+  constructor(message: string, readonly kept = false) { super(message); }
+}
 
 export function browserGenerateDeps(): GenerateDeps {
   return {
@@ -362,6 +475,11 @@ export function browserGenerateDeps(): GenerateDeps {
     project: () => {
       const p = useUserStore.getState().currentProject;
       return { id: p?.id, name: p?.name };
+    },
+    // R16 STR-02: read the live canvas (lazy import: the store imports the runners).
+    alive: async (nodeId) => {
+      const { usePipelineStore } = await import('@/stores/pipelineStore');
+      return usePipelineStore.getState().nodes.some((n) => n.id === nodeId);
     },
   };
 }

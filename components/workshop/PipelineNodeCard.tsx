@@ -21,7 +21,8 @@ import {
 } from '@/lib/pipeline/nodeSizing';
 import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
-import { ADD_SLOT_PORT_ID, addSlotText, collapsesPorts, inputRows, isAdaptiveType, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import { ADD_SLOT_PORT_ID, addSlotText, collapsesPorts, inputRows, isAdaptiveType, pendingTabRow, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
+import { PICTURE_ROLE_PORTS, bindRoleStore, hasPictureRoles, portRoleSummary } from '@/lib/pipeline/pictureRoles';
 import {
   answeredBy, cardModel, cardSubtitle, deriveRunState, isModelUnreachable, modelFailureFor, modelFailuresVersion,
   subscribeModelFailures, versionsLabel,
@@ -32,11 +33,12 @@ import {
   bindFitStore, clearFitMemory, faceFitSize, faceNeedsFit, fitChangesSomething, fitToggleView, fitWithoutOverlap, isCardFitted, markFitted,
   nudgeNeighbours, relabelFit, toggleCardFit, type Rect,
 } from '@/lib/pipeline/cardFit';
-import { AddSlotChooser, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
+import { AddSlotChooser, announceLanding, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
 import promptStyles from './prompt/PromptComposition.module.css';
 import { PromptUnrolled } from './prompt/PromptText';
 import { untagCard, writeCardText } from './prompt/promptEdit';
-import { cardName, characterStatus, displayTitle, isLegacyImportType, shortCardId } from '@/lib/pipeline/nodeDisplay';
+import { cardName, characterStatus, displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { shortIdOf } from '@/lib/pipeline/planCache';
 import { bibleOf } from '@/lib/bible/legacy';
 import { BIBLE_NODE_TYPE } from '@/lib/bible/model';
 import { renameFromInspector } from './bible/BiblePanel';
@@ -68,9 +70,15 @@ bindFitStore(
   (id) => { const n = usePipelineStore.getState().nodes.find((x) => x.id === id); return n ? cardName(n) : 'the card'; },
 );
 
+// R16 GN-1: picture role switches (`setInputRole`, used by the Generate panel) write through the same store.
+bindRoleStore(
+  usePipelineStore as unknown as Parameters<typeof bindRoleStore>[0],
+  (n) => cardName(n as PipelineNode),
+);
+
 /** R15.2 CH-13: the short id chip ("#EBE7"), unique among the canvas' cards. */
 function useShortCardId(id: string): string {
-  return usePipelineStore((s) => shortCardId(id, s.nodes.map((n) => n.id)));
+  return usePipelineStore((s) => shortIdOf(id, s.nodes));
 }
 
 /** CH-9b / CH-9c: wired pictures into a Character's References that are still data URLs (not library files yet). */
@@ -210,7 +218,8 @@ function safeFocusVisible(el: EventTarget | null): boolean {
  * its own subtitle, plus the status the removed Run button used to show. No price here.
  */
 function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: string; apiKey: string }) {
-  const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id)) || node.status === 'running';
+  // R16 STAB-02 (P-WIRE-3): only a run the store is really doing counts — an undone delete brings back `status: 'running'`.
+  const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const blocker = usePipelineStore((st) => runnerOptions(node.type).blocker?.(node, st.nodes, st.edges));
   React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
   const runs = cardRuns(node);
@@ -385,7 +394,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   // Only `selectedId` needs to be a reactive subscription (it drives the
   // `isSelected` render below) — the rest are stable action functions and a
   // click-time-only flag, read live via getState() instead of subscribing.
-  const selectedId = usePipelineStore((s) => s.selectedId);
+  // R16 PERF-04 (P-WIRE-2): a boolean per card — selecting card B re-renders A (was selected) and B only.
+  const isSelected = usePipelineStore((s) => s.selectedId === node.id);
   const edges = usePipelineStore((s) => s.edges);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -437,7 +447,6 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     : groupDx !== null && groupDy !== null ? { x: stored.x + groupDx, y: stored.y + groupDy } : stored;
   const size = { w: dragW ?? storedSize.w, h: dragH ?? storedSize.h };
   const active = node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
-  const isSelected = selectedId === node.id;
   const isRunning = node.status === 'running';
   const isCharacter = node.type === BIBLE_NODE_TYPE;
   const shortId = useShortCardId(node.id);
@@ -888,6 +897,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         return;
       }
       const linked = store.completeEdge(hitNode, hitPort, hitType, hitSide);
+      // R16 GN-1: say where it landed (a picture's role), never silently.
+      if (linked && pending.origin === 'output') announceLanding(hitNode, pending.from, hitPort);
       if (!linked && hitNode !== sourceId) {
         explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: hitNode, hitSide, hitPortId: hitPort });
       }
@@ -961,13 +972,19 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (pending && portKeyAction(pending, side) === 'complete') {
       const wireSide: 'in' | 'out' = pending.origin === 'output' ? 'out' : 'in';
       const sourceId = pending.origin === 'output' ? pending.from : pending.to ?? '';
-      if (store.completeEdge(node.id, portId, portType, side)) announce(`Connected to ${title} · ${portLabel}.`);
+      if (store.completeEdge(node.id, portId, portType, side)) {
+        if (pending.origin === 'output') announceLanding(node.id, pending.from, portLabel);
+        else announce(`Connected to ${title} · ${portLabel}.`);
+      }
       else if (node.id !== sourceId) explainRefusedWire({ wireSide, wireType: pending.portType, sourceId, targetId: node.id, hitSide: side, hitPortId: portId });
       return;
     }
     store.startEdge(node.id, portId, portType, side);
     onWireMove?.(freeEnd.x, freeEnd.y);
-    announce(`Wire started from ${title} · ${portLabel}. Tab to ${side === 'out' ? 'an input' : 'an output'} port and press Enter to connect; Enter here again lists cards to add; Escape cancels.`);
+    // R16 A11Y-07: the words match the keys — Tab lands on each card's input that suits this wire (Pictures for a picture).
+    announce(side === 'out'
+      ? `Wire started from ${title} · ${portLabel}. Tab to a card: focus lands on its input for this wire; arrow keys move between its ports; Enter connects. Enter here again lists cards to add; Escape cancels.`
+      : `Wire started from ${title} · ${portLabel}. Tab to a card and use the arrow keys to reach an output port; Enter connects. Enter here again lists cards to add; Escape cancels.`);
   }, [node, onLinkMenu, onWireMove]);
 
   if (!def) return null;
@@ -1003,10 +1020,14 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const ports = nodePorts(node);
   // R15 PT-1: hover / focus unrolls the folded inputs BELOW the at-rest rows (wire ends and card height never move).
   const collapse = !folded && collapsesPorts(node.type);
-  const inRows = inputRows(node, wiredInputIds(node.id, edges), wire?.picking ? { side: wire.side, type: wire.type } : null,
-    { unrolled: collapse && (hovered || focusWithin || connectorOpen) });
+  const wiredHere = wiredInputIds(node.id, edges);
+  const pendingLook = wire?.picking ? { side: wire.side, type: wire.type } : null;
+  const inRows = inputRows(node, wiredHere, pendingLook, { unrolled: collapse && (hovered || focusWithin || connectorOpen) });
+  // R16 A11Y-07: while another card's output wire is pending, the card's Tab stop sits on the input that suits it.
+  const wireTabRow = pendingLook && wire?.nodeId !== node.id && !folded && !focusWithin
+    ? pendingTabRow(node, inRows, wiredHere, pendingLook) : -1;
   /** Roving tab stop over inputs (rows) then outputs (R12 fix A1). */
-  const portTabStop = Math.min(portFocus, inRows.length + ports.outputs.length - 1);
+  const portTabStop = wireTabRow >= 0 ? wireTabRow : Math.min(portFocus, inRows.length + ports.outputs.length - 1);
   const cardTitle = cardName(node);
 
   return (
@@ -1378,6 +1399,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           const { port } = row;
           const wiredIn = portConnected('in', port.id);
           const look = portLook(wire, node.id, 'in', port.id, port.type, wiredIn);
+          // R16 GN-1: a wired picture input says its ROLE ("Picture · Subject + Reference", "Picture · Sketch").
+          const roleText = wiredIn && hasPictureRoles(node.type) && PICTURE_ROLE_PORTS.includes(port.id) ? portRoleSummary(node, port.id, edges) : null;
+          const shownLabel = roleText ? `Picture · ${roleText}` : port.label;
+          const suits = i === wireTabRow;
           return (
             <div
               key={`in-${port.id}`}
@@ -1388,6 +1413,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               data-port-side="in"
               data-port-type={port.type}
               data-port-revealed={row.revealed ? '' : undefined}
+              data-port-role={roleText ?? undefined}
+              data-port-suits={suits ? '' : undefined}
               className={`${styles.port} ${styles.portIn} ${look}`}
               style={{
                 top: PORT_TOP + i * PORT_SPACING - 6,
@@ -1396,9 +1423,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               role="button"
               // R15 PT-1: unrolled rows are extra Tab stops after the card's roving stop, so Tab reaches them.
               tabIndex={i === portTabStop || (collapse && row.revealed) ? 0 : -1}
-              aria-label={`${port.label} input of ${cardTitle}`}
+              aria-label={`${port.label} input of ${cardTitle}${roleText ? ` · used as ${roleText}` : ''}${suits ? ' · suits this wire' : ''}`}
               title={wiredIn
-                ? `${port.label} — from ${wiredSources('in', port.id)}. Drag or click to connect another output.`
+                ? `${roleText ? `${shownLabel} (change the role in the inspector)` : port.label} — from ${wiredSources('in', port.id)}. Drag or click to connect another output.`
                 : `${port.label} (${port.type}${port.multi ? ', multi' : ''}) — not connected. Drag or click to connect an output (Enter from the keyboard)`}
               onKeyDown={(event) => portKeyDown(event, 'in', port.id, port.type, port.label)}
               onPointerDown={(event) => beginWire(event, 'in', port.id, port.type)}
@@ -1407,7 +1434,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               onPointerCancel={cancelWire}
               onContextMenu={cancelWire}
             >
-              <span className={styles.portLabel}>{port.label}</span>
+              <span className={styles.portLabel}>{shownLabel}</span>
             </div>
           );
         })}

@@ -41,7 +41,7 @@ export async function handleSaveOutput(req: NextApiRequest, res: NextApiResponse
   const hdr = req.headers['x-ars-project'];
   if (!request.projectId && typeof hdr === 'string') request.projectId = decodeURIComponent(hdr);
   try {
-    if ((body as { checkOnly?: unknown }).checkOnly === true) return res.status(200).json({ ok: true, ...checkSaveTarget(request) });
+    if ((body as { checkOnly?: unknown }).checkOnly === true) return res.status(200).json({ ok: true, ...(await checkSaveTarget(request)) });
     return res.status(200).json(await saveOutput(request));
   } catch (err) {
     const status = saveErrorStatus(err);

@@ -28,11 +28,33 @@ export class ModelUnavailableError extends Error {
   }
 }
 
-/** Error for a failed JSON route call: structured for model failures, a plain Error otherwise. */
-export function apiErrorFrom(url: string, status: number, data: unknown): Error {
+/**
+ * R16 STR-07: a model route answer that means "this model is not there for this key" even without the structured
+ * `code` (a raw Google 404 "models/… is not found", "not supported for generateContent", "not available").
+ * Quota / key / rate-limit sentences are NOT model failures.
+ */
+export function isModelNotFound(status: number, message: string): boolean {
+  const m = message.toLowerCase();
+  if (/api key|quota|rate limit|permission|billing/.test(m)) return false;
+  if (/\bmodels?\/[\w.\-]+.*\b(is )?not found\b/.test(m) || /\bmodel\b.*\bnot (found|supported|available)\b/.test(m)) return true;
+  if (/not supported for (generatecontent|interactions)/.test(m)) return true;
+  return status === 404 && /not found/.test(m);
+}
+
+/**
+ * Error for a failed JSON route call: structured for model failures, a plain Error otherwise.
+ * R16 STR-07: pass `model` (the API id the call asked for) and an UNSTRUCTURED "not found" answer becomes a
+ * ModelUnavailableError with `tried: [model]` — so every caller (Generate batch, Sheet, Edit) stops at the first one.
+ */
+export function apiErrorFrom(url: string, status: number, data: unknown, model?: string): Error {
   const body = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
   const message = typeof body.error === 'string' && body.error ? body.error : `${url} failed (${status})`;
-  if (body.code !== MODEL_UNAVAILABLE) return new Error(message);
+  if (body.code !== MODEL_UNAVAILABLE) {
+    if (model && isModelNotFound(status, message)) {
+      return new ModelUnavailableError({ code: MODEL_UNAVAILABLE, message, tried: [model] });
+    }
+    return new Error(message);
+  }
   return new ModelUnavailableError({
     code: MODEL_UNAVAILABLE,
     message,

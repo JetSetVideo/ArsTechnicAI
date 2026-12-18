@@ -23,7 +23,7 @@
 .modeNote { font-size: 0.62rem; color: #8d8da6; }
 
 .inputs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.input { display: flex; gap: 8px; padding: 6px; border-radius: 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); }
+.input { display: flex; gap: 8px; padding: 6px; border-radius: 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); border-left: 3px solid var(--family-color, rgba(255, 255, 255, 0.06)); }
 .inputEmpty { border-color: rgba(255, 110, 90, 0.55); background: rgba(255, 90, 70, 0.08); }
 .inputThumb { flex: 0 0 38px; height: 38px; border-radius: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.05); }
 .inputThumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -32,7 +32,7 @@
 .inputHead b { color: #fff; font-weight: 600; }
 .count { color: #ffd479; }
 .inputText { font-size: 0.62rem; color: #9a9ab2; line-height: 1.35; overflow-wrap: anywhere; }
-.roleRow { display: flex; flex-wrap: wrap; gap: 3px; }
+.roleRow { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .regions { margin: 2px 0 0; padding-left: 0; list-style: none; font-size: 0.62rem; color: #c9c9dc; display: flex; flex-direction: column; gap: 2px; }
 
 .formula { font-size: 0.78rem; font-weight: 600; color: #fff; margin: 2px 0; font-variant-numeric: tabular-nums; }
@@ -54,8 +54,6 @@
 .sent img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; background: rgba(255, 255, 255, 0.05); }
 .sent small { color: #8d8da6; }
 
-.runRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
-.runFirst { flex: 0 0 auto; }
 
 .confirm { margin-top: 8px; padding: 10px; border-radius: 8px; background: rgb(34, 34, 40); border: 1px solid rgba(255, 212, 121, 0.55); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
 .confirmTitle { font-size: 0.8rem; font-weight: 600; color: #ffd479; }
@@ -68,3 +66,40 @@
 }
 .cardNoteBad { color: #ffd2c9; background: rgba(255, 90, 70, 0.1); border-color: rgba(255, 110, 90, 0.35); }
 .cardNoteWarn { color: #ffe3b0; background: rgba(255, 170, 40, 0.1); border-color: rgba(255, 170, 40, 0.35); }
+
+/* ── R16 lane PANEL (GN-7, GN-6, A11Y-02/03/10/11/19) ─────────────────────────────────────────────── */
+/* GN-6: where + under which name, first line of the panel (outputLine — "Library · <file>"). */
+.outLine { display: flex; align-items: baseline; gap: 6px; font-size: 0.7rem; line-height: 1.4; color: #c9c9dc; margin: 0 0 6px; overflow-wrap: anywhere; }
+.outLine b { color: #fff; font-weight: 600; }
+.outLine svg { flex: 0 0 auto; align-self: center; color: #8d8da6; }
+/* GN-7: the whole request on top. */
+.request { margin: 0 0 8px; padding: 6px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); }
+.request > summary { min-height: 24px; display: flex; align-items: center; font-weight: 600; }
+/* Status line (running / failed model) — never sticky (A11Y-02: nothing covers a focused field). */
+.status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; font-size: 0.7rem; color: #d7f7ec; }
+.status > span { flex: 1; min-width: 0; }
+/* A11Y-10/19: selected chip = family fill + dark ink + check glyph (not a faint tint). */
+.chip { min-height: 24px; }
+.chipOn { border: 2px solid var(--family-color, var(--stage-color, #00d4aa)); background: var(--family-color, var(--stage-color, #00d4aa)); color: #0a0a0b; font-weight: 600; }
+.chipOn:hover { color: #0a0a0b; }
+.roleChip { min-height: 24px; }
+.modeImage { --family-color: #fbbf24; }
+.modeText { --family-color: #38bdf8; }
+/* GN-7: Add input = foldable, chips in the input's family colour; a click makes + wires the card. */
+.addInput { margin: 8px 0 2px; font-size: 0.68rem; color: #c9c9dc; }
+.addInputSummary { cursor: pointer; min-height: 24px; display: flex; align-items: center; gap: 6px; color: #c9c9dc; font-weight: 600; }
+.addInputChips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.addChip {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+  font-size: 0.68rem; line-height: 1.2; color: var(--family-color, #c9c9dc); background: rgb(34, 34, 40);
+  border: 1px solid color-mix(in srgb, var(--family-color, #a1a1aa) 60%, transparent);
+}
+.addChip:hover { background: color-mix(in srgb, var(--family-color, #a1a1aa) 18%, rgb(34, 34, 40)); color: #fff; }
+.addChipDot { width: 8px; height: 8px; border-radius: 2px; background: var(--family-color, #a1a1aa); }
+.addChip[data-family='text'] .addChipDot { border-radius: 50%; }
+.addChip[data-family='character'] .addChipDot { transform: rotate(45deg) scale(0.85); }
+/* A11Y-11: one visible 2 px ring on every control of the panel (fields, slider, checkbox, summaries, buttons). */
+.panel select:focus-visible, .panel input:focus-visible, .panel textarea:focus-visible, .panel summary:focus-visible,
+.panel button:focus-visible, .panel [tabindex]:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.panel select:focus, .panel input:not([type='checkbox']):not([type='range']):focus, .panel textarea:focus { border-color: #00d4aa; }
+.panel [aria-disabled='true'] { opacity: 0.45; cursor: default; }

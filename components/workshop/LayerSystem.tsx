@@ -543,7 +543,8 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
         <span>Created</span><b>{fmtDate(variant.createdAt)}</b>
         <span>Updated</span><b>{fmtDate(variant.updatedAt ?? variant.createdAt)}</b>
         {size && (<><span>Dimensions</span><b>{size.w} × {size.h}px</b></>)}
-        {!textOnly && (<><span>Seed</span><b>{variant.seed ?? '—'}</b></>)}
+        {/* R16 H5: Seed is no longer an option — show it only on versions that really recorded one. */}
+        {!textOnly && variant.seed !== undefined && (<><span>Seed</span><b>{variant.seed}</b></>)}
         <span>Model</span><b>{model}</b>
         {!textOnly && (<><span>Overlay layers</span><b>{variant.layers?.length ?? 0}</b></>)}
         <span>Pinned</span><b>{variant.pinned ? 'yes' : 'no'}</b>

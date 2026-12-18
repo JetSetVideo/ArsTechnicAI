@@ -72,6 +72,32 @@ if (typeof document !== 'undefined') {
 }
 
 type Tab = 'local' | 'cloud';
+
+type LivePictures = ReturnType<typeof picturesFromNodes>;
+const NO_PICTURES: LivePictures = [];
+type PictureSourceNode = Parameters<typeof picturesFromNodes>[0][number];
+/** Last answer of `livePicturesOf` + what it read per node (variants, title, file), compared by identity. */
+let livePicturesMemo: { deps: unknown[]; pictures: LivePictures } | null = null;
+
+/**
+ * R16 PERF-03: `picturesFromNodes(nodes)` that keeps its identity while no node's versions, title or file changed
+ * (moves, typing in a Prompt's params, selection), so the Explorer tree is not rebuilt per store write.
+ */
+function livePicturesOf(nodes: readonly PictureSourceNode[]): LivePictures {
+  const deps: unknown[] = [];
+  for (const n of nodes) deps.push(n.id, n.variants, n.title, n.params?.file);
+  const memo = livePicturesMemo;
+  if (memo && memo.deps.length === deps.length && memo.deps.every((v, i) => v === deps[i])) return memo.pictures;
+  const next = picturesFromNodes(nodes as PictureSourceNode[]);
+  const same = !!memo && memo.pictures.length === next.length && memo.pictures.every((a, i) => {
+    const b = next[i] as unknown as Record<string, unknown>;
+    const ar = a as unknown as Record<string, unknown>;
+    const keys = Object.keys(ar);
+    return keys.length === Object.keys(b).length && keys.every((k) => ar[k] === b[k]);
+  });
+  livePicturesMemo = { deps, pictures: same ? memo!.pictures : next };
+  return livePicturesMemo.pictures;
+}
 type TriState = 'neutral' | 'selected' | 'rejected';
 
 const FILE_FILTERS = [
@@ -489,7 +515,8 @@ function retitleNode(nodes: FileNode[], path: string, name: string): FileNode[] 
   });
 }
 
-const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighlighted?: boolean }> = ({ node, depth, parentHighlighted = false }) => {
+// R16 PERF-03: memoised — a row re-renders only when its own node / depth / highlight (or a store it reads) changes.
+const FileTreeItemWrapper = React.memo(function FileTreeItemWrapper({ node, depth, parentHighlighted = false }: { node: FileNode; depth: number; parentHighlighted?: boolean }) {
   const { expandedPaths, toggleExpanded, moveNode, deleteNode, renameNode, findNodeByPath } = useFileStore();
   const { selectedPaths, selectNode } = useExplorerSelection();
   const log = useLogStore((s) => s.log);
@@ -727,7 +754,7 @@ const FileTreeItemWrapper: React.FC<{ node: FileNode; depth: number; parentHighl
       parentHighlighted={parentHighlighted}
     />
   );
-};
+});
 
 // ─── Cloud asset card ─────────────────────────────────────────────────────────
 const CloudAssetCard: React.FC<{ asset: DbAsset }> = ({ asset }) => {
@@ -847,7 +874,8 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   const openProject = useUserStore((s) => s.currentProject);
   const openProjectPath = useFileStore((s) => s.currentProjectPath);
   const liveProjectId = usePipelineStore((s) => s.currentProjectId);
-  const liveNodes = usePipelineStore((s) => s.nodes);
+  // R16 PERF-03: the canvas' pictures, not the whole `nodes` (a keystroke or a drag must not rebuild the tree).
+  const livePictures = usePipelineStore((s) => livePicturesOf(s.nodes));
   const canvasProjects = useCanvasPictures();
   const projectTree = useMemo(() => mergeProjectPictures(
     rootNodes,
@@ -857,12 +885,12 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
       id: openProject.id,
       name: openProject.name,
       path: openProjectPath,
-      pictures: liveProjectId === openProject.id ? picturesFromNodes(liveNodes) : [],
+      pictures: liveProjectId === openProject.id ? livePictures : NO_PICTURES,
       loaded: liveProjectId === openProject.id,
     } : null,
-  ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, liveNodes]);
+  ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, livePictures]);
 
-  const filteredNodes = sortNodes(filterTree(projectTree, filter, kindFilters));
+  const filteredNodes = useMemo(() => sortNodes(filterTree(projectTree, filter, kindFilters)), [sortNodes, projectTree, filter, kindFilters]);
   const visibleRows = useMemo(
     () => flattenVisible(filteredNodes, expandedPaths),
     [filteredNodes, expandedPaths],

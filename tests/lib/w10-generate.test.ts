@@ -57,13 +57,15 @@ describe('generatePlan — batch = sets × list values × count', () => {
     expect(plan.ok).toBe(true);
   });
 
-  it('count multiplies; seed lock keeps one seed, otherwise seed + n − 1', () => {
+  // R16 H5 (DIG-01/STR-06): no Generate model takes a seed — stored seed / seed lock are ignored, never planned or sent.
+  it('count multiplies; stored seed values are ignored (no fake option)', () => {
     const p = promptOf('a red kite');
     const locked = generatePlan(gen({ variantCount: 3, seedLock: true }), [wire(p, 'text', 'prompt')]);
     expect(locked.formula).toBe('1 × 1 × 3 = 3 runs');
-    expect(new Set(locked.items.map((i) => i.seed))).toEqual(new Set([lockedSeed('gen1')]));
+    expect(locked.items.map((i) => i.seed)).toEqual([undefined, undefined, undefined]);
+    expect(lockedSeed('gen1')).toBeGreaterThan(0);
     const stepped = generatePlan(gen({ variantCount: 3, seed: 10 }), [wire(p, 'text', 'prompt')]);
-    expect(stepped.items.map((i) => i.seed)).toEqual([10, 11, 12]);
+    expect(stepped.items.map((i) => i.seed)).toEqual([undefined, undefined, undefined]);
     const random = generatePlan(gen({ variantCount: 2 }), [wire(p, 'text', 'prompt')]);
     expect(random.items.map((i) => i.seed)).toEqual([undefined, undefined]);
     expect(random.call.kind).toBe('image'); // no picture → text → picture
@@ -75,11 +77,13 @@ describe('generatePlan — batch = sets × list values × count', () => {
     expect(combinations({ bg: ['w', 'o'], a: ['f', 'b'] })).toEqual([{ bg: 'w', a: 'f' }, { bg: 'w', a: 'b' }, { bg: 'o', a: 'f' }, { bg: 'o', a: 'b' }]);
   });
 
-  it('Nano Banana 3 needs a picture; Nano Banana 2 does not', () => {
+  // R16 H1: Nano Banana 3 makes pictures from words too (was: "needs a picture").
+  it('Nano Banana 3 runs from words alone and edits a wired Subject', () => {
     const p = promptOf('a lighthouse at dawn');
     const nb3 = generatePlan(gen({ model: 'nb3' }), [wire(p, 'text', 'prompt')]);
-    expect(nb3.ok).toBe(false);
-    expect(nb3.blockers[0]).toMatch(/Nano Banana 3 edits a picture/);
+    expect(nb3.ok).toBe(true);
+    expect(nb3.items[0].editsBase).toBe(false);
+    expect(nb3.call).toMatchObject({ route: 'nb3', kind: 'edit' });
     const nb3pic = generatePlan(gen({ model: 'nb3' }), [wire(p, 'text', 'prompt'), wire(importOf(1), 'out', 'pictures', true)]);
     expect(nb3pic.ok).toBe(true);
     expect(nb3pic.call).toMatchObject({ route: 'nb3', kind: 'edit', model: 'gemini-nano-banana-3' });

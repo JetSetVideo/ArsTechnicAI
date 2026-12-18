@@ -1,0 +1,123 @@
+// R16 lane CARD (GN-4, H3): the Generate card face as a runnable sentence — PURE (no React, no store) so vitest pins
+// it. The face component (GenerateCardFace.tsx) draws these words; each word names the inspector field it opens.
+//
+//   Make ‹2 pictures› ‹16:9› ‹2K›            (image)      Write ‹a description› as ‹plain text›   (text)
+//   ‹what to make? — wire a Prompt or a picture›          (S4: an empty slot is a question, neutral grey — never red)
+//   → ‹Library · Paris_Generate_1.webp›                   (GN-6 / H9, outputLine)
+//
+// Status · model · price live in the header subtitle (H3, NoRunSubtitle); the face never repeats the price.
+import { outputLine, type OutputLine, type OutputLinePlan } from '@/lib/files/outputName';
+
+/** Inspector fields a face word opens (= `data-gen-param` ids in GeneratePanel, plus the inputs list). */
+export type GenerateFaceField =
+  | 'variantCount' | 'aspectRatio' | 'imageSize' | 'model' | 'textModel' | 'textPreset' | 'textFormat'
+  | 'nameTemplate' | 'saveTo' | 'inputs';
+
+export interface FaceWord {
+  /** Plain words between chips ("Make", "as"). */
+  lead?: string;
+  text: string;
+  field: GenerateFaceField;
+  /** S3: a default the user did not set — printed dim, still a button. */
+  dim?: boolean;
+  /** Accessible name: "Shape: 16:9 — change it". */
+  label: string;
+}
+
+/** The slice of a GeneratePlan the face reads (structural: MODEL may add fields freely). */
+export interface FacePlan extends OutputLinePlan {
+  mode: 'image' | 'text';
+  modelLabel?: string;
+  blockers: string[];
+  blockerShort?: string | string[];
+  counts: { sets: number; lists: number; count: number; runs: number };
+  formula: string;
+  items: (NonNullable<OutputLinePlan['items']>[number] & { pictures?: unknown[] })[];
+}
+
+const TEXT_TASK: Record<string, string> = {
+  describe: 'a description', label: 'the label text', defects: 'a defects list', alt: 'alt text',
+  product: 'product copy', shot: 'a shot description', dialogue: 'dialogue variants', free: 'your instruction',
+};
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
+const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** Line 1: the verb clause with its option words. */
+export function faceSentence(plan: FacePlan, params: Record<string, unknown>): FaceWord[] {
+  const count = Math.max(1, plan.counts?.count || Number(params.variantCount) || 1);
+  if (plan.mode === 'text') {
+    const preset = str(params.textPreset) || 'describe';
+    const task = TEXT_TASK[preset] ?? preset;
+    const json = str(params.textFormat) === 'json';
+    return [
+      { lead: 'Write', text: count > 1 ? `${count} × ${task}` : task, field: 'textPreset', dim: !params.textPreset, label: `Task: ${task}${count > 1 ? `, ${count} each` : ''} — change it` },
+      { lead: 'as', text: json ? 'JSON fields' : 'plain text', field: 'textFormat', dim: !params.textFormat, label: `Output: ${json ? 'JSON fields' : 'plain text'} — change it` },
+    ];
+  }
+  const ratio = str(params.aspectRatio) || 'source';
+  const hasPicture = (plan.items ?? []).some((it) => (it.pictures?.length ?? 0) > 0);
+  const shape = ratio === 'source' ? (hasPicture ? 'shape of the picture' : 'square') : ratio;
+  const size = str(params.imageSize) || '1K';
+  return [
+    { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many each: ${count} — change it` },
+    { text: shape, field: 'aspectRatio', dim: ratio === 'source', label: `Shape: ${ratio === 'source' ? `same as the picture (${shape} now)` : shape} — change it` },
+    { text: size, field: 'imageSize', dim: !params.imageSize, label: `Size: ${size} — change it` },
+  ];
+}
+
+export interface FaceStatus {
+  /** question = S4 (something to wire / fill, neutral grey); batch = more than one run (formula). */
+  kind: 'question' | 'batch';
+  text: string;
+  title: string;
+  field: GenerateFaceField;
+}
+
+/** Line 2: what is missing (as a question) or how many runs a batch makes. Null for a plain single run. */
+export function faceStatus(plan: FacePlan): FaceStatus | null {
+  if (plan.blockers.length) {
+    const short = Array.isArray(plan.blockerShort) ? plan.blockerShort[0] : plan.blockerShort;
+    const text = short || plan.blockers[0];
+    const more = plan.blockers.length > 1 ? ` (+${plan.blockers.length - 1} more in the inspector)` : '';
+    return { kind: 'question', text: `${text}${more}`, title: plan.blockers.join(' · '), field: 'inputs' };
+  }
+  if ((plan.counts?.runs ?? 1) > 1) {
+    return { kind: 'batch', text: plan.formula, title: `${plan.formula} — pictures × list values × how many each`, field: 'variantCount' };
+  }
+  return null;
+}
+
+export interface FaceModel {
+  words: FaceWord[];
+  status: FaceStatus | null;
+  output: OutputLine;
+}
+
+export function faceModel(plan: FacePlan, params: Record<string, unknown>): FaceModel {
+  return { words: faceSentence(plan, params), status: faceStatus(plan), output: outputLine(plan, params) };
+}
+
+// ── Word → field request (PANEL listens; DOM fallback in the face) ─────────────────────────────────────────
+
+export interface FieldRequest { nodeId: string; field: GenerateFaceField; at: number }
+let fieldRequest: FieldRequest | null = null;
+const fieldListeners = new Set<() => void>();
+
+/** A face word was pressed: the inspector should reveal + focus that field. */
+export function requestGenerateField(nodeId: string, field: GenerateFaceField, now = Date.now()): void {
+  fieldRequest = { nodeId, field, at: now };
+  fieldListeners.forEach((fn) => fn());
+}
+export function subscribeGenerateField(fn: () => void): () => void {
+  fieldListeners.add(fn);
+  return () => { fieldListeners.delete(fn); };
+}
+export const currentGenerateField = (): FieldRequest | null => fieldRequest;
+
+/** CSS selector of a field inside the inspector (GeneratePanel marks fields with `data-gen-param`). */
+export function fieldSelector(field: GenerateFaceField): string {
+  if (field === 'inputs') return '[data-gen-inputs], [data-gen-add-input], [data-gen-blocker]';
+  if (field === 'nameTemplate') return '[data-gen-param="nameTemplate"], [data-gen-names]';
+  return `[data-gen-param="${field}"]`;
+}

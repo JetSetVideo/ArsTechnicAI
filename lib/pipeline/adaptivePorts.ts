@@ -11,6 +11,7 @@
 import type { PipelineEdge, PipelinePort } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS, linkCandidates, portsCompatible } from '@/lib/pipeline/catalog';
 import { nodeInputs, typePorts, type PortNode } from '@/lib/pipeline/nodePorts';
+import { landsOnUsualInput, usualInputIds } from '@/lib/pipeline/wireGesture';
 
 /** Pseudo port id of the add slot (never stored on a wire). */
 export const ADD_SLOT_PORT_ID = '+input';
@@ -102,8 +103,12 @@ export function inputRows(
     rows.push({ kind: 'add', free, hidden, label: collapse ? `+${hidden.length}` : '+ input' });
   }
   const unrolled = collapse && !!opts?.unrolled;
+  // R16 GN-1 (STR-05): a picture wire reveals ONLY its usual input when the card has it free (or shows it already) —
+  // never three identical picture sockets 22 px apart, so a drop cannot land on Sketch by a few pixels.
+  const usual = pending && pending.side === 'out' ? usualFreeInput(node, pending.type, wired) : null;
   const wanted = (port: PipelinePort) =>
-    unrolled || (!!pending && pending.side === 'out' && portsCompatible(pending.type, port.type));
+    unrolled || (!!pending && pending.side === 'out' && portsCompatible(pending.type, port.type)
+      && (!usual || port.id === usual.id));
   for (const port of hidden) if (wanted(port)) rows.push({ kind: 'port', port, revealed: true });
   return rows;
 }
@@ -137,6 +142,48 @@ export function routeWire(node: AdaptiveNode, wireType: string, wired: ReadonlyS
   if (fits.length === 1) return { kind: 'port', port: fits[0] };
   const exact = fits.filter((p) => p.type === wireType);
   return { kind: 'choose', ports: [...exact, ...fits.filter((p) => !exact.includes(p))] };
+}
+
+/**
+ * R16 GN-1: the usual input a wire of `wireType` lands on directly (picture wires → Pictures), when it is free and
+ * compatible on this card; null for other wire types or when the usual input is taken (then `routeWire` decides).
+ */
+export function usualFreeInput(node: AdaptiveNode, wireType: string, wired: ReadonlySet<string>): PipelinePort | null {
+  if (!landsOnUsualInput(wireType)) return null;
+  const free = freeInputs(node, wired);
+  for (const id of usualInputIds(wireType)) {
+    const port = free.find((p) => p.id === id && portsCompatible(wireType, p.type));
+    if (port) return port;
+  }
+  return null;
+}
+
+/** R16 GN-1: where a wire dropped on the card body / add slot goes — the usual free input first, else `routeWire`. */
+export function dropRoute(node: AdaptiveNode, wireType: string, wired: ReadonlySet<string>): WireRoute {
+  const usual = usualFreeInput(node, wireType, wired);
+  return usual ? { kind: 'port', port: usual } : routeWire(node, wireType, wired);
+}
+
+/**
+ * R16 A11Y-07: the input row that should hold the card's roving Tab stop while another card's output wire is pending —
+ * the usual free input (Pictures for a picture), else the first free compatible row, else the add slot; −1 = none.
+ */
+export function pendingTabRow(
+  node: AdaptiveNode,
+  rows: readonly InputRow[],
+  wired: ReadonlySet<string>,
+  pending: PendingWireLook | null | undefined,
+): number {
+  if (!pending || pending.side !== 'out') return -1;
+  const usual = usualFreeInput(node, pending.type, wired);
+  if (usual) {
+    const at = rows.findIndex((r) => r.kind === 'port' && r.port.id === usual.id);
+    if (at >= 0) return at;
+  }
+  const free = new Set(freeInputs(node, wired).map((p) => p.id));
+  const fit = rows.findIndex((r) => r.kind === 'port' && free.has(r.port.id) && portsCompatible(pending.type, r.port.type));
+  if (fit >= 0) return fit;
+  return rows.findIndex((r) => r.kind === 'add');
 }
 
 // ── Wired sets ───────────────────────────────────────────────────────────────
