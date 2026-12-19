@@ -40,8 +40,9 @@ import {
   blockedLine, isDeliberateConfirm, LAST_FAILED, MADE_GONE, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
   runEndLine, runStartLine, shortFix, UP_TO_DATE_REASON, type QuoteNode, type RunButtonState, type RunQuote, type RunResult,
 } from '@/lib/pipeline/runQuote';
-import { cardLabels, modelBlocked, modelFailureFix, modelFailureFor, modelFailuresVersion, requestModelFix, subscribeModelFailures } from '@/lib/pipeline/runState';
+import { cardLabels, modelBlocked, modelFailureFix, modelFailureFor, modelFailuresVersion, requestModelFix, resizeFailure, subscribeModelFailures } from '@/lib/pipeline/runState';
 import { useKeyModels } from '@/lib/ai/keyModels';
+import { folderCountsVersion, subscribeFolderCounts } from '@/lib/expand/client';
 import { announce } from './canvasAnnouncer';
 import { revealCards } from '../film/links/revealCards';
 import { formatUsd } from '@/lib/usage/pricing';
@@ -74,7 +75,7 @@ const versionIds = (nodes: readonly PipelineNode[]) => new Map(nodes.map((n) => 
 /** What the refusal dialog shows: the blocked cards and the run that is still possible without them. */
 interface Refusal { blocked: QuoteNode[]; rest: string[]; restUsd: number }
 /** What the confirm is for: the quote, the scope it covers, whether it is a Run again, and when it opened. */
-interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; first?: boolean; openedAt: number }
+interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; first?: boolean; openedAt: number; /** R18 FIX P-PARENT-1: the price the click showed when the run grew since. */ grewFrom?: number }
 
 /** One confirm row's right side: "already done — paid again · 1 run · ≈ $0.07" / "already done — free". */
 function confirmLine(n: QuoteNode): string {
@@ -115,7 +116,10 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const edges = usePipelineStore((s) => s.edges);
   const project = useUserStore((s) => s.currentProject?.name);
   const failures = useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
-  const key = useMemo(() => quoteKey(nodes, edges), [nodes, edges]);
+  // R18 FIX O1 (MONEY P-UX-1): a Source folder's count arriving re-prices the card ("Counting the folder…" → N pictures).
+  const folderCounts = useSyncExternalStore(subscribeFolderCounts, folderCountsVersion, folderCountsVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- folderCounts = count record version (read inside quoteKey)
+  const key = useMemo(() => quoteKey(nodes, edges), [nodes, edges, folderCounts]);
   const only = selectedIds.join(',');
   const modelBlock = useMemo(
     () => (n: PipelineNode) => (modelBlocked(n, apiKey) ? 'model unavailable to your key' : undefined),
@@ -226,7 +230,15 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     return l.charAt(0).toLowerCase() + l.slice(1);
   };
   const named = (b: QuoteNode): QuoteNode => {
-    const l = labels.get(b.id); const short = modelShort(b);
+    const l = labels.get(b.id);
+    // R18 FIX O8 (ADV-01/ADV-02): a blocked Resize says the card's own plain sentence — a refused save folder is a
+    // set-up block ("can't save to …: …"), a missing model names the served one to use (never the key when one works).
+    const rn = b.blockKind === 'model' ? nodes.find((x) => x.id === b.id) : undefined;
+    if (rn && rn.type === 'image-expand') {
+      const f = resizeFailure(rn, { apiKey: apiKey || undefined, served: km.served, worked: km.worked });
+      return { ...b, ...(l && l !== b.title ? { title: l } : {}), short: f.short, blocker: f.text, ...(f.kind === 'folder' ? { blockKind: 'setup' as const } : {}) };
+    }
+    const short = modelShort(b);
     return l && l !== b.title ? { ...b, title: l, ...(short ? { short } : {}) } : short ? { ...b, short } : b;
   };
   const blocked = quote.blocked.map(named);
@@ -241,8 +253,9 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false, first = false) => {
     if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, first, openedAt: Date.now() }); return; }
     announce(runStartLine(runTitles(q), q.usd));
-    const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}), ...(first ? { first } : {}) });
-    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, first, openedAt: Date.now() });
+    // R18 FIX P-PARENT-1 (breaker M7): the click approves the price it showed — a run that grew since then asks first.
+    const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}), ...(first ? { first } : {}), approvedUsd: q.usd });
+    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, first, openedAt: Date.now(), ...(!r.quote.needsConfirm ? { grewFrom: q.usd } : {}) });
   };
   /** R16 FIX K2: run ONE item of the selected Generate (confirm when the price or a re-pay asks for it). */
   const tryOne = async () => {
@@ -425,6 +438,8 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
           <div id="run-pipeline-confirm-note" className={rp.note}>
             {ask.again
               ? `${ask.only ? 'These cards are' : 'Everything is'} done and nothing changed. Running again makes new versions and pays again: ${ask.quote.runs} paid run${ask.quote.runs === 1 ? '' : 's'}.`
+              : ask.grewFrom !== undefined
+              ? `The price grew from ≈ ${formatUsd(ask.grewFrom)} to ≈ ${formatUsd(ask.quote.usd)} since you pressed Run — an input changed. Nothing was sent.`
               : ask.quote.againUsd > 0 && ask.quote.usd <= ask.quote.limit
               ? `${repayLine(ask.quote).replace(/^./, (c) => c.toUpperCase())}.${/taken off the card/.test(repayLine(ask.quote)) ? '' : ' Running makes new versions and pays again.'}`
               : <>{ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your

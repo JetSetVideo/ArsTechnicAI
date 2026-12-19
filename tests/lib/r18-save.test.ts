@@ -2,7 +2,7 @@
 //  • cloud-sync folders (~/Library/CloudStorage/<provider>/…, iCloud Drive) are user folders; the rest of ~/Library stays blocked;
 //  • Resize (/api/expand/run → runExpand) saves through save-output's checks (typed + real path, K7 agent/app folders,
 //    SEC-04, write permission — all BEFORE the model) and records the file so GET save-output?file= serves it;
-//  • Resize results saved before R18 are registered from the project drafts (allowed folder + picture bytes only);
+//  • Resize results saved before R18 are registered one by one by the owner's "Show it here" (R18 FIX O5);
 //  • Extend never falls back to a pricier model; a billed no-picture answer stops (SEC-02/03 for Resize).
 // No network, no real HOME: a fake HOME under ~/.hermes/cache/scratch shaped like ~/Library/CloudStorage/<provider>/…;
 // the user's drafts and files are never read (ARS_DATA_DIR = a scratch data folder).
@@ -13,7 +13,7 @@ import path from 'path';
 import sharp from 'sharp';
 import { checkSaveFolder, isBlockedFolder, isCloudFolder } from '@/lib/files/saveFolder';
 import {
-  draftResizePaths, forgetDraftIndex, forgetSavedFiles, registerDraftPictures, savedPictureFile, savedPictureState,
+  draftResizePaths, forgetDraftIndex, forgetSavedFiles, registerSavedFile, savedPictureFile, savedPictureState,
 } from '@/lib/files/saveOutput';
 import { checkExpandTarget, runExpand, type ExpandResult } from '@/lib/expand/server';
 import { expandCandidates, makeGeminiCaller, ModelError, type ModelCaller } from '@/lib/expand/gemini';
@@ -139,7 +139,9 @@ describe('N1 registration of Resize results saved before R18', () => {
   const resizeNode = (variants: unknown[], type = 'image-expand') => ({ id: `n-${Math.random()}`, type, title: 'Resize', params: {}, variants });
   const version = (p: string, image = previewUrl(p)) => ({ id: `v-${Math.random()}`, image, meta: { name: path.basename(p), outputPath: p } });
 
-  it('a pre-R18 file (written without the ledger) shows once a draft names it; refusals keep their plain reason', async () => {
+  // R18 FIX O5 (lane SAFE) changed this behaviour on purpose (BRK-05): no automatic adoption from drafts and no bulk
+  // registration — the owner's "Show it here" registers ONE file (registerSavedFile). Same refusals, same reasons.
+  it('a pre-R18 file (written without the ledger) shows after "Show it here" when a draft names it; refusals keep their plain reason', async () => {
     const old = path.join(CLOUD, 'Louis-Robert-Car-Paris.png');
     await fs.copyFile(source, old); // stands for the pre-R18 Resize write (no ledger line)
     const text = path.join(CLOUD, 'fake.png');
@@ -163,21 +165,18 @@ describe('N1 registration of Resize results saved before R18', () => {
     ]);
     expect((await draftResizePaths()).sort()).toEqual([blocked, linked, old, text].sort());
 
-    // Bulk registration (POST route): refusals listed with reasons, idempotent.
-    const r = await registerDraftPictures();
-    expect(r.registered).toEqual([old]);
-    expect(r.skipped.map((s) => [path.basename(s.path), s.reason]).sort()).toEqual([
-      ['agent.png', 'it is in a system folder'], ['fake.png', 'not a PNG, JPEG or WebP picture'], ['linked.png', 'not a plain picture file'],
-    ]);
-    expect(await registerDraftPictures()).toMatchObject({ registered: [], known: 1 });
+    // A draft naming it is not enough any more: the card offers "Show it here", the preview still refuses.
+    expect(await savedPictureState(old)).toEqual({ ok: false, reason: 'saved before this version', canRegister: true });
+    await expect(savedPictureFile(old)).rejects.toThrow(/this app saved/);
+    await expect(registerSavedFile(old)).resolves.toMatchObject({ ok: true, known: false });
+    await expect(registerSavedFile(old)).resolves.toMatchObject({ ok: true, known: true });
     await expect(savedPictureFile(old)).resolves.toMatchObject({ type: 'image/png' });
 
-    // On-demand adoption inside the owner-only preview (no POST needed): a second draft names another old file.
-    const old2 = path.join(CLOUD, 'Second-Old-Resize.png');
-    await fs.copyFile(source, old2);
-    await expect(savedPictureFile(old2)).rejects.toThrow(/this app saved/);
-    await draft('r18save-b', [resizeNode([version(old2)])]);
-    await expect(savedPictureFile(old2)).resolves.toMatchObject({ type: 'image/png' });
+    await expect(registerSavedFile(text)).rejects.toThrow(/not a PNG, JPEG or WebP picture/);
+    await expect(registerSavedFile(blocked)).rejects.toThrow(/system folder/);
+    await expect(registerSavedFile(linked)).rejects.toThrow(/not a plain picture file/);
+    await expect(registerSavedFile(unnamed)).rejects.toThrow(/No Resize result/);
+    await expect(registerSavedFile(otherType)).rejects.toThrow(/No Resize result/);
     await expect(savedPictureFile(text)).rejects.toThrow();
     await expect(savedPictureFile(blocked)).rejects.toThrow(/System folders/);
     await expect(savedPictureFile(linked)).rejects.toThrow(/Only saved pictures/);
@@ -187,7 +186,6 @@ describe('N1 registration of Resize results saved before R18', () => {
     expect(await savedPictureState(path.join(CLOUD, 'gone.png'))).toEqual({ ok: false, reason: 'the file is not there any more (moved, renamed or deleted)' });
 
     await fs.rm(path.join(DATA, 'pipeline-r18save-a-draft.json'));
-    await fs.rm(path.join(DATA, 'pipeline-r18save-b-draft.json'));
   });
 
   it('register-saved route is owner only', async () => {
@@ -197,7 +195,7 @@ describe('N1 registration of Resize results saved before R18', () => {
       return { r, out };
     };
     const a = res();
-    await handleRegisterSaved({ method: 'POST', query: {}, headers: {} } as never, a.r as never, { kind: 'user', userId: 'u', roles: ['ADMIN'] } as never);
+    await handleRegisterSaved({ method: 'POST', query: {}, headers: {}, body: { file: path.join(CLOUD, 'nope.png') } } as never, a.r as never, { kind: 'user', userId: 'u', roles: ['ADMIN'] } as never);
     expect(a.out.status).toBe(403);
     const b = res();
     await handleRegisterSaved({ method: 'GET', query: { file: path.join(CLOUD, 'nope.png') }, headers: {} } as never, b.r as never, { kind: 'local' } as never);

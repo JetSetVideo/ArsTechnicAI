@@ -57,10 +57,23 @@ export function isCloudFolder(homeRest: string): boolean {
   return segs.every((s) => !s.startsWith('.'));
 }
 
-/** True when `abs` is `root` or inside it (case-insensitive: the Mac disk is). */
+/** Invisible characters some disks ignore in names (zero-width, bidi marks, soft hyphen, BOM). */
+const IGNORABLE = /[\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
+
+/**
+ * R18 FIX O6 (BRK-06): the name the Mac disk compares. APFS / HFS+ are case-insensitive with Unicode folding, so
+ * `~/.awſ` (long s) IS `~/.aws` on disk while `toLowerCase()` keeps them apart. Every folder check compares
+ * `foldPathName(x)`: NFKC (ſ → s, K (Kelvin) → K, ligatures, full-width letters), lower case, ß → ss, invisible
+ * characters dropped, NFKC again. Folding only ever makes two names EQUAL, so a check can only refuse more.
+ */
+export function foldPathName(s: string): string {
+  return s.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').replace(IGNORABLE, '').normalize('NFKC').toLowerCase();
+}
+
+/** True when `abs` is `root` or inside it (case-insensitive with Unicode folding: the Mac disk is). */
 function isInside(abs: string, root: string): boolean {
-  const a = `${normalise(abs).toLowerCase().replace(/\/+$/, '')}/`;
-  const r = `${normalise(root).toLowerCase().replace(/\/+$/, '')}/`;
+  const a = `${foldPathName(normalise(abs)).replace(/\/+$/, '')}/`;
+  const r = `${foldPathName(normalise(root)).replace(/\/+$/, '')}/`;
   return r !== '/' && a.startsWith(r);
 }
 
@@ -102,13 +115,14 @@ export function isBlockedFolder(abs: string, home?: string, appRoots: readonly s
   if (typeof abs !== 'string' || !abs.trim()) return true;
   // R16 FIX K7: the app's own checkout and data folder (.ars-data) — code and state the app/agents load.
   if (appRoots.some((r) => typeof r === 'string' && r.trim() && isInside(abs.trim(), r.trim()))) return true;
-  let p = normalise(abs.trim());
+  // R18 FIX O6: compare folded names (the disk's view), never the typed spelling.
+  let p = foldPathName(normalise(abs.trim()));
   if (p === '~' || p.startsWith('~/')) p = `/~home${p.slice(1)}`;
   else if (home) {
-    const h = normalise(home).replace(/\/$/, '');
-    if (h && (p === h || p.toLowerCase().startsWith(`${h.toLowerCase()}/`))) p = `/~home${p.slice(h.length)}`;
+    const h = foldPathName(normalise(home)).replace(/\/$/, '');
+    if (h && (p === h || p.startsWith(`${h}/`))) p = `/~home${p.slice(h.length)}`;
   }
-  const lower = `${p.toLowerCase().replace(/\/+$/, '')}/`;
+  const lower = `${p.replace(/\/+$/, '')}/`;
   if (lower === '/' || /^[a-z]:\/$/.test(lower)) return true;
   if (BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
   // R16 SEC-04: `/Volumes/Macintosh HD` is the start disk again (a link to /), so `/Volumes/<disk>/etc`,

@@ -19,7 +19,10 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { outputExtension, renderName, RESIZE_NAME_TEMPLATE } from '@/lib/expand/geometry';
 import { DEFAULT_EXPAND_MODEL, EXPAND_MODELS, normalizeFillMode } from '@/lib/expand/prompt';
 import { OUTPUT_SIZES, planLine, resizeLayout, resizeSettings, SHAPE_RATIOS } from '@/lib/expand/resize';
-import { requestExpandStop } from '@/lib/expand/client';
+import { checkExpandTarget, requestExpandStop } from '@/lib/expand/client';
+import { useKeyModels } from '@/lib/ai/keyModels';
+import { modelFailuresVersion, noteSaveCheck, resizeFailure, resizeRunNote, resizeSaveKey, saveRefusalFor, subscribeModelFailures } from '@/lib/pipeline/runState';
+import { useUserStore } from '@/stores/userStore';
 import { lastSaved, versionRows } from '@/lib/pipeline/versionInfo';
 import { placeWord } from '@/components/layout/explorerReveal';
 import { ExpandPlacementField, ExpandSourcesField } from '../expand/ExpandFields';
@@ -221,6 +224,68 @@ function modelShort(params: Record<string, unknown>): string {
 const NAME_TOKENS = ['name', 'node', 'v', 'w', 'h', 'ratio', 'q', 'date', 'time', 'model', 'n'] as const;
 const CONTENT = ['fillMode', 'framing', 'subjectNote', 'prompt', 'lighting', 'artStyle', 'negative'];
 
+/**
+ * R18 FIX O8 (ADV-10): a refused save folder is flagged as soon as it is chosen — one free check-only call (no picture
+ * read, no model, nothing written) per folder, after typing settles. The answer goes to runState (`noteSaveCheck`), so
+ * the toolbar blocks the card at once and the Output line says why.
+ */
+function useSaveCheck(node: PipelineNode, sourcePath: string | undefined): { state: 'idle' | 'checking' | 'ok' | 'refused'; reason?: string } {
+  const key = resizeSaveKey(node.params);
+  const projectId = useUserStore((st) => (st.currentProject as { id?: string } | null | undefined)?.id);
+  const [state, setState] = useState<{ key: string; state: 'checking' | 'ok' | 'refused'; reason?: string } | null>(null);
+  useEffect(() => {
+    if (!key) { setState(null); return undefined; }
+    const p = node.params;
+    const to = String(p.saveTo ?? 'library');
+    if (to === 'folder' && !String(p.folder ?? '').trim()) { setState(null); return undefined; }
+    if ((to === 'same' || to === 'subfolder') && !sourcePath) { setState(null); return undefined; }
+    let alive = true;
+    setState({ key, state: 'checking' });
+    const t = window.setTimeout(() => {
+      void checkExpandTarget({
+        saveTo: to, folder: typeof p.folder === 'string' ? p.folder : undefined, subfolder: typeof p.subfolder === 'string' ? p.subfolder : undefined,
+        source: { path: sourcePath, originPath: sourcePath }, ...(projectId ? { projectId } : {}),
+      }).then(() => {
+        if (!alive) return;
+        noteSaveCheck(node.id, key, null);
+        setState({ key, state: 'ok' });
+      }).catch((err: unknown) => {
+        if (!alive) return;
+        const why = (err instanceof Error ? err.message : String(err)).trim() || 'the folder was refused';
+        noteSaveCheck(node.id, key, why);
+        setState({ key, state: 'refused', reason: why });
+      });
+    }, 500);
+    return () => { alive = false; window.clearTimeout(t); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, sourcePath, projectId, node.id]);
+  if (!state || state.key !== key) return { state: 'idle' };
+  return { state: state.state, reason: state.reason };
+}
+
+/** O8: the panel's failure = the card's ONE plain sentence; the raw server text only under Details (ADV-11: short). */
+const FailureBlock: React.FC<{ node: PipelineNode; apiKey?: string }> = ({ node, apiKey }) => {
+  const km = useKeyModels(apiKey || undefined);
+  useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  const failed = node.status === 'error';
+  const f = failed ? resizeFailure(node, { apiKey: apiKey || undefined, served: km.served, worked: km.worked }) : null;
+  const note = failed ? null : resizeRunNote(node);
+  const text = f?.text ?? note?.text;
+  const details = f?.details ?? note?.details ?? '';
+  if (!text) return null;
+  return (
+    <div className={`${styles.summary} ${failed ? styles.summaryError : ''}`} role="status" data-resize-error data-resize-error-kind={f?.kind ?? note?.kind}>
+      <div data-resize-error-text>{text}</div>
+      {details && details !== text && (
+        <details className={s.request} data-resize-error-details>
+          <summary>Details</summary>
+          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 96, overflow: 'auto', font: '11px/1.3 Menlo, ui-monospace, monospace' }}>{details}</pre>
+        </details>
+      )}
+    </div>
+  );
+};
+
 export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const def = DEF();
   const setParam = usePipelineStore((st) => st.setParam);
@@ -228,6 +293,7 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const found = useExpandSources(node);
   const [picking, setPicking] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
+  const saveCheck = useSaveCheck(node, found.sources[0]?.path);
   if (!def) return null;
   const params = node.params;
   const settings = resizeSettings(params);
@@ -256,6 +322,8 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const noFolderReason = 'this picture has no folder — it came through a wire';
   const rows = versionRows(node);
   const last = lastSaved(rows);
+  const refusal = saveCheck.state === 'refused' ? saveCheck.reason : saveCheck.state === 'idle' ? saveRefusalFor(node) : undefined;
+  const refusalText = refusal ? resizeFailure({ ...node, status: 'error', error: refusal }).text : null;
 
   const pickFolder = async () => {
     setPicking(true);
@@ -313,9 +381,7 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
             aria-label="Stop after the current picture" title="Stop after the current picture"><Square size={12} aria-hidden /> Stop</button>
         </div>
       )}
-      {node.error && !isRunning && (
-        <div className={`${styles.summary} ${node.status === 'error' ? styles.summaryError : ''}`} role="status" data-resize-error>{node.error}</div>
-      )}
+      {node.error && !isRunning && <FailureBlock node={node} apiKey={apiKey} />}
       {settings.legacy && (
         <div className={styles.summary} role="note" data-resize-legacy>
           Saved with the older Expand settings ({String(params.size ?? 'ratio-16-9')}) — they still run as before.{' '}
@@ -327,6 +393,8 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
       <Section nodeId={node.id} k="made" summary={sentence}>
         <div className={s.outLine} data-resize-sentence>
           <span><b>{sentence}</b>{' · '}{mode === 'extend' ? <>with <b>{modelShort(params)}</b></> : <span data-resize-free>free — no model</span>}</span>
+          {/* O10 (ADV-14): the model chip stays reachable in the free modes, greyed — its menu says why no model is used */}
+          {mode !== 'extend' && <span className={s.modelChipSlot} data-resize-free-chip><ModelChip node={node} apiKey={apiKey} placement="panel" fieldHook={false} /></span>}
         </div>
         <div className={styles.facts} data-resize-plan>{planLine(src, settings, layout)}{source ? '' : ' (example picture)'}</div>
         <div className={styles.facts} data-resize-made-file>
@@ -399,13 +467,14 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
       )}
 
       {/* 5. Output — the same block as Generate's */}
-      <Section nodeId={node.id} k="output" summary={resizeOutputSummary({ format, where, next: fileName })}>
+      <Section nodeId={node.id} k="output" summary={refusalText ? `⚠ ${refusalText}` : resizeOutputSummary({ format, where, next: fileName })}>
         <div className={s.outLine} data-resize-out title={`${where}/${fileName}`}>
           <span>
             {last && <>Saved <b data-resize-out-last>{last.name}</b>{placeWord(last.where) !== where ? <> in {placeWord(last.where)}</> : null} · </>}
             {last ? 'next' : 'Next'} <b data-resize-out-name>{fileName}</b>{' · in '}<span data-resize-out-where>{where}</span>
           </span>
         </div>
+
         <Chips label="Format" hook="format" value={format} dflt="same" options={formatOptions} onPick={(v) => setParam(node.id, 'format', v)} />
         {(format === 'jpg' || format === 'webp') && <P node={node} id="quality" />}
         <div className={wf.field} data-resize-field="nameTemplate">
@@ -423,10 +492,14 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
           </div>
         </div>
         <P node={node} id="saveTo" options={saveToOptions} />
+        {/* O9: why a Save-to choice is unavailable is WRITTEN under the select, not only in an option tooltip */}
+        {noFolder && <div className={wf.fieldHelp} data-resize-saveto-why>“Same folder” and “Sub-folder beside it” are unavailable: {noFolderReason}.</div>}
         {noFolder && (saveTo === 'same' || saveTo === 'subfolder') && <div className={styles.warn}>Saving to the {projectPlace.toLowerCase()}: {noFolderReason}.</div>}
         {saveTo === 'folder' && (
           <>
             <P node={node} id="folder" />
+            {refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
+            {saveCheck.state === 'ok' && <div className={wf.fieldHelp} data-resize-save-ok>This folder can be used.</div>}
             <div className={s.row}>
               <button type="button" className={`${wf.layerAddBtn} ${styles.editorBtn}`} aria-disabled={picking || undefined} onClick={() => { if (!picking) void pickFolder(); }}>
                 {picking ? <Loader2 size={11} className={wf.spin} /> : <FolderOpen size={11} />} Choose folder…
@@ -436,6 +509,7 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
           </>
         )}
         {saveTo === 'subfolder' && <P node={node} id="subfolder" />}
+        {saveTo !== 'folder' && refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
       </Section>
     </div>
   );

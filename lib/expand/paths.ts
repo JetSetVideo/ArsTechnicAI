@@ -9,6 +9,7 @@
 
 import os from 'os';
 import path from 'path';
+import { foldPathName } from '@/lib/files/saveFolder';
 
 /** Formats sharp decodes in the prebuilt binaries on macOS arm64 and Linux x64. */
 export const SOURCE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.avif', '.gif']);
@@ -47,7 +48,8 @@ export function cleanUserPath(raw: string): string {
 export function isSystemPath(abs: string): boolean {
   if (typeof abs !== 'string' || !abs.trim()) return true;
   const unified = path.posix.normalize(abs.replace(/\\/g, '/'));
-  const lower = unified.toLowerCase().replace(/\/+$/, '') + '/';
+  // R18 FIX O6: the disk folds names (case + Unicode): compare the folded name, as saveFolder does.
+  const lower = foldPathName(unified).replace(/\/+$/, '') + '/';
   if (lower === '/') return true;
   return BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }

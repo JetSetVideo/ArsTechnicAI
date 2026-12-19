@@ -82,6 +82,11 @@ export async function assertWritableFolder(folder: string): Promise<void> {
   let cur = path.resolve(folder);
   for (let i = 0; i < 64; i += 1) {
     const st = await fs.stat(cur).catch(() => null);
+    // R18 FIX (BRK-04 P1): a link whose target is missing used to pass (the climb went past it) and the save then
+    // failed with EEXIST AFTER the paid call. Refuse it here, before anything is sent.
+    if (!st && (await fs.lstat(cur).catch(() => null))?.isSymbolicLink()) {
+      throw new SaveOutputError(`Save to: “${cur}” is a link to a folder that is not there. Pick another folder. Nothing was sent.`);
+    }
     if (st) {
       if (!st.isDirectory()) throw new SaveOutputError(`Save to: “${cur}” is a file, not a folder. Nothing was sent.`);
       try { await fs.access(cur, fsConstants.W_OK); } catch {
@@ -100,35 +105,86 @@ export async function assertWritableFolder(folder: string): Promise<void> {
 // Every picture written outside the library is recorded (real path) in .ars-data/saved-outputs.jsonl; GET ?file=
 // serves a file only when it is listed, is a plain file (no symlink) and starts with real picture bytes.
 // Under vitest the list stays in memory unless ARS_DATA_DIR is set (no writes into the repo's .ars-data).
-const SAVED = new Set<string>();
-let savedLoaded = false;
+//
+// R18 FIX O5: two kinds of line. `{path, at}` (no `how`) = a file this app wrote (save-output, Resize since R18 —
+// lines written before R18 FIX have this shape too and keep meaning "show it"). `{path, at, how:'registered', file}` =
+// a picture the owner asked to show with "Show it here" (a Resize result saved before R18); it is dropped as soon as
+// no project draft names it any more (`file` = the path as the draft wrote it).
+type SavedRecord = { how: 'saved' } | { how: 'registered'; file: string };
+const SAVED = new Map<string, SavedRecord>();
+let savedLoaded: Promise<void> | null = null;
+/** Ledger writes run one after the other (append / drop never interleave). */
+let ledgerQueue: Promise<unknown> = Promise.resolve();
 function savedLedgerPath(): string | null {
   if (process.env.ARS_DATA_DIR) return path.join(process.env.ARS_DATA_DIR, 'saved-outputs.jsonl');
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
   return path.join(process.cwd(), '.ars-data', 'saved-outputs.jsonl');
 }
-async function loadSaved(): Promise<void> {
-  if (savedLoaded) return;
-  savedLoaded = true;
+function recordOfLine(j: unknown): SavedRecord {
+  const o = (j ?? {}) as { how?: unknown; file?: unknown };
+  return o.how === 'registered' && typeof o.file === 'string' ? { how: 'registered', file: o.file } : { how: 'saved' };
+}
+function loadSaved(): Promise<void> {
+  if (savedLoaded) return savedLoaded;
+  savedLoaded = (async () => {
+    const file = savedLedgerPath();
+    if (!file) return;
+    const text = await fs.readFile(file, 'utf8').catch(() => '');
+    for (const line of text.split('\n')) {
+      try {
+        const j = JSON.parse(line);
+        if (typeof j?.path !== 'string') continue;
+        const rec = recordOfLine(j);
+        // A plain "saved" line wins over a registration of the same file.
+        if (rec.how === 'saved' || !SAVED.has(j.path)) SAVED.set(j.path, rec);
+      } catch { /* skip */ }
+    }
+  })();
+  return savedLoaded;
+}
+function queueLedger<T>(job: () => Promise<T>): Promise<T> {
+  const run = ledgerQueue.then(job, job);
+  ledgerQueue = run.catch(() => undefined);
+  return run;
+}
+async function appendRecord(real: string, rec: SavedRecord): Promise<void> {
   const file = savedLedgerPath();
   if (!file) return;
-  const text = await fs.readFile(file, 'utf8').catch(() => '');
-  for (const line of text.split('\n')) {
-    try { const p = JSON.parse(line)?.path; if (typeof p === 'string') SAVED.add(p); } catch { /* skip */ }
-  }
+  const line = rec.how === 'registered'
+    ? { path: real, at: new Date().toISOString(), how: 'registered', file: rec.file }
+    : { path: real, at: new Date().toISOString() };
+  await queueLedger(async () => {
+    await fs.mkdir(path.dirname(file), { recursive: true }).catch(() => {});
+    await fs.appendFile(file, `${JSON.stringify(line)}\n`).catch(() => {});
+  });
 }
 export async function rememberSavedFile(abs: string): Promise<void> {
   const real = (await fs.realpath(abs).catch(() => null)) ?? abs;
   await loadSaved();
-  if (SAVED.has(real)) return;
-  SAVED.add(real);
+  if (SAVED.get(real)?.how === 'saved') return;
+  SAVED.set(real, { how: 'saved' });
+  await appendRecord(real, { how: 'saved' });
+}
+/** R18 FIX O5: forget a REGISTERED record (memory + ledger file; other lines are kept byte for byte). */
+async function dropRegistered(real: string): Promise<void> {
+  if (SAVED.get(real)?.how !== 'registered') return;
+  SAVED.delete(real);
   const file = savedLedgerPath();
   if (!file) return;
-  await fs.mkdir(path.dirname(file), { recursive: true }).catch(() => {});
-  await fs.appendFile(file, `${JSON.stringify({ path: real, at: new Date().toISOString() })}\n`).catch(() => {});
+  await queueLedger(async () => {
+    const text = await fs.readFile(file, 'utf8').catch(() => null);
+    if (text === null) return;
+    const keep = text.split('\n').filter((line) => {
+      if (!line.trim()) return false;
+      try { const j = JSON.parse(line); return !(j?.path === real && recordOfLine(j).how === 'registered'); } catch { return true; }
+    });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, keep.length ? `${keep.join('\n')}\n` : '');
+    await fs.rename(tmp, file);
+  });
 }
 /** Test hook. */
-export function forgetSavedFiles(): void { SAVED.clear(); savedLoaded = false; }
+export function forgetSavedFiles(): void { SAVED.clear(); savedLoaded = null; }
 
 /** PNG / JPEG / WebP signatures (the only types the preview serves). */
 export function pictureTypeOfBytes(head: Buffer): string | null {
@@ -416,10 +472,19 @@ export async function savedPictureFile(raw: unknown): Promise<{ abs: string; typ
   const real = await assertRealFolder(path.dirname(abs)).then((dir) => path.join(dir, path.basename(abs)));
   await loadSaved();
   const realFile = (await fs.realpath(abs).catch(() => real));
-  // R18 N1: a Resize result saved before R18 was never recorded; it is adopted when a project draft's Resize version
-  // points at it (same rules as POST /api/pipeline/register-saved: allowed folder, real file, picture bytes).
-  if (!SAVED.has(realFile) && !SAVED.has(macAlias(realFile)) && !(await adoptDraftPicture(abs))) {
-    throw new SaveOutputError('Only pictures this app saved can be shown', 404);
+  // R18 FIX O5: nothing is adopted here any more (BRK-05). A Resize result saved before R18 shows only after the
+  // owner's "Show it here" (registerSavedFile); that record lasts while a project draft still names the file and
+  // the file is still a single-link plain file.
+  const key = SAVED.has(realFile) ? realFile : macAlias(realFile);
+  const rec = SAVED.get(key);
+  if (!rec) throw new SaveOutputError(NOT_SAVED, 404);
+  if (rec.how === 'registered') {
+    const { refs } = await draftIndex();
+    if (!refs.has(path.normalize(rec.file)) && !refs.has(path.normalize(abs))) {
+      await dropRegistered(key);
+      throw new SaveOutputError(NOT_SAVED, 404);
+    }
+    if (lst.nlink !== 1) throw new SaveOutputError('Only saved pictures can be shown');
   }
   const fh = await fs.open(abs, 'r');
   let head: Buffer;
@@ -429,17 +494,27 @@ export async function savedPictureFile(raw: unknown): Promise<{ abs: string; typ
   return { abs: realFile, type, size: lst.size };
 }
 
-// ── R18 N1: register Resize results saved before R18 ─────────────────────────────────────────────────────────────
-// Before R18 `/api/expand/run` wrote its own file and never recorded it, so the card's preview (GET ?file=) refused the
-// user's own Resize result. A file is adopted into the ledger only when ALL of these hold:
-//   • a project draft in the app's data folder has an `image-expand` (Resize) version whose `meta.outputPath` is that
-//     file AND whose card picture is the preview URL for that same path (what the Resize runner wrote);
+// ── R18 FIX O5 + O7: "Show it here" — explicit, one-file registration of Resize results saved before R18 ─────────
+// Before R18 `/api/expand/run` wrote its own file and never recorded it, so the card's preview (GET ?file=) refuses the
+// user's own Resize result. R18 adopted such files AUTOMATICALLY from any project draft (BRK-05: a forged draft made
+// any home picture servable for good). Now nothing is adopted on its own: the card shows "Can't show it here — saved
+// before this version · Show it here" and the OWNER's click registers THAT one file (POST /api/pipeline/register-saved
+// { file }) when ALL of these hold:
+//   • a project draft in the app's data folder has a Resize (`image-expand`) version whose `meta.outputPath` is that
+//     file, whose card picture is the preview URL for that same path and whose `meta.name` is the file's name
+//     (optionally: that project / card / version, when the click names them);
 //   • the folder is allowed (typed AND real path: no system / agent / app folder — cloud-sync folders are allowed);
-//   • it is a plain file (no link) that starts with PNG / JPEG / WebP bytes.
-// Owner only: the GET preview and POST /api/pipeline/register-saved both check the machine owner first.
-const DRAFT_FILE = /^pipeline-.+-draft\.json$/;
-const MAX_DRAFT_BYTES = 256 * 1024 * 1024;
+//   • it is a plain file (no symlink) with ONE link (a hard link could be any file's bytes) starting with PNG / JPEG /
+//     WebP bytes.
+// The record says `how:'registered'` and drops as soon as no draft names the file any more (checked when served).
+// O7 (BRK-07): drafts are indexed one file at a time, cached by name + mtime + size; only a changed draft is parsed
+// again, concurrent callers share one scan, and a draft over 64 MB is skipped.
+const DRAFT_FILE = /^pipeline-(.+)-draft\.json$/;
+const MAX_DRAFT_BYTES = 64 * 1024 * 1024;
 const PREVIEW_PREFIX = '/api/pipeline/save-output?';
+const NOT_SAVED = 'Only pictures this app saved can be shown';
+/** The card's reason word for a Resize result saved before R18 that "Show it here" can register. */
+export const SAVED_BEFORE_REASON = 'saved before this version';
 
 function draftsDir(): string | null {
   if (process.env.ARS_DATA_DIR) return process.env.ARS_DATA_DIR;
@@ -447,52 +522,94 @@ function draftsDir(): string | null {
   return path.join(process.cwd(), '.ars-data');
 }
 
-let draftIndex: { stamp: string; paths: string[] } | null = null;
+/** A Resize version that names a saved file (as the Resize runner wrote it). */
+export interface DraftResizeRef { file: string; name: string; projectId: string; nodeId: string; versionId: string }
+interface DraftFileIndex { mtimeMs: number; size: number; resize: DraftResizeRef[]; refs: string[] }
+interface DraftIndex { resize: DraftResizeRef[]; refs: Set<string>; parsed: number }
+
+const DRAFT_CACHE = new Map<string, DraftFileIndex>();
+let draftScan: Promise<DraftIndex> | null = null;
 /** Test hook. */
-export function forgetDraftIndex(): void { draftIndex = null; }
+export function forgetDraftIndex(): void { DRAFT_CACHE.clear(); draftScan = null; }
 
 /** The file a version's card picture previews (`/api/pipeline/save-output?file=<path>`), or null. */
 function previewedFile(image: unknown): string | null {
   if (typeof image !== 'string' || !image.startsWith(PREVIEW_PREFIX)) return null;
   try { return new URLSearchParams(image.slice(PREVIEW_PREFIX.length)).get('file'); } catch { return null; }
 }
+const absFile = (p: unknown): string | null => (typeof p === 'string' && path.isAbsolute(p) && !p.includes('\0') ? path.normalize(p) : null);
+
+function indexDraft(fileName: string, text: string): Omit<DraftFileIndex, 'mtimeMs' | 'size'> {
+  const resize: DraftResizeRef[] = [];
+  const refs = new Set<string>();
+  let draft: { projectId?: unknown; nodes?: unknown };
+  try { draft = JSON.parse(text); } catch { return { resize, refs: [] }; }
+  const projectId = typeof draft?.projectId === 'string' ? draft.projectId : (DRAFT_FILE.exec(fileName)?.[1] ?? '');
+  const nodes = Array.isArray(draft?.nodes) ? draft.nodes : [];
+  for (const node of nodes as Array<{ id?: unknown; type?: unknown; variants?: unknown }>) {
+    if (!node || !Array.isArray(node.variants)) continue;
+    for (const v of node.variants as Array<{ id?: unknown; image?: unknown; meta?: Record<string, unknown> }>) {
+      const shown = absFile(previewedFile(v?.image));
+      const out = absFile(v?.meta?.outputPath);
+      if (shown) refs.add(shown);
+      if (out) refs.add(out);
+      if (node.type !== 'image-expand' || !out || shown !== out) continue;
+      resize.push({
+        file: out, name: typeof v.meta?.name === 'string' ? v.meta.name : '', projectId,
+        nodeId: typeof node.id === 'string' ? node.id : '', versionId: typeof v.id === 'string' ? v.id : '',
+      });
+    }
+  }
+  return { resize, refs: [...refs] };
+}
+
+async function scanDrafts(): Promise<DraftIndex> {
+  const dir = draftsDir();
+  if (!dir) return { resize: [], refs: new Set(), parsed: 0 };
+  const names = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => DRAFT_FILE.test(n)).sort();
+  const seen = new Set(names);
+  for (const k of [...DRAFT_CACHE.keys()]) if (!seen.has(k)) DRAFT_CACHE.delete(k);
+  let parsed = 0;
+  const resize: DraftResizeRef[] = [];
+  const refs = new Set<string>();
+  for (const n of names) {
+    const st = await fs.stat(path.join(dir, n)).catch(() => null);
+    if (!st || !st.isFile() || st.size > MAX_DRAFT_BYTES) { DRAFT_CACHE.delete(n); continue; }
+    let entry = DRAFT_CACHE.get(n);
+    if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+      const text = await fs.readFile(path.join(dir, n), 'utf8').catch(() => null);
+      if (text === null) { DRAFT_CACHE.delete(n); continue; }
+      entry = { mtimeMs: st.mtimeMs, size: st.size, ...indexDraft(n, text) };
+      DRAFT_CACHE.set(n, entry);
+      parsed += 1;
+    }
+    resize.push(...entry.resize);
+    for (const r of entry.refs) refs.add(r);
+  }
+  return { resize, refs, parsed };
+}
+
+/** Every draft's Resize refs + every file any draft version names. One scan at a time (callers share it). */
+export function draftIndex(): Promise<DraftIndex> {
+  if (draftScan) return draftScan;
+  const run = scanDrafts().finally(() => { if (draftScan === run) draftScan = null; });
+  draftScan = run;
+  return run;
+}
 
 /** Every picture a Resize version in a project draft says it saved (absolute paths, de-duplicated, read-only). */
 export async function draftResizePaths(): Promise<string[]> {
-  const dir = draftsDir();
-  if (!dir) return [];
-  const names = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => DRAFT_FILE.test(n)).sort();
-  const stats = await Promise.all(names.map((n) => fs.stat(path.join(dir, n)).catch(() => null)));
-  const stamp = names.map((n, i) => `${n}:${stats[i]?.mtimeMs ?? 0}:${stats[i]?.size ?? 0}`).join('|');
-  if (draftIndex && draftIndex.stamp === stamp) return draftIndex.paths;
-  const found = new Set<string>();
-  for (let i = 0; i < names.length; i += 1) {
-    const st = stats[i];
-    if (!st || !st.isFile() || st.size > MAX_DRAFT_BYTES) continue;
-    let draft: { nodes?: unknown };
-    try { draft = JSON.parse(await fs.readFile(path.join(dir, names[i]), 'utf8')); } catch { continue; }
-    const nodes = Array.isArray(draft?.nodes) ? draft.nodes : [];
-    for (const node of nodes as Array<{ type?: unknown; variants?: unknown }>) {
-      if (node?.type !== 'image-expand' || !Array.isArray(node.variants)) continue;
-      for (const v of node.variants as Array<{ image?: unknown; meta?: Record<string, unknown> }>) {
-        const out = v?.meta?.outputPath;
-        if (typeof out !== 'string' || !path.isAbsolute(out) || out.includes('\0')) continue;
-        if (previewedFile(v.image) !== out) continue;
-        found.add(path.normalize(out));
-      }
-    }
-  }
-  draftIndex = { stamp, paths: [...found] };
-  return draftIndex.paths;
+  return [...new Set((await draftIndex()).resize.map((r) => r.file))];
 }
 
-/** null when `abs` may join the ledger (allowed folder, real file, picture bytes), else the plain reason. */
+/** null when `abs` may join the ledger (allowed folder, single-link plain file, picture bytes), else the plain reason. */
 async function adoptRefusal(abs: string): Promise<string | null> {
   if (!PREVIEW_TYPES[path.extname(abs).toLowerCase()]) return 'not a PNG, JPEG or WebP picture';
   if (offLimits(path.dirname(abs))) return 'it is in a system folder';
   const lst = await fs.lstat(abs).catch(() => null);
   if (!lst) return 'the file is not there any more';
   if (lst.isSymbolicLink() || !lst.isFile()) return 'not a plain picture file';
+  if (lst.nlink !== 1) return 'not a plain picture file (it is linked to another file)';
   try { await assertRealFolder(path.dirname(abs)); } catch { return 'it is in a system folder'; }
   const fh = await fs.open(abs, 'r').catch(() => null);
   if (!fh) return 'this app cannot read the file';
@@ -502,50 +619,62 @@ async function adoptRefusal(abs: string): Promise<string | null> {
   return null;
 }
 
-/** On-demand adoption for the preview: true when `abs` is a Resize result named by a draft and passes every check. */
-export async function adoptDraftPicture(abs: string): Promise<boolean> {
+/** Which card version the click is about (all optional; given = must match). */
+export interface ShowItHereWhere { projectId?: unknown; nodeId?: unknown; versionId?: unknown }
+
+/** The draft Resize version that names `abs` with its own file name (and matches `where`), or null. */
+async function namingVersion(abs: string, where: ShowItHereWhere = {}): Promise<DraftResizeRef | null> {
   const want = path.normalize(abs);
-  const listed = await draftResizePaths();
-  if (!listed.includes(want)) return false;
-  if (await adoptRefusal(want)) return false;
-  await rememberSavedFile(want);
-  return true;
+  const base = path.basename(want);
+  const eq = (given: unknown, have: string) => typeof given !== 'string' || !given || given === have;
+  const { resize } = await draftIndex();
+  return resize.find((r) => r.file === want && r.name === base
+    && eq(where.projectId, r.projectId) && eq(where.nodeId, r.nodeId) && eq(where.versionId, r.versionId)) ?? null;
 }
 
-export interface RegisterSavedResult {
-  /** Files that joined the ledger now. */
-  registered: string[];
-  /** Already in the ledger. */
-  known: number;
-  /** Named by a draft but refused, with the plain reason. */
-  skipped: { path: string; reason: string }[];
-}
+export interface ShowItHereResult { ok: true; file: string; known: boolean }
 
-/** POST /api/pipeline/register-saved: register every Resize result the drafts name (idempotent). */
-export async function registerDraftPictures(): Promise<RegisterSavedResult> {
+/**
+ * POST /api/pipeline/register-saved { file, projectId?, nodeId?, versionId? } — the owner's "Show it here" click.
+ * Registers THAT one file (see the rules above). Throws SaveOutputError with the plain reason (404 not named by a
+ * draft / not there · 400 refused). Idempotent: an already-shown file answers known:true and writes nothing.
+ */
+export async function registerSavedFile(raw: unknown, where: ShowItHereWhere = {}): Promise<ShowItHereResult> {
+  if (typeof raw !== 'string' || !raw.trim()) throw new SaveOutputError('file is required');
+  let abs: string;
+  try { abs = cleanUserPath(raw); } catch (err) { throw new SaveOutputError((err as Error).message); }
   await loadSaved();
-  const out: RegisterSavedResult = { registered: [], known: 0, skipped: [] };
-  for (const p of await draftResizePaths()) {
-    const reason = await adoptRefusal(p);
-    if (reason) { out.skipped.push({ path: p, reason }); continue; }
-    const real = (await fs.realpath(p).catch(() => null)) ?? p;
-    if (SAVED.has(real) || SAVED.has(macAlias(real))) { out.known += 1; continue; }
-    await rememberSavedFile(p);
-    out.registered.push(p);
-  }
-  return out;
+  const real = (await fs.realpath(abs).catch(() => null)) ?? abs;
+  const known = SAVED.get(real) ?? SAVED.get(macAlias(real));
+  if (known?.how === 'saved') return { ok: true, file: abs, known: true };
+  if (!(await namingVersion(abs, where))) throw new SaveOutputError('No Resize result in your projects is saved under that name', 404);
+  const reason = await adoptRefusal(abs);
+  if (reason) throw new SaveOutputError(`Can't show it here — ${reason}`, reason.startsWith('the file is not there') ? 404 : 400);
+  if (known) return { ok: true, file: abs, known: true };
+  SAVED.set(real, { how: 'registered', file: abs });
+  await appendRecord(real, { how: 'registered', file: abs });
+  return { ok: true, file: abs, known: false };
 }
+
+export type SavedPictureState = { ok: true } | { ok: false; reason: string; canRegister?: true };
 
 /**
  * The card's "Can't show it here — <reason>" words for a saved-picture URL that failed to load (never throws).
- * Same checks as the GET preview (adoption included), so ok:true means the preview now serves it.
+ * Same checks as the GET preview; `canRegister: true` (+ reason "saved before this version") when "Show it here"
+ * would register it. Read-only: never registers anything.
  */
-export async function savedPictureState(raw: unknown): Promise<{ ok: true } | { ok: false; reason: string }> {
+export async function savedPictureState(raw: unknown, where: ShowItHereWhere = {}): Promise<SavedPictureState> {
   try {
     await savedPictureFile(raw);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (msg === NOT_SAVED && typeof raw === 'string') {
+      try {
+        const abs = cleanUserPath(raw);
+        if ((await namingVersion(abs, where)) && !(await adoptRefusal(abs))) return { ok: false, reason: SAVED_BEFORE_REASON, canRegister: true };
+      } catch { /* fall through */ }
+    }
     const reason = /not there any more/i.test(msg) ? 'the file is not there any more (moved, renamed or deleted)'
       : /system folders/i.test(msg) ? 'it is in a system folder'
         : /this app saved/i.test(msg) ? 'this app did not save it'

@@ -20,8 +20,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* the versions badge always sits in the top-right corner of a Resize card (SPEC N5): keep the words clear of it */
-  padding: 5px 104px 6px 7px;
+  /* R18 FIX O10 (ADV-12): the versions badge sits in the top-right corner; the sentence keeps a float of its size on
+     line 1 only (`.badgeRoom`), so the badge never lands between two words and later lines use the full width. */
+  padding: 5px 7px 6px 7px;
   background: rgb(19, 17, 33);
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   pointer-events: auto;
@@ -30,17 +31,22 @@
 
 .sentence {
   margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 4px;
+  display: block;
   min-width: 0;
+  line-height: 28px;
 }
+.sentence > * { vertical-align: middle; }
+.badgeRoom { float: right; width: 128px; height: 28px; margin: 0 0 0 4px; }
+/* "with ‹model›" (and the greyed free chip) wrap as ONE piece */
+.group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; }
 
 .lead { color: #c4c4d6; font-weight: 600; }
 
 .word {
-  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  /* O10: ≥ 24 px tall at the canvas zooms the user works at (28 px × 0.87 at a 1280 fit ≈ 24 px) */
+  min-height: 28px;
   max-width: 100%;
   padding: 0 4px;
   border: none;
@@ -59,7 +65,7 @@
 .word:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
 .wordDim { color: #b3b3c9; font-weight: 500; border-bottom-color: rgba(179, 179, 201, 0.5); }
 
-.chip { max-width: 100%; min-width: 0; }
+.chip { max-width: 100%; min-width: 0; min-height: 28px; }
 
 /* Fit / Zoom / Scale: the plain words where the model chip would be (no price, ever). */
 .free { color: #b3b3c9; font-weight: 500; white-space: nowrap; }
@@ -180,3 +186,27 @@
 }
 .empty:hover { color: #fff; border-color: rgba(230, 230, 242, 0.55); }
 .empty:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+/* ADV-08: a Stop / partial batch, drawn on the card (neutral, not an error) */
+.runNote { margin: 0; color: #fde68a; font-weight: 500; overflow-wrap: anywhere; }
+
+/* O10: the planned frame = stage + caption row UNDER it (the caption never covers the area it names) */
+.planned { display: flex; flex-direction: column; }
+.planStage { position: relative; flex: 1; min-height: 0; }
+.legend {
+  flex: none;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 4px;
+  color: #e6e6f2;
+  font-weight: 500;
+  min-width: 0;
+}
+.legendText { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.swatch { flex: none; width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(230, 230, 242, 0.55); }
+.swNew { background: repeating-linear-gradient(45deg, #7dd3fc 0 3px, rgba(14, 116, 144, 0.75) 3px 6px); }
+.swBands { background: #000; }
+.swCut { background: rgba(8, 8, 14, 0.7); border-style: dashed; }
+.swNone { background: transparent; border-style: dashed; }

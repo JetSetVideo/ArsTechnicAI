@@ -581,8 +581,9 @@ export const VariantInfoBody: React.FC<{ node: PipelineNode; variant: NodeVarian
         )}
       </div>
 
-      {/* Format & size — client-side crop/resize/re-encode into a new version */}
-      {variant.image && (
+      {/* Format & size — client-side crop/resize/re-encode into a new version. R18 FIX O10 (ADV-13): not on a Resize card —
+          Resize IS the cropper (one way to crop per card: Frame & mode in Params). */}
+      {variant.image && node.type !== 'image-expand' && (
         <div className={styles.section}>
           <div className={styles.sectionTitle}><Crop size={10} /> Format & size</div>
           <div className={styles.formatGrid}>

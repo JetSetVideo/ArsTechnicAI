@@ -65,6 +65,7 @@ import { installFilmSync } from '@/lib/pipeline/filmSync';
 import { BIBLE_NODE_TYPE, STYLE_DNA_TYPE, addRefs, addVoices, approveHero, bibleOf, negativeText, styleFromNode, withBible, type CharacterBible, type NewRef, type NewVoice } from '@/lib/bible';
 import { installBibleSync } from '@/lib/pipeline/bibleSync';
 import { installCharacterNames } from '@/components/workshop/cast/characterNames';
+import { autoRatioOnWire } from '@/components/workshop/nodePanels/resizeFaceModel';
 import { withCharacterVersion } from '@/lib/pipeline/characterRefs';
 
 export { nodeSize };
@@ -1861,6 +1862,17 @@ export const usePipelineStore = create<PipelineState>()(
           type: edgeType as PipelineEdge['type'],
         };
         const nextEdges = [...filtered, edge];
+        // R18 FIX O10 (UX P1): a still-untouched Resize card Fits to a format different from the picture wired into it —
+        // same write as the edge (one undo step); stored ratios / cards with versions are never touched.
+        const autoRatio = autoRatioOnWire(nodes.find((node) => node.id === toId), toPort, nodes.find((node) => node.id === fromId));
+        if (autoRatio) {
+          set({
+            edges: nextEdges,
+            pendingEdge: null,
+            nodes: nodes.map((node) => (node.id === toId ? { ...node, params: { ...node.params, ratio: autoRatio } } : node)),
+          });
+          return true;
+        }
         set({ edges: nextEdges, pendingEdge: null });
         return true;
       },
@@ -1892,6 +1904,9 @@ export const usePipelineStore = create<PipelineState>()(
           ...(def.defaultWidth ? { width: def.defaultWidth } : {}),
           ...(def.defaultHeight ? { height: def.defaultHeight } : {}),
         };
+        // R18 FIX O10 (UX P1): a Resize card spawned off a picture wire Fits to a different format (same rule as completeEdge).
+        const spawnRatio = sourceSide === 'out' ? autoRatioOnWire(node, newPort.id, source) : null;
+        if (spawnRatio) node.params = { ...node.params, ratio: spawnRatio };
         const fromId = sourceSide === 'out' ? source.id : id;
         const fromPort = sourceSide === 'out' ? sourcePort.id : newPort.id;
         const toId = sourceSide === 'out' ? id : source.id;
@@ -2730,6 +2745,8 @@ export const usePipelineStore = create<PipelineState>()(
         const first = opts?.first === true && !!opts.only?.length;
         const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock, again, first });
         if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
+        // R18 FIX MONEY (P-PARENT-1): the click approved what the toolbar showed — a run that grew since then asks first.
+        if (opts.approvedUsd !== undefined && quote.usd > 0 && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         set({ isRunning: true });
         // R15 FIX BRK-01: cards refused because their price grew past the approval, and everything downstream of them
         // (their inputs did not change as approved) — never sent.

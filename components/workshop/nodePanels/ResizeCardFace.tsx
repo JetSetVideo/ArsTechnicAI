@@ -14,20 +14,30 @@
 // Perf (R16/R17 gate): every store selector returns a short string or an existing reference; nothing is planned per key.
 // ─────────────────────────────────────────────────────────────────────────────
 import React from 'react';
-import { FolderSearch, ImageOff, Loader2 } from 'lucide-react';
+import { Eye, FolderSearch, ImageOff, Loader2 } from 'lucide-react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
+import { parseSourceLines } from '@/lib/expand/client';
 import { modelByApiId } from '@/lib/pipeline/generateModels';
 import { DEFAULT_EXPAND_MODEL } from '@/lib/expand/prompt';
 import { noteFileMissing, versionRows } from '@/lib/pipeline/versionInfo';
-import { revealInExplorer } from '@/components/layout/explorerReveal';
+import { revealInExplorer, revealMissText } from '@/components/layout/explorerReveal';
+import { openSettings } from '@/components/layout/shellEvents';
+import { useSettingsStore } from '@/stores';
+import { useUserStore } from '@/stores/userStore';
+import { useKeyModels } from '@/lib/ai/keyModels';
+import { resizeModelSwitch } from '@/lib/pipeline/generateModels';
+import { LEGACY_EXPAND_MODEL } from '@/lib/expand/prompt';
+import { extendClaim } from '@/lib/expand/plan';
+import { modelFailuresVersion, resizeFailure, resizeRunNote, subscribeModelFailures } from '@/lib/pipeline/runState';
+import { previewUrlOf, savedFileOfUrl, savedPictureStatus, showItHere, SAVED_BEFORE_REASON } from '@/lib/files/showItHere';
+import { folderCountsVersion, knownFolderCount, subscribeFolderCounts } from '@/lib/expand/client';
 import type { NodePanelEntry } from './registry';
 import { ModelChip } from './ModelChip';
 import { GenerateVersionStrip } from './GenerateVersionStrip';
-import { faceFailure } from './generateFaceModel';
 import { requestResizeField } from '../expand/frameRules';
 import {
-  cantShowReason, cantShowText, frameNote, modeHelp, plannedFrame, resizeFacts, resizeModelId, resizeSentence, resizeSourceKey,
+  cantShowReason, cantShowText, frameLegend, frameNote, modeHelp, plannedFrame, resizeFacts, resizeFactsShort, resizeModelId, resizeSentence, resizeSourceKey,
   type FaceSource, type ResizeFaceField,
 } from './resizeFaceModel';
 import s from './ResizeCardFace.module.css';
@@ -87,6 +97,18 @@ function useResizeSource(node: PipelineNode): SourceView {
   return { image, w, h, count, listed };
 }
 
+/**
+ * R18 FIX O1 (MONEY P-UX-3): pictures a Source list really holds (owner-only count, cached per folder) — null while
+ * counting, undefined when nothing is listed. The card never says "1 picture" for a folder of 6.
+ */
+function useListedCount(node: PipelineNode, listed: number): number | null | undefined {
+  React.useSyncExternalStore(subscribeFolderCounts, folderCountsVersion, folderCountsVersion);
+  if (!listed) return undefined;
+  const lines = parseSourceLines(node.params?.sources);
+  const hit = knownFolderCount(lines, { recursive: node.params?.recursive === true, nameTemplate: node.params?.nameTemplate });
+  return hit ? hit.count : null;
+}
+
 // ── Word → inspector field ────────────────────────────────────────────────────────────────────────────────
 
 /** Open the card's inspector on Params and bring the field into view (ResizePanel ids: `resize-<node>-<param>`). */
@@ -136,27 +158,68 @@ function askedModelName(node: PipelineNode): string {
 
 // ── Failed run (one plain sentence, raw text under Details) ──────────────────────────────────────────────
 
+const useWorkshopKey = (): string => useSettingsStore((st) => st.settings?.aiProvider?.apiKeys?.GOOGLE_IMAGEN || st.settings?.aiProvider?.apiKey || '');
+
+/**
+ * R18 FIX O8 (ADV-02): the card says WHY — the same sentence as the panel and the toolbar (runState `resizeFailure`):
+ * "Nano Banana 3 isn't available — use Nano Banana Pro" · "Can't save to …/LaunchAgents/x: the app may not write in
+ * system folders — choose another folder" · "Google had a server error — try again". One fix button; raw text under Details.
+ */
 function FailureLine({ node }: { node: PipelineNode }) {
   const [open, setOpen] = React.useState(false);
-  const f = faceFailure(node.error ?? '', { model: askedModelName(node) });
+  const key = useWorkshopKey();
+  const km = useKeyModels(key || undefined);
+  React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  const f = resizeFailure(node, { apiKey: key || undefined, served: km.served, worked: km.worked });
+  const fix = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (f.kind === 'model' && f.switchTo) {
+      const store = usePipelineStore.getState();
+      const fresh = store.nodes.find((n) => n.id === node.id);
+      const change = fresh && resizeModelSwitch(fresh, f.switchTo.id as Parameters<typeof resizeModelSwitch>[1], { unset: LEGACY_EXPAND_MODEL, mode: 'extend' });
+      if (change) { store.retypeNode(node.id, change.patch); store.labelLastEdit(change.label); }
+      return;
+    }
+    if (f.kind === 'folder') { openResizeField(node.id, 'saveTo'); return; }
+    if (f.kind === 'key' || f.kind === 'model') { openSettings('models'); return; }
+    openResizeField(node.id, 'mode');
+  };
+  const fixLabel = f.kind === 'model' ? (f.switchTo ? `Use ${f.switchTo.short}` : 'Open Settings')
+    : f.kind === 'folder' ? 'Choose another folder' : f.kind === 'key' ? 'Open Settings' : null;
   return (
     <div className={s.failed} data-resize-face-status="failed" data-resize-failure={f.kind}>
-      <p className={s.failedText} title={f.text}>{f.text}</p>
-      {f.details && (
-        <p className={s.fixes}>
+      <p className={s.failedText} title={f.text} data-resize-failure-text>{f.text}</p>
+      <p className={s.fixes}>
+        {fixLabel && (
+          <button type="button" className={s.fix} data-resize-failure-fix={f.kind} onPointerDown={stop} onDoubleClick={stop} onClick={fix}
+            title={f.kind === 'folder' ? 'Open Output › Save to in the inspector' : fixLabel}>{fixLabel}</button>
+        )}
+        {f.details && (
           <button type="button" className={s.detailsBtn} data-resize-failure-details aria-expanded={open} onPointerDown={stop} onDoubleClick={stop}
             onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}>
             {open ? 'Hide details' : 'Details'}
           </button>
-        </p>
-      )}
+        )}
+      </p>
       {open && f.details && <pre className={s.details} data-resize-failure-raw>{f.details}</pre>}
     </div>
   );
 }
 
+/** ADV-08: a Stop (or a batch with some failures) is drawn on the card, not only stored. */
+function RunNote({ node }: { node: PipelineNode }) {
+  const note = resizeRunNote(node);
+  if (!note) return null;
+  return <p className={s.runNote} data-resize-face-run-note={note.kind} title={note.details}>{note.text}</p>;
+}
+
 // ── Planned frame (before a run) ──────────────────────────────────────────────────────────────────────────
 
+/**
+ * R18 FIX O10 (ADV-04): three looks that never mix — Extend's new area = bright diagonal hatching (made by the model);
+ * Fit's bands = flat colour in the card's real band colour, outlined; Fit/Zoom's cut area = dimmed. The caption sits
+ * UNDER the picture (`frameLegend`), with a swatch of the same look, never over the area it names.
+ */
 function PlannedFrameView({ node, src }: { node: PipelineNode; src: SourceView }) {
   const frame = React.useMemo(() => plannedFrame(node.params, { w: src.w, h: src.h }), [node.params, src.w, src.h]);
   const uid = React.useId().replace(/:/g, '');
@@ -168,31 +231,45 @@ function PlannedFrameView({ node, src }: { node: PipelineNode; src: SourceView }
   const { view, picture, area } = frame;
   const f = frame.frame;
   const note = frameNote(frame);
+  const base = frameLegend(frame, { src: { w: src.w, h: src.h }, params: node.params });
+  // O2 (MONEY's `extendClaim`): an Extend that cannot send the mask says it repaints the original too.
+  const claim = frame.mode === 'extend' ? extendClaim(node.params ?? {}, { w: src.w, h: src.h }) : null;
+  const legend = base && base.kind === 'new' && claim && !claim.masked && /^repaints/.test(claim.words)
+    ? { ...base, text: `${base.text} · repaints the original` } : base;
   // Stroke widths in canvas px that read as ~1.5 px on the card whatever the picture size.
   const k = Math.max(view.w, view.h) / 260;
   const frameD = `M${f.x} ${f.y}h${f.w}v${f.h}h${-f.w}z`;
   const picD = `M${picture.x} ${picture.y}h${picture.w}v${picture.h}h${-picture.w}z`;
-  const label = `Planned frame: ${modeHelp(frame.mode).split(' — ')[0]} to ${f.w} × ${f.h}${note ? ` — ${note}` : ''}`;
+  const band = typeof node.params?.fitColour === 'string' && node.params.fitColour ? node.params.fitColour : '#000000';
+  const label = `Planned frame: ${modeHelp(frame.mode).split(' — ')[0]} to ${f.w} × ${f.h}${legend ? ` — ${legend.text}` : note ? ` — ${note}` : ''}`;
   return (
     <div className={s.planned} data-resize-face-plan={frame.mode} data-resize-face-area={area}>
-      <svg className={s.planSvg} viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={label}>
-        <title>{label}</title>
-        <defs>
-          <pattern id={`h${uid}`} patternUnits="userSpaceOnUse" width={8 * k} height={8 * k} patternTransform="rotate(45)">
-            <rect width={8 * k} height={8 * k} fill="rgba(56,189,248,0.10)" />
-            <line x1="0" y1="0" x2="0" y2={8 * k} stroke="rgba(125,211,252,0.55)" strokeWidth={2 * k} />
-          </pattern>
-          <clipPath id={`c${uid}`}><path d={frameD} /></clipPath>
-        </defs>
-        {/* new area (Extend) / bands (Fit · keep all): the frame behind the picture */}
-        {area === 'new' && <path d={frameD} fill={`url(#h${uid})`} data-resize-face-new />}
-        {area === 'bands' && <path d={frameD} fill="#0c0b16" data-resize-face-bands />}
-        <image href={src.image} x={picture.x} y={picture.y} width={picture.w} height={picture.h} preserveAspectRatio="none" />
-        {/* cut area (Fit / Zoom): what lies outside the frame is dimmed */}
-        {area === 'cut' && <path d={`${picD}${frameD}`} fillRule="evenodd" fill="rgba(8,8,14,0.62)" data-resize-face-cut />}
-        <path d={frameD} fill="none" stroke="#f8fafc" strokeWidth={1.6 * k} strokeDasharray={`${6 * k} ${4 * k}`} data-resize-face-frame />
-      </svg>
-      {note && <span className={s.planNote} data-resize-face-note>{note}</span>}
+      <div className={s.planStage}>
+        <svg className={s.planSvg} viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={label}>
+          <title>{label}</title>
+          <defs>
+            <pattern id={`h${uid}`} patternUnits="userSpaceOnUse" width={10 * k} height={10 * k} patternTransform="rotate(45)">
+              <rect width={10 * k} height={10 * k} fill="rgba(14,116,144,0.55)" />
+              <line x1="0" y1="0" x2="0" y2={10 * k} stroke="#7dd3fc" strokeWidth={4 * k} />
+            </pattern>
+          </defs>
+          {/* new area (Extend): bright hatching behind the picture = what the model paints */}
+          {area === 'new' && <path d={frameD} fill={`url(#h${uid})`} data-resize-face-new />}
+          {/* bands (Fit · keep all): flat colour, outlined so a black band still reads on the dark card */}
+          {area === 'bands' && <path d={frameD} fill={band} stroke="rgba(230,230,242,0.85)" strokeWidth={1.6 * k} data-resize-face-bands />}
+          <image href={src.image} x={picture.x} y={picture.y} width={picture.w} height={picture.h} preserveAspectRatio="none" />
+          {/* cut area (Fit / Zoom): what lies outside the frame is dimmed */}
+          {area === 'cut' && <path d={`${picD}${frameD}`} fillRule="evenodd" fill="rgba(8,8,14,0.7)" data-resize-face-cut />}
+          <path d={frameD} fill="none" stroke="#f8fafc" strokeWidth={1.6 * k} strokeDasharray={`${6 * k} ${4 * k}`} data-resize-face-frame />
+        </svg>
+      </div>
+      {legend && (
+        <p className={s.legend} data-resize-face-note data-resize-face-legend={legend.kind}>
+          <span className={`${s.swatch} ${legend.kind === 'new' ? s.swNew : legend.kind === 'bands' ? s.swBands : legend.kind === 'cut' ? s.swCut : s.swNone}`}
+            style={legend.kind === 'bands' ? { background: band } : undefined} aria-hidden />
+          <span className={s.legendText}>{legend.text}</span>
+        </p>
+      )}
     </div>
   );
 }
@@ -227,34 +304,68 @@ async function probeReason(src: string): Promise<string> {
 
 function ResultPicture({ node, active }: { node: PipelineNode; active: NodeVariant }) {
   React.useSyncExternalStore(subscribeReasons, getReasonsVersion, getReasonsVersion);
-  const src = active.image!;
-  const reason = REASONS.get(src);
+  const stored = active.image!;
+  // R18 FIX O5/O9 (SAFE's "Show it here"): after the owner registers the file, the picture loads from a fresh URL.
+  const [bust, setBust] = React.useState<number | null>(null);
+  const file = savedFileOfUrl(stored);
+  const src = bust !== null && file ? previewUrlOf(file, bust) : stored;
+  const reason = REASONS.get(stored);
   const [note, setNote] = React.useState<string | null>(null);
+  const [canRegister, setCanRegister] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const projectId = useUserStore((st) => (st.currentProject as { id?: string } | null | undefined)?.id);
+  React.useEffect(() => {
+    setCanRegister(false);
+    if (!reason || !file) return undefined;
+    let alive = true;
+    void savedPictureStatus(file, { projectId, nodeId: node.id, versionId: active.id }).then((st) => {
+      if (!alive) return;
+      if (!st.ok && st.canRegister) { setCanRegister(true); setReason(stored, SAVED_BEFORE_REASON); }
+      else if (!st.ok && st.reason) setReason(stored, st.reason);
+    });
+    return () => { alive = false; };
+  }, [!!reason, file, projectId, node.id, active.id, stored]); // eslint-disable-line react-hooks/exhaustive-deps
   if (reason) {
     const row = versionRows({ variants: [active], activeVariantId: active.id })[0];
     const text = cantShowText(reason);
     const reveal = async (e: React.MouseEvent) => {
       e.stopPropagation();
-      const res = await revealInExplorer({ nodeId: node.id, variantId: active.id, src });
-      setNote(res.ok ? null : `Not listed in the Explorer — saved${row?.where ? ` in ${row.where}` : ''}${row?.name ? ` as ${row.name}` : ''}`);
+      const res = await revealInExplorer({ nodeId: node.id, variantId: active.id, src: stored });
+      setNote(res.ok ? null : revealMissText(row ?? { name: '', where: '' }));
+    };
+    const show = async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!file || busy) return;
+      setBusy(true);
+      const r = await showItHere(file, { projectId, nodeId: node.id, versionId: active.id });
+      setBusy(false);
+      if (r.ok) { setReason(stored, null); setBust(Date.now()); setNote(null); } else setNote(r.reason);
     };
     return (
       <div className={s.cantShow} data-resize-face-cant-show role="group" aria-label={text}>
         <ImageOff size={18} aria-hidden />
         <span className={s.cantShowText}>{text}</span>
         {row?.name && <span className={s.cantShowFile} title={typeof active.meta?.outputPath === 'string' ? active.meta.outputPath : row.name}>{row.name}</span>}
-        <button type="button" className={s.fix} data-resize-face-reveal onPointerDown={stop} onDoubleClick={stop} onClick={reveal}
-          title="Show this file in the Explorer panel" aria-label={`Show ${row?.name ?? 'this file'} in Explorer`}>
-          <FolderSearch size={12} aria-hidden /> Show in Explorer
-        </button>
-        {note && <span className={s.cantShowNote} role="status">{note}</span>}
+        <span className={s.fixes}>
+          {canRegister && (
+            <button type="button" className={s.fix} data-resize-face-show-here onPointerDown={stop} onDoubleClick={stop} onClick={show}
+              aria-disabled={busy || undefined} title="Let this app show this one file (it was saved by an older version)">
+              <Eye size={12} aria-hidden /> Show it here
+            </button>
+          )}
+          <button type="button" className={s.fix} data-resize-face-reveal onPointerDown={stop} onDoubleClick={stop} onClick={reveal}
+            title="Show this file in the Explorer panel" aria-label={`Show ${row?.name ?? 'this file'} in Explorer`}>
+            <FolderSearch size={12} aria-hidden /> Show in Explorer
+          </button>
+        </span>
+        {note && <span className={s.cantShowNote} role="status" data-resize-face-reveal-note>{note}</span>}
       </div>
     );
   }
   return (
     <img className={s.picture} data-resize-face-picture src={src} alt={`${node.title} result`} draggable={false}
-      onLoad={() => { setReason(src, null); noteFileMissing(src, false); }}
-      onError={() => { void probeReason(src).then((r) => setReason(src, r)); noteFileMissing(src, true); }} />
+      onLoad={() => { setReason(stored, null); noteFileMissing(stored, false); }}
+      onError={() => { void probeReason(src).then((r) => setReason(stored, r)); noteFileMissing(stored, true); }} />
   );
 }
 
@@ -262,6 +373,7 @@ function ResultPicture({ node, active }: { node: PipelineNode; active: NodeVaria
 
 export function ResizeCardFace({ node, active }: { node: PipelineNode; active?: NodeVariant }) {
   const src = useResizeSource(node);
+  const counted = useListedCount(node, src.listed);
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const sentence = React.useMemo(
     () => resizeSentence(node.params, { pictures: src.count, modelName: askedModelName(node) }),
@@ -276,18 +388,31 @@ export function ResizeCardFace({ node, active }: { node: PipelineNode; active?: 
       data-resize-face-state={running ? 'running' : failed ? 'failed' : result ? 'result' : src.image ? 'planned' : 'empty'}>
       <div className={s.band}>
         <p className={s.sentence} data-resize-face-sentence>
+          {/* O10 (ADV-12): room for the versions badge on line 1 only — it never sits between two words */}
+          <span className={s.badgeRoom} aria-hidden />
           {sentence.words.map((w) => (
-            <React.Fragment key={w.field}>
-              {w.lead && <span className={s.lead}>{w.lead}</span>}
-              {w.field === 'model'
-                ? <ModelChip node={node} placement="card" className={s.chip} />
-                : <Word nodeId={node.id} field={w.field} text={w.text} label={w.label} dim={w.dim} />}
-            </React.Fragment>
+            w.field === 'model' ? (
+              <span key={w.field} className={s.group} data-resize-face-model-group>
+                {w.lead && <span className={s.lead}>{w.lead}</span>}{' '}
+                <ModelChip node={node} placement="card" className={s.chip} />{' '}
+              </span>
+            ) : (
+              <React.Fragment key={w.field}>
+                {w.lead && <><span className={s.lead}>{w.lead}</span>{' '}</>}
+                <Word nodeId={node.id} field={w.field} text={w.text} label={w.label} dim={w.dim} />{' '}
+              </React.Fragment>
+            )
           ))}
-          {sentence.free && <span className={s.free} data-resize-face-free>· {sentence.free}</span>}
+          {/* O10 (ADV-14): Fit / Zoom / Scale keep the model chip, greyed, with its reason inside */}
+          {sentence.free && (
+            <span className={s.group} data-resize-face-free title={`${modeHelp(sentence.mode)}`}>
+              <ModelChip node={node} placement="card" className={s.chip} />
+            </span>
+          )}
           {running && <Loader2 size={12} className={s.spin} aria-label="Running" />}
         </p>
         {failed && <FailureLine node={node} />}
+        {!failed && !running && <RunNote node={node} />}
       </div>
       <div className={s.body}>
         {result ? (
@@ -299,7 +424,7 @@ export function ResizeCardFace({ node, active }: { node: PipelineNode; active?: 
             onClick={(e) => { e.stopPropagation(); openResizeField(node.id, 'sources'); }}
             title={src.listed ? 'Pictures listed in Source — open Source in the inspector' : 'Wire a picture into the Image input, or list pictures in Source'}>
             <ImageOff size={16} aria-hidden />
-            <span>{src.listed ? `${src.listed} picture${src.listed > 1 ? 's' : ''} listed in Source` : 'Wire a picture into Image'}</span>
+            <span>{src.listed ? (counted === null ? 'Counting the folder…' : counted !== undefined ? `${counted} picture${counted === 1 ? '' : 's'} in Source` : `${src.listed} picture${src.listed > 1 ? 's' : ''} listed in Source`) : 'Wire a picture into Image'}</span>
           </button>
         )}
       </div>
@@ -313,14 +438,24 @@ export function ResizeCardFace({ node, active }: { node: PipelineNode; active?: 
 export function ResizeCardSubtitle({ node, className }: { node: PipelineNode; className?: string }) {
   const src = useResizeSource(node);
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
+  const known = src.w > 0 && src.h > 0 ? { w: src.w, h: src.h } : null;
+  const counted = useListedCount(node, src.listed);
   const facts = React.useMemo(
-    () => resizeFacts(node.params, src.w > 0 && src.h > 0 ? { w: src.w, h: src.h } : null, { pictures: src.count, listed: src.listed }),
-    [node.params, src.w, src.h, src.count, src.listed],
+    () => resizeFacts(node.params, known, { pictures: src.count, listed: src.listed, counted }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [node.params, src.w, src.h, src.count, src.listed, counted],
+  );
+  // R18 FIX O10 (ADV-05): the card shows the SHORT form that fits one line; the full facts line is the tooltip.
+  const short = React.useMemo(
+    () => resizeFactsShort(node.params, known, { pictures: src.count, listed: src.listed, counted }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [node.params, src.w, src.h, src.count, src.listed, counted],
   );
   const pct = typeof node.progress === 'number' ? ` ${Math.round(node.progress * 100)}%` : '';
-  const text = running ? `Running${pct}… · ${facts}` : facts;
+  const text = running ? `Running${pct}… · ${short}` : short;
+  const title = running ? `Running${pct}… · ${facts}` : facts;
   return (
-    <div className={className} title={text} data-card-subtitle={running ? 'running' : 'facts'} data-resize-facts>
+    <div className={className} title={title} data-card-subtitle={running ? 'running' : 'facts'} data-resize-facts data-resize-facts-full={facts}>
       {text}
     </div>
   );

@@ -23,7 +23,11 @@ import {
 import { buildExpandPrompt, NEUTRAL_FILL } from './prompt';
 import { resizeLayout, resizeSettings, wantsRedetail, type FitMode } from './resize';
 import { assertReadableImagePath, cleanSubfolder, cleanUserPath, ExpandPathError, isSystemPath } from './paths';
-import type { ModelCaller } from './gemini';
+import { ModelError, scrub, type ModelCall, type ModelCaller, type ModelResult, type UsageSink } from './gemini';
+import { extendCall, nb3MaskPlan, NB3_EXTEND_MODEL } from './plan';
+import { buildInteraction, INTERACTIONS_URL, parseInteraction } from '@/lib/nb3/ops';
+import { isNb3ModelUnavailable } from '@/lib/nb3/errorShape';
+import { tokensFromInteraction } from '@/lib/usage/pricing';
 import { generatedDir } from '@/lib/storage/generatedFiles';
 import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
 // R18 N1: Resize saves through the SAME guards as save-output (typed folder, real path, agent/app folders, write
@@ -126,12 +130,25 @@ export interface ExpandResult extends ExpandPlan {
   thumb: string;
   /** How the model's redraw was lined up / colour-matched to the original (absent = untouched). */
   correction?: { scale: number; dx: number; dy: number; colour: boolean };
+  /** R18 FIX O2: Nano Banana 3 got the hard mask (base + mask, Interactions) — the original is pixel-exact. */
+  masked?: boolean;
+  /**
+   * R18 FIX O4: the picture was paid for but the chosen folder refused the file AFTER the model call: it was kept in
+   * the Library instead (`folder`/`outputPath` say where). The runner stops the batch and says so.
+   */
+  keptInLibrary?: { wanted: string; reason: string };
   bytes: number;
   ms: number;
 }
 
 export class ExpandError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
+}
+
+/** R18 FIX O4: paid, and the picture could not be written anywhere (not even the Library) — the batch must stop. */
+export class PaidNotSavedError extends ExpandError {
+  readonly billed = true;
+  constructor(message: string) { super(message, 500); }
 }
 
 interface LoadedSource {
@@ -451,7 +468,40 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   let fellBackFrom: string | undefined;
   let correction: ExpandResult['correction'];
 
-  if (plan.needsModel) {
+  let masked = false;
+  const sent = plan.needsModel ? extendCall(req.model, plan.imageSize, canvas, rect) : null;
+  if (sent?.masked) {
+    if (!deps.apiKey) throw new ExpandError('Google API key required — add it in Settings → AI Provider.', 400);
+    // R18 FIX O2: Nano Banana 3 ≤ 2K = the hard mask. Base = the output canvas (scaled into the mask budget), grey
+    // where new, the original where it sits; mask white (editable) everywhere except the original's visible part.
+    const mp = nb3MaskPlan(canvas, rect);
+    const s = mp.scale;
+    const keep = keptArea(mp.base, rect, s);
+    const layers: sharp.OverlayOptions[] = [];
+    if (keep) {
+      const piece = await sharp(source.buffer)
+        .flatten({ background: NEUTRAL_FILL })
+        .resize(keep.rw, keep.rh, { fit: 'fill' })
+        .extract({ left: keep.x - keep.rx, top: keep.y - keep.ry, width: keep.w, height: keep.h })
+        .png()
+        .toBuffer();
+      layers.push({ input: piece, left: keep.x, top: keep.y });
+    }
+    const basePic = await sharp({ create: { width: mp.base.w, height: mp.base.h, channels: 3, background: NEUTRAL_FILL } })
+      .composite(layers).png().toBuffer();
+    const mask = await maskPng(mp.base, keep);
+    const call: ExtendModelCall = {
+      apiKey: deps.apiKey, model: NB3_EXTEND_MODEL, prompt: plan.prompt,
+      image: { mime: 'image/png', data: basePic }, mask: { mime: 'image/png', data: mask },
+      aspectRatio: plan.frame.ratio, imageSize: '2K',
+    };
+    const result = await deps.callModel(call);
+    model = result.model;
+    masked = true;
+    const fitted = await fitModelOutput(result.image, source.buffer, canvas, rect, visible, canvas, { x: 0, y: 0 });
+    base = fitted.base;
+    correction = fitted.correction;
+  } else if (plan.needsModel) {
     if (!deps.apiKey) throw new ExpandError('Google API key required — add it in Settings → AI Provider.', 400);
     // 1. The frame the model sees: grey everywhere new, the original where it sits.
     const { frame, offset } = modelFrame(canvas, req.model);
@@ -533,17 +583,42 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   const flat = await out.png({ compressionLevel: 1 }).toBuffer();
   const ext = path.extname(plan.fileName).slice(1);
   const encoded = await encode(sharp(flat), ext, Number(req.quality ?? 95));
-  const fileName = await writeExclusive(plan.folder, plan.fileName, encoded, req.projectId);
-  const outputPath = path.join(plan.folder, fileName);
+  let folder = plan.folder;
+  let fileName: string;
+  let keptInLibrary: ExpandResult['keptInLibrary'];
+  try {
+    fileName = await writeExclusive(plan.folder, plan.fileName, encoded, req.projectId);
+  } catch (err) {
+    // R18 FIX O4 (BRK-04): the model was PAID and the chosen folder refused the file (provider offline, dangling link,
+    // disk full, name too long…). Keep the picture in the Library (as Generate does); the runner then stops the batch.
+    if (!plan.needsModel) throw err;
+    const reason = err instanceof Error ? err.message : String(err);
+    const lib = generatedDir();
+    if (path.resolve(plan.folder) === path.resolve(lib)) throw new PaidNotSavedError(`Paid, but the picture could not be saved: ${reason}`);
+    try {
+      await fs.mkdir(lib, { recursive: true });
+      const taken = await existsIn(lib);
+      const libName = uniqueName(libraryStem(path.basename(plan.fileName, path.extname(plan.fileName))), ext, (f) => taken.has(f));
+      fileName = await writeExclusive(lib, libName, encoded, req.projectId);
+    } catch (err2) {
+      throw new PaidNotSavedError(`Paid, but the picture could not be saved: ${reason} (and not in the Library either: ${err2 instanceof Error ? err2.message : String(err2)})`);
+    }
+    folder = lib;
+    keptInLibrary = { wanted: plan.folder, reason };
+  }
+  const outputPath = path.join(folder, fileName);
   const thumbBuf = await sharp(flat).resize(640, 640, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
-  const library = plan.folder === generatedDir();
+  const library = folder === generatedDir();
 
   return {
     ...plan,
+    folder,
     fileName,
     outputPath,
     model,
     ...(fellBackFrom ? { fellBackFrom } : {}),
+    ...(masked ? { masked: true } : {}),
+    ...(keptInLibrary ? { keptInLibrary } : {}),
     correction,
     generated: plan.needsModel,
     url: library ? `/generated/${encodeURIComponent(fileName)}` : undefined,
@@ -553,3 +628,113 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   };
 }
 
+
+// ── R18 FIX O2: the Nano Banana 3 hard-mask call ──────────────────────────────────────────────────────────────────
+
+/** A model call that may carry the hard mask (white = the model may paint; same size as `image`, PNG). */
+export interface ExtendModelCall extends ModelCall {
+  mask?: { mime: 'image/png'; data: Buffer };
+}
+
+/** The part of the mask base the original covers (whole px, inside the base), and the scaled original's own box. */
+export function keptArea(base: Size, rect: Rect, scale: number): { x: number; y: number; w: number; h: number; rx: number; ry: number; rw: number; rh: number } | null {
+  const rx = Math.round(rect.x * scale); const ry = Math.round(rect.y * scale);
+  const rw = Math.max(1, Math.round(rect.w * scale)); const rh = Math.max(1, Math.round(rect.h * scale));
+  const x = Math.max(0, rx); const y = Math.max(0, ry);
+  const w = Math.min(base.w, rx + rw) - x; const h = Math.min(base.h, ry + rh) - y;
+  return w > 0 && h > 0 ? { x, y, w, h, rx, ry, rw, rh } : null;
+}
+
+/** Binary PNG mask: white (255) = new area the model paints, black (0) = the original (kept). */
+export async function maskPng(base: Size, keep: { x: number; y: number; w: number; h: number } | null): Promise<Buffer> {
+  const white = sharp({ create: { width: base.w, height: base.h, channels: 3, background: { r: 255, g: 255, b: 255 } } });
+  if (!keep) return white.png().toBuffer();
+  const black = await sharp({ create: { width: keep.w, height: keep.h, channels: 3, background: { r: 0, g: 0, b: 0 } } }).png().toBuffer();
+  return sharp(await white.png().toBuffer()).composite([{ input: black, left: keep.x, top: keep.y }]).png().toBuffer();
+}
+
+/**
+ * One Nano Banana 3 hard-mask edit through the Interactions API (lib/nb3/ops body). Errors come back as the same
+ * structured ModelError the plain caller throws: model missing → 502 model-unavailable; a 200 without a picture is
+ * billed → 422 no-picture; key / quota → 401/403/429; Google 5xx → 502 (the runner stops the batch).
+ */
+export function makeNb3MaskCaller(fetchImpl: typeof fetch = fetch, onUsage?: UsageSink): (call: ExtendModelCall) => Promise<ModelResult> {
+  return async (call) => {
+    if (!call.mask) throw new ModelError('a masked call needs its mask', 400, NB3_EXTEND_MODEL);
+    const body = buildInteraction({
+      kind: 'edit',
+      image: { mime: call.image.mime, data: call.image.data.toString('base64') },
+      mask: { mime: 'image/png', data: call.mask.data.toString('base64') },
+      prompt: call.prompt, size: '2K', thinking: 'medium',
+    });
+    let resp: Response;
+    try {
+      resp = await fetchImpl(INTERACTIONS_URL, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': call.apiKey }, body: JSON.stringify(body),
+      });
+    } catch (err) {
+      throw new ModelError(`Google API unreachable: ${scrub(err instanceof Error ? err.message : String(err), call.apiKey)}`, 502, NB3_EXTEND_MODEL);
+    }
+    const json: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const message = scrub(String(json?.error?.message ?? `HTTP ${resp.status}`), call.apiKey);
+      if (resp.status === 401 || /api key not valid/i.test(message)) throw new ModelError(message, 401, NB3_EXTEND_MODEL);
+      if (resp.status === 429 || /quota|rate limit/i.test(message)) throw new ModelError(`Google quota or rate limit: ${message}`, 429, NB3_EXTEND_MODEL);
+      if (isNb3ModelUnavailable(resp.status, message)) {
+        throw new ModelError(`${NB3_EXTEND_MODEL}: ${message}`, 502, NB3_EXTEND_MODEL, 'model-unavailable', [NB3_EXTEND_MODEL]);
+      }
+      throw new ModelError(`${NB3_EXTEND_MODEL}: ${message}`, resp.status >= 500 ? 502 : resp.status, NB3_EXTEND_MODEL, undefined, [NB3_EXTEND_MODEL]);
+    }
+    const parsed = parseInteraction(json);
+    if (onUsage) {
+      try { await onUsage({ model: NB3_EXTEND_MODEL, tokens: tokensFromInteraction(parsed.usage), images: parsed.images.length }); } catch { /* never fail the call */ }
+    }
+    const img = parsed.images[0];
+    if (!img) {
+      throw new ModelError(`${NB3_EXTEND_MODEL} returned no image${parsed.text ? `: ${parsed.text.slice(0, 160)}` : ''}`, 422, NB3_EXTEND_MODEL, 'no-picture', [NB3_EXTEND_MODEL], true);
+    }
+    return { image: Buffer.from(img.data, 'base64'), mime: img.mime, model: NB3_EXTEND_MODEL, text: parsed.text };
+  };
+}
+
+/** The route's caller: a call with a mask goes to Nano Banana 3's masked edit, every other one to generateContent. */
+export function makeExtendCaller(plain: ModelCaller, masked: (call: ExtendModelCall) => Promise<ModelResult>): ModelCaller {
+  return (call) => ((call as ExtendModelCall).mask ? masked(call as ExtendModelCall) : plain(call));
+}
+
+// ── R18 FIX O1: how many pictures a Source box holds (owner-only, read-only, cached by folder mtime) ─────────────
+
+interface CountEntry { count: number; truncated: boolean; stamps: [string, number][]; at: number }
+const COUNT_CACHE = new Map<string, CountEntry>();
+const COUNT_TTL_MS = 60_000;
+
+async function mtimeOf(p: string): Promise<number> {
+  try { return (await fs.stat(p)).mtimeMs; } catch { return -1; }
+}
+
+/**
+ * The number of pictures `/api/expand/list` would hand the runner for these Source lines (the SAME listing — so the
+ * quote equals what the runner makes). Cached per (lines, recursive, template) while every listed folder keeps its
+ * mtime (a picture added or removed changes its folder's mtime), at most a minute.
+ */
+export async function countSourcePictures(
+  lines: string[], opts: { recursive?: boolean; nameTemplate?: string } = {}, now = Date.now(),
+): Promise<{ count: number; truncated: boolean; cached: boolean }> {
+  const key = JSON.stringify([lines, !!opts.recursive, opts.nameTemplate ?? '']);
+  const hit = COUNT_CACHE.get(key);
+  if (hit && now - hit.at < COUNT_TTL_MS) {
+    const same = (await Promise.all(hit.stamps.map(async ([p, m]) => (await mtimeOf(p)) === m))).every(Boolean);
+    if (same) return { count: hit.count, truncated: hit.truncated, cached: true };
+  }
+  const { listPictures } = await import('./api');
+  const listed = await listPictures(lines, { recursive: opts.recursive === true, nameTemplate: opts.nameTemplate });
+  const dirs = new Set<string>(listed.files.map((f) => f.folder));
+  for (const l of lines) { try { dirs.add(cleanUserPath(l)); } catch { /* refused line: listed as an error */ } }
+  const stamps: [string, number][] = await Promise.all([...dirs].map(async (d) => [d, await mtimeOf(d)] as [string, number]));
+  COUNT_CACHE.set(key, { count: listed.files.length, truncated: listed.truncated, stamps, at: now });
+  if (COUNT_CACHE.size > 200) COUNT_CACHE.delete(COUNT_CACHE.keys().next().value as string);
+  return { count: listed.files.length, truncated: listed.truncated, cached: false };
+}
+
+/** Tests: forget the folder counts. */
+export function forgetSourceCounts(): void { COUNT_CACHE.clear(); }

@@ -170,6 +170,19 @@ function viewerGrid(count: number, requested: number, canvasW: number, canvasH: 
   };
 }
 
+
+/**
+ * R18 FIX O9: a pinned picture that cannot load (a file saved outside the app before it kept track, moved, deleted)
+ * shows a plain line instead of a broken-image icon. Checked again when the URL changes.
+ */
+function ViewerPicture({ src, opacity }: { src: string; opacity: number }) {
+  const [broken, setBroken] = React.useState<string | null>(null);
+  if (broken === src) {
+    return <span className={styles.outputEmpty} data-viewer-cant-show style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center', padding: 6 }}>Can&apos;t show it here — open the card to see why</span>;
+  }
+  return <img src={src} alt="" style={{ opacity }} onError={() => setBroken(src)} onLoad={() => { if (broken) setBroken(null); }} />;
+}
+
 export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
   nodes, viewport, setViewport, canvasRef,
 }) => {
@@ -406,7 +419,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
                   style={{ width: grid.width, height: grid.height }}
                   title={`Pinned result of ${viewer.title} — the newest picture of that card`}
                 >
-                  <img src={viewer.image} alt="" style={{ opacity: Math.max(0.25, Math.min(1, viewerOpacity)) }} />
+                  <ViewerPicture src={viewer.image} opacity={Math.max(0.25, Math.min(1, viewerOpacity))} />
                   <span className={styles.viewerLabel}>Pinned · {viewer.title}</span>
                 </div>
               ))}

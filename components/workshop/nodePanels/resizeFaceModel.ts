@@ -41,7 +41,7 @@ export const modeHelp = (m: ResizeMode): string => MODE_HELP[m];
 export const modeIsFree = (m: ResizeMode): boolean => m !== 'extend';
 
 /** The inspector field a face word opens (ResizePanel field ids are `resize-<node>-<param>`). */
-export type ResizeFaceField = 'mode' | 'fit' | 'ratio' | 'outputSize' | 'model' | 'sources' | 'image';
+export type ResizeFaceField = 'mode' | 'fit' | 'ratio' | 'outputSize' | 'model' | 'sources' | 'image' | 'saveTo';
 
 export interface ResizeWord {
   field: ResizeFaceField;
@@ -105,13 +105,19 @@ export interface FaceSource {
  * SPEC N5: the facts line that replaces the subtitle = PLAN's `resizePlan(...).facts` (= `planLine()`) for the card's
  * real settings and the wired picture's size. No size known yet → what the card still needs, in plain words.
  */
-export function resizeFacts(params: Record<string, unknown> | undefined, src: FaceSource | null, ctx: { pictures?: number; listed?: number } = {}): string {
+export function resizeFacts(params: Record<string, unknown> | undefined, src: FaceSource | null, ctx: { pictures?: number; listed?: number; counted?: number | null } = {}): string {
   const p = params ?? {};
   const s = resizeSettings(p);
   if (!src || !(src.w > 0 && src.h > 0)) {
     const listed = Math.max(0, ctx.listed ?? 0);
     const shape = ratioWord(s) ?? 'original shape';
-    if (listed > 0) return `${listed} picture${listed > 1 ? 's' : ''} listed in Source · ${shape} · ${sizeWord(s)}`;
+    // R18 FIX O1 (MONEY P-UX-3): a listed FOLDER counts its pictures (owner-only count), not its lines.
+    if (listed > 0) {
+      const counted = ctx.counted;
+      if (counted === undefined) return `${listed} picture${listed > 1 ? 's' : ''} listed in Source · ${shape} · ${sizeWord(s)}`;
+      if (counted === null) return `Counting the folder… · ${shape} · ${sizeWord(s)}`;
+      return `${counted} picture${counted === 1 ? '' : 's'} in Source · ${shape} · ${sizeWord(s)}`;
+    }
     return `Wire a picture into Image · ${shape} · ${sizeWord(s)}`;
   }
   const line = resizePlan({ w: src.w, h: src.h }, p).facts;
@@ -177,6 +183,61 @@ export function frameNote(f: PlannedFrame | null): string {
   return `${pct} % cut away`;
 }
 
+// ── R18 FIX lane UX (O10): crop vs extend at a glance — the caption OUTSIDE the picture, one word per kind ─────────
+
+export interface FrameLegend {
+  /** new = made by the model (hatched) · bands = flat colour · cut = dimmed, cut away · none = nothing added or cut. */
+  kind: PlannedFrame['area'];
+  text: string;
+}
+
+function colourWord(c: unknown): string {
+  const v = typeof c === 'string' ? c.trim().toLowerCase() : '';
+  if (!v || v === '#000' || v === '#000000') return 'black';
+  if (v === '#fff' || v === '#ffffff') return 'white';
+  return v;
+}
+
+/**
+ * O10: the caption drawn UNDER the planned frame (never over the area it names). `enlarge` = picture px / source px.
+ * Extend with nothing to add says so ("nothing to make — the picture already fills the frame"); a Fit/Zoom that cuts
+ * nothing says it only changes the size (ADV-06). Pure.
+ */
+export function frameLegend(f: PlannedFrame | null, ctx: { src?: FaceSource; params?: Record<string, unknown> } = {}): FrameLegend | null {
+  if (!f) return null;
+  const pct = Math.max(1, Math.round(f.share * 100));
+  if (f.area === 'new') return { kind: 'new', text: `${pct} % new — made by the model` };
+  if (f.area === 'bands') return { kind: 'bands', text: `${pct} % ${colourWord(ctx.params?.fitColour)} bands — nothing cut` };
+  if (f.area === 'cut') return { kind: 'cut', text: `${pct} % cut away` };
+  if (f.mode === 'extend') return { kind: 'none', text: 'Nothing to make — it already fills the frame' };
+  const k = ctx.src && ctx.src.w > 0 ? f.picture.w / ctx.src.w : 1;
+  const size = k > 1.05 ? `only enlarged ${Math.round(k * 10) / 10}×` : k < 0.95 ? `only shrunk to ${Math.round(k * 100)} %` : 'nothing changes';
+  if (f.mode === 'scale') return { kind: 'none', text: `Same shape — ${size}` };
+  return { kind: 'none', text: `Same shape — nothing cut, ${size}` };
+}
+
+/**
+ * O10 (ADV-05): the facts line's SHORT card form that fits one line — "2048 × 1152 · 25 % cut" / "2048 × 2048 · 44 %
+ * new" / "2048 × 1152 · enlarged 1.5×". The full `resizeFacts` line stays in the tooltip. Pure.
+ */
+export function resizeFactsShort(params: Record<string, unknown> | undefined, src: FaceSource | null, ctx: { pictures?: number; listed?: number; counted?: number | null } = {}): string {
+  const p = params ?? {};
+  if (!src || !(src.w > 0 && src.h > 0)) return resizeFacts(p, null, ctx);
+  let plan: ReturnType<typeof resizePlan>;
+  try { plan = resizePlan({ w: src.w, h: src.h }, p); } catch { return resizeFacts(p, src, ctx); }
+  const f = plannedFrame(p, src);
+  const size = `${plan.canvas.w} × ${plan.canvas.h}`;
+  const k = Math.round(plan.enlarge * 10) / 10;
+  let what: string;
+  if (f && f.area === 'new') what = `${Math.max(1, Math.round(f.share * 100))} % new`;
+  else if (f && f.area === 'cut') what = `${Math.max(1, Math.round(f.share * 100))} % cut`;
+  else if (f && f.area === 'bands') what = `${Math.max(1, Math.round(f.share * 100))} % bands`;
+  else if (plan.mode === 'extend') what = 'nothing to make';
+  else what = k > 1.05 ? `enlarged ${k}×` : k < 0.95 ? `shrunk to ${Math.round(plan.enlarge * 100)} %` : 'same size';
+  const n = ctx.pictures ?? 0;
+  return `${size} · ${what}${n > 1 ? ` · ${n} pictures` : ''}`;
+}
+
 /**
  * SPEC N1/N5: words for a result picture that does not load — "Can't show it here — <reason>". `status`/`error` come
  * from a GET on the same URL (the save-output route answers JSON); 0 = no answer (offline, or not an app route).
@@ -208,6 +269,30 @@ const metaNum = (v: NodeVariant | undefined, k: string): number => {
   const n = Number(v?.meta?.[k]);
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
+
+/** R18 FIX O10 / UX P1: a new Resize card Fits to a format DIFFERENT from its picture — square → 16:9, anything else → 1:1. */
+export function newCardRatio(w: number, h: number): string {
+  const r = w / h;
+  return Math.abs(r - 1) < 0.05 ? '16:9' : '1:1';
+}
+
+/**
+ * R18 FIX O10 / UX P1: the ratio a wire landing on a still-untouched Resize card should set (null = leave it alone).
+ * Only `image-expand` ← its `image` port, no versions, ratio still the catalog default '16:9', `__ratioAuto !== false`,
+ * and the source's first picture has a known `meta.width/height`. Never changes the catalog default (no re-key).
+ */
+export function autoRatioOnWire(to: PipelineNode | undefined, toPort: string, from: PipelineNode | undefined): string | null {
+  if (!to || !from || to.type !== 'image-expand' || toPort !== 'image') return null;
+  if (to.variants.length) return null;
+  const p = to.params ?? {};
+  if (p.ratio !== '16:9' || p.__ratioAuto === false || parseSourceLines(p.sources).length) return null;
+  const first = pictured(from)[0];
+  const w = metaNum(first, 'width');
+  const h = metaNum(first, 'height');
+  if (!(w > 0 && h > 0)) return null;
+  const next = newCardRatio(w, h);
+  return next === p.ratio ? null : next;
+}
 
 /** `W|<from>|<variant>|<w>|<h>|<count>` for a wired picture, `L|<n>` for listed paths, '' for nothing. Pure (tested). */
 export function resizeSourceKey(nodeId: string, params: Record<string, unknown> | undefined, nodes: PipelineNode[], edges: PipelineEdge[]): string {

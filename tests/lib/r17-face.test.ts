@@ -124,7 +124,8 @@ describe('L10 a failed run = one plain sentence + fixes; raw text only in detail
 describe('L7 Show in Explorer — row paths (pure)', () => {
   it('candidates = open project path, then /projects/<id>; parents unfold top-down', () => {
     const c = revealCandidates({ nodeId: 'n1', variantId: 'v 2' }, { id: 'p1', path: '/projects/paris' });
-    expect(c).toEqual(['/projects/paris/~canvas/n1/v%202', '/projects/p1/~canvas/n1/v%202']);
+    // R18 FIX O9 (ADV-03): then the CARD's row — versions that are not Generate saves (free Resize results) are listed there.
+    expect(c).toEqual(['/projects/paris/~canvas/n1/v%202', '/projects/p1/~canvas/n1/v%202', '/projects/paris/~canvas/n1', '/projects/p1/~canvas/n1']);
     expect(parentPaths(c[0])).toEqual(['/projects', '/projects/paris', '/projects/paris/~canvas', '/projects/paris/~canvas/n1']);
   });
 });

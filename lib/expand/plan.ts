@@ -158,6 +158,73 @@ export function focusFromRect(src: Size, params: Params, area: Rect): { focusX: 
   return { focusX: r3(cx / sw), focusY: r3(cy / sh), zoom: Math.max(1, Math.round((fullW / w) * 100) / 100) };
 }
 
+// ── R18 FIX MONEY ────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * O3: params Extend never reads (Zoom focus, Scale %, Fit's band colour). They stay out of an Extend item's key, so a
+ * trip through Zoom / Fit / Scale and back to Extend re-pays nothing. Free modes keep every param (they cost $0).
+ */
+export const EXTEND_UNREAD_PARAMS: readonly string[] = ['zoom', 'focusX', 'focusY', 'scalePct', 'fitColour'];
+
+/** The params this card's mode does not read (never in its item keys). */
+export function resizeKeyIgnores(params: Params): readonly string[] {
+  return resizeMode(params) === 'extend' ? EXTEND_UNREAD_PARAMS : [];
+}
+
+/** The NB3 API id (kept literal: lib/nb3/ops is the source; this module stays dependency-light). */
+export const NB3_EXTEND_MODEL = 'gemini-nano-banana-3';
+
+export interface ExtendCall {
+  /** Nano Banana 3 hard-mask edit (Interactions, base + mask, result ≤ 2K): the original stays pixel-exact. */
+  masked: boolean;
+  /** The size asked of the model: 2K for a masked edit (masked outputs bill at 2K), else the layout tier. */
+  imageSize: '1K' | '2K' | '4K';
+  /** Why an NB3 Extend is NOT masked (plain words), when it is not. */
+  plainBecause?: string;
+}
+
+/**
+ * O2 — the ONE answer for "what does this Extend send?", used by the server (what it sends) and the quote (what it
+ * prices). Nano Banana 3 at ≤ 2K whose canvas fits the mask budget = the hard mask, priced as a masked 2K edit; above
+ * 2K (or a shape the mask cannot take) = a plain picture edit at the chosen size, priced at that size. Other models =
+ * a plain edit at the tier. `canvas`/`rect` unknown (picture size unknown) → judged by the tier only.
+ */
+export function extendCall(model: string | null | undefined, tier: '1K' | '2K' | '4K', canvas?: Size, rect?: Rect): ExtendCall {
+  if (model !== NB3_EXTEND_MODEL) return { masked: false, imageSize: tier };
+  if (tier === '4K') return { masked: false, imageSize: '4K', plainBecause: 'above 2K the mask is not available — the model repaints the original' };
+  if (canvas && rect) {
+    const m = nb3MaskPlan(canvas, rect);
+    if (!m.ok) return { masked: false, imageSize: tier, plainBecause: m.reason };
+  }
+  return { masked: true, imageSize: '2K' };
+}
+
+/**
+ * O2: the claim the chip / face may make for an Extend card — "pixel-exact" only when the mask is really sent.
+ * Unknown picture size = judged by the size chosen (4K/8K = repaints).
+ */
+export function extendClaim(params: Params, src?: Size): { masked: boolean; words: string } | null {
+  if (resizeIsFree(params)) return null;
+  const model = resizeModel(params);
+  let call: ExtendCall;
+  if (src) {
+    const p = resizePlan(src, params);
+    if (!p.needsModel) return null;
+    call = extendCall(model, p.layout.tier, p.layout.canvas, p.layout.rect);
+  } else {
+    const o = params?.outputSize;
+    const tier = o === '1K' || o === '2K' ? o : '4K';
+    call = extendCall(model, tier);
+  }
+  return call.masked
+    ? { masked: true, words: 'keeps your picture pixel-exact (mask)' }
+    : {
+      masked: false,
+      words: model !== NB3_EXTEND_MODEL ? 'your picture is pasted back and the seam blended'
+        : call.imageSize === '4K' ? 'repaints the original (no mask above 2K)' : 'repaints the original (this shape cannot take the mask)',
+    };
+}
+
 /**
  * NB3 hard-mask Extend limits (IDEAS §1, lib/nb3/client.ts): the base picture (= the output canvas, scaled) must be
  * ≥ 512 px per side, inside the 2K patch budget (2048² px), and no longer than 8:1; the mask has the same size. The

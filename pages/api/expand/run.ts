@@ -12,20 +12,24 @@
  * checked BEFORE the model is called) and every file outside the library is recorded so the card preview shows it.
  * Body `{ checkOnly: true, saveTo, folder?, subfolder?, source }` → 200 { ok, folder, library } (nothing read/written).
  * Model failures are structured: 502 { error, code:'model-unavailable', tried } · 422 { code:'no-picture', billed }.
+ * R18 FIX: NB3 Extend ≤ 2K sends the hard mask (result `masked: true`); a paid picture the chosen folder refused is
+ * kept in the Library (`keptInLibrary`), or 500 { code:'save-failed', billed } when it could not be written at all.
  * Fallbacks only to models priced at or below the asked one (lib/expand/gemini.ts expandCandidates).
  */
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import { canUseLocalPaths } from '@/lib/expand/api';
-import { makeGeminiCaller, ModelError, scrub } from '@/lib/expand/gemini';
+import { makeGeminiCaller, ModelError, scrub, type UsageSink } from '@/lib/expand/gemini';
 import { ExpandPathError } from '@/lib/expand/paths';
 import { recordUsage } from '@/lib/usage/ledger';
-import { checkExpandTarget, ExpandError, runExpand, type ExpandRequest } from '@/lib/expand/server';
+import { checkExpandTarget, ExpandError, makeExtendCaller, makeNb3MaskCaller, PaidNotSavedError, runExpand, type ExpandRequest } from '@/lib/expand/server';
 
 export const config = { api: { bodyParser: { sizeLimit: '40mb' }, responseLimit: '8mb' } };
 
-const callModel = makeGeminiCaller(fetch, ({ model, tokens, images }) =>
-  recordUsage({ model, provider: 'google', feature: 'expand', tokens, images }).then(() => undefined));
+const usage: UsageSink = ({ model, tokens, images }) =>
+  recordUsage({ model, provider: 'google', feature: 'expand', tokens, images }).then(() => undefined);
+// R18 FIX O2: Nano Banana 3 Extend at ≤ 2K carries the hard mask (Interactions); every other call is generateContent.
+const callModel = makeExtendCaller(makeGeminiCaller(fetch, usage), makeNb3MaskCaller(fetch, usage));
 
 async function handler(req: NextApiRequest, res: NextApiResponse, principal: Parameters<typeof canUseLocalPaths>[0]) {
   res.setHeader('Cache-Control', 'no-store');
@@ -56,6 +60,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse, principal: Par
     const result = await runExpand({ ...body }, { callModel, apiKey });
     return res.status(200).json(result);
   } catch (err) {
+    // R18 FIX O4: paid, but the picture could not be written anywhere — billed, the runner stops the batch.
+    if (err instanceof PaidNotSavedError) return res.status(500).json({ error: scrub(err.message, apiKey), code: 'save-failed', billed: true });
     if (err instanceof ExpandPathError || err instanceof ExpandError) return res.status(err.status).json({ error: err.message });
     if (err instanceof ModelError) {
       return res.status([400, 401, 403, 422, 429].includes(err.status) ? err.status : 502).json({

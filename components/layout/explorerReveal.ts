@@ -35,7 +35,20 @@ export function parentPaths(path: string): string[] {
 export function revealCandidates(t: RevealTarget, project: { id?: string; path?: string }): string[] {
   const tail = `${CANVAS_FILE_SEGMENT}${t.nodeId}/${encodeURIComponent(t.variantId)}`;
   const bases = [project.path, project.id ? `/projects/${project.id}` : undefined].filter((b): b is string => !!b);
-  return [...new Set(bases.map((b) => `${b.replace(/\/$/, '')}${tail}`))];
+  const clean = bases.map((b) => b.replace(/\/$/, ''));
+  // R18 FIX O9 (ADV-03): a version that is not a Generate save (`meta.generated` unset — every free Resize result) is
+  // listed on its CARD's row (`<project>/~canvas/<node>`, groupedCanvasAssets): try that row after the version's own.
+  return [...new Set([...clean.map((b) => `${b}${tail}`), ...clean.map((b) => `${b}${CANVAS_FILE_SEGMENT}${t.nodeId}`)])];
+}
+
+/**
+ * R18 FIX O9 (ADV-03): the honest sentence when no Explorer row lists a saved file (one wording for the card strip and
+ * the Versions head): where it is kept, by name. Pure.
+ */
+export function revealMissText(row: { name?: string; where?: string; library?: boolean }): string {
+  const name = row.name ? ` as ${row.name}` : '';
+  if (row.library || row.where === 'Library' || row.where === PROJECT_PLACE) return `Not listed in the Explorer — kept in the project folder${name}`;
+  return `Saved outside the project — in ${row.where || 'its folder'}${name} (the Explorer lists project files only)`;
 }
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

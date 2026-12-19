@@ -36,6 +36,10 @@ export interface RunResponse {
   /** R18 N3: a real fallback happened (the asked model did not answer, a cheaper one did). */
   fellBackFrom?: string;
   generated: boolean;
+  /** R18 FIX O2: Nano Banana 3 got the hard mask. */
+  masked?: boolean;
+  /** R18 FIX O4: paid, refused by the chosen folder after the call — kept in the Library instead (batch stops). */
+  keptInLibrary?: { wanted: string; reason: string };
   url?: string;
   thumb: string;
   bytes: number;
@@ -185,7 +189,11 @@ export async function runExpandOne(
     // a billed answer without a picture (422 no-picture) is marked so the runner stops the batch.
     const err = apiErrorFrom('/api/expand/run', resp.status, data, typeof body.model === 'string' ? body.model : undefined);
     const d = data as { code?: unknown; billed?: unknown };
-    if (d.code === 'no-picture' || d.billed === true) Object.assign(err, { code: 'no-picture', billed: d.billed === true });
+    // R18 FIX O4: the HTTP status travels (5xx = Google / server error → the runner stops the batch); a paid picture
+    // that could not be saved anywhere is `save-failed` (billed).
+    Object.assign(err, { status: resp.status });
+    if (d.code === 'save-failed') Object.assign(err, { code: 'save-failed', billed: true });
+    else if (d.code === 'no-picture' || d.billed === true) Object.assign(err, { code: 'no-picture', billed: d.billed === true });
     throw err;
   }
   return data as RunResponse;
@@ -213,3 +221,76 @@ export function consumeExpandStop(nodeId: string): boolean {
   return hit;
 }
 export function clearExpandStop(nodeId: string): void { stopRequested.delete(nodeId); }
+
+// ── R18 FIX O1: folder counts for the quote (a Source folder is priced by its files) ───────────────────────────────
+//
+// The quote is synchronous: it reads the last known count here. Unknown = the card is blocked "Counting the folder…"
+// (never priced low) and a count is asked of the server (owner-only POST /api/expand/count, the SAME listing the
+// runner gets). Listeners (the toolbar) re-quote when a count arrives.
+
+export interface FolderCount { count: number; truncated: boolean; at: number }
+export interface FolderCountOpts { recursive?: boolean; nameTemplate?: unknown }
+
+const FOLDER_COUNTS = new Map<string, FolderCount>();
+const COUNTING = new Map<string, Promise<FolderCount | null>>();
+const COUNT_LISTENERS = new Set<() => void>();
+let countsVersion = 0;
+/** A known count older than this is re-asked in the background (the old one is still used meanwhile). */
+export const FOLDER_COUNT_FRESH_MS = 15_000;
+
+export function folderCountKey(lines: readonly string[], opts: FolderCountOpts = {}): string {
+  return JSON.stringify([lines, opts.recursive === true, typeof opts.nameTemplate === 'string' ? opts.nameTemplate : '']);
+}
+
+function bumpCounts(): void {
+  countsVersion += 1;
+  for (const fn of [...COUNT_LISTENERS]) { try { fn(); } catch { /* a listener never breaks the others */ } }
+}
+
+/** Record a count (the server's answer, or what the runner just listed). */
+export function noteFolderCount(lines: readonly string[], opts: FolderCountOpts, count: number, truncated = false, now = Date.now()): void {
+  const key = folderCountKey(lines, opts);
+  const prev = FOLDER_COUNTS.get(key);
+  FOLDER_COUNTS.set(key, { count: Math.max(0, Math.floor(count)), truncated, at: now });
+  if (!prev || prev.count !== count || prev.truncated !== truncated) bumpCounts();
+}
+
+/** Ask the server (deduped per key). Resolves null when the count cannot be had (not the owner, offline). */
+export function requestFolderCount(lines: readonly string[], opts: FolderCountOpts = {}, fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined): Promise<FolderCount | null> {
+  const key = folderCountKey(lines, opts);
+  const inflight = COUNTING.get(key);
+  if (inflight) return inflight;
+  if (!fetchImpl || !lines.length) return Promise.resolve(null);
+  const p = (async () => {
+    try {
+      const resp = await fetchImpl('/api/expand/count', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: lines, recursive: opts.recursive === true, nameTemplate: typeof opts.nameTemplate === 'string' ? opts.nameTemplate : undefined }),
+      });
+      const data = await resp.json().catch(() => ({})) as { count?: unknown; truncated?: unknown };
+      if (!resp.ok || typeof data.count !== 'number') return null;
+      noteFolderCount(lines, opts, data.count, data.truncated === true);
+      return FOLDER_COUNTS.get(key) ?? null;
+    } catch { return null; } finally { COUNTING.delete(key); }
+  })();
+  COUNTING.set(key, p);
+  return p;
+}
+
+/**
+ * The last known count for these Source lines (undefined = not counted yet). In the browser an unknown or old count is
+ * asked for in the background; the toolbar re-quotes through `subscribeFolderCounts`.
+ */
+export function knownFolderCount(lines: readonly string[], opts: FolderCountOpts = {}, now = Date.now()): FolderCount | undefined {
+  const hit = FOLDER_COUNTS.get(folderCountKey(lines, opts));
+  if (typeof window !== 'undefined' && (!hit || now - hit.at > FOLDER_COUNT_FRESH_MS)) void requestFolderCount(lines, opts);
+  return hit;
+}
+
+export function subscribeFolderCounts(fn: () => void): () => void {
+  COUNT_LISTENERS.add(fn);
+  return () => { COUNT_LISTENERS.delete(fn); };
+}
+export const folderCountsVersion = (): number => countsVersion;
+/** Tests. */
+export function forgetFolderCounts(): void { FOLDER_COUNTS.clear(); COUNTING.clear(); bumpCounts(); }

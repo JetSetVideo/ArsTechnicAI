@@ -20,8 +20,9 @@ import { generatePlan, runInputsFromGraph, runUsd, type PlanCall } from '@/lib/p
 import { GENERATE_MODEL_IDS, MODEL_OPTIONS, modelByApiId, modelIdOf, modelSwitchPatch, resizeModelSwitchPatch } from '@/lib/pipeline/generateModels';
 import { planFromGraph } from '@/lib/pipeline/planCache';
 import { confirmLimit, hashKey, madeKeys, pendingRun } from '@/lib/pipeline/runners/generate';
-import { resizeIsFree, resizeModel, resizePlan, RESIZE_UNSENT_PARAMS } from '@/lib/expand/plan';
-import { parseSourceLines } from '@/lib/expand/client';
+import { extendCall, resizeIsFree, resizeKeyIgnores, resizeModel, resizePlan, RESIZE_UNSENT_PARAMS } from '@/lib/expand/plan';
+import { folderCountsVersion, knownFolderCount, parseSourceLines } from '@/lib/expand/client';
+import { pictureKey } from '@/lib/pipeline/canvasPictures';
 import { LEGACY_EXPAND_MODEL } from '@/lib/expand/prompt';
 import { estimatePlanUsd, isNb3PlannedType, MASK_PARAMS, planNb3Node } from '@/lib/nb3/nodeOps';
 import { estimateUsd } from '@/lib/nb3/estimate';
@@ -512,6 +513,10 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
           // R14: the runner decides whether an upstream change can lift its blocker (a lighting matrix never can).
           const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
           if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
+          // R18 FIX O1: a paid Resize over a Source folder not counted yet is blocked — never priced as 1 picture.
+          else if (node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).counting) {
+            q.why = COUNTING_FOLDER; q.blocker = COUNTING_FOLDER; q.blockKind = 'setup'; q.short = 'counting the folder…';
+          }
         }
       }
       // R12 FIX: a card that would run but cannot — caught in a loop, or its model is out of reach — is blocked:
@@ -599,6 +604,8 @@ export function quoteKey(nodes: PipelineNode[], edges: PipelineEdge[]): string {
     parts.push(`${n.id}|${n.type}|${n.status}|${n.error ? 1 : 0}|${n.activeVariantId ?? ''}|${n.outputAll ? 1 : 0}|${n.variants.length}|${v0?.id ?? ''}|${v0?.updatedAt ?? ''}|${String(v0?.meta?.[RUN_KEY_META] ?? '')}|${String(v0?.meta?.batchRun ?? '')}|${(v0?.text ?? '').length}|${JSON.stringify(n.params)}`);
   }
   for (const e of edges) parts.push(`${e.from}:${e.fromPort}>${e.to}:${e.toPort}`);
+  // R18 FIX O1: a Source folder's count arriving changes the price ("Counting the folder…" → N pictures).
+  parts.push(`folders:${folderCountsVersion()}`);
   return parts.join('\n');
 }
 
@@ -807,6 +814,8 @@ export interface ResizeQuote {
   free: boolean;
   /** Prompt length priced per Extend call (the server's words + the card's + the wired prompt). */
   promptChars: number;
+  /** R18 FIX O1: the Source box is not counted yet — nothing priced, the card is blocked (`COUNTING_FOLDER`). */
+  counting: boolean;
 }
 
 const sizeOf = (v: NodeVariant | undefined): { w: number; h: number } | undefined => {
@@ -814,21 +823,48 @@ const sizeOf = (v: NodeVariant | undefined): { w: number; h: number } | undefine
   return w > 0 && h > 0 ? { w, h } : undefined;
 };
 
+/** R18 FIX O1: what the quote tells the runner and the toolbar about a Source box. */
+export const COUNTING_FOLDER = 'Counting the folder…';
+
+export interface ResizeJobRef {
+  id: string;
+  size?: { w: number; h: number };
+  /** A picture from the Source box (listed by the server; size unknown to the quote). */
+  path?: boolean;
+  /** R18 FIX O1: the Source box is not counted yet — priced nowhere, the card is blocked. */
+  counting?: boolean;
+  /** R18 FIX O3 (BRK-08): the picture's identity = its content (import file hash / data-URL hash), not the version id. */
+  pic?: string;
+}
+
+/** Content identity of a picture version: `imp-<sha>` of an imported file, else the file URL / data-URL hash. */
+export function pictureIdentity(v: NodeVariant | undefined): string | undefined {
+  const src = typeof v?.image === 'string' ? v.image : '';
+  if (!src) return undefined;
+  const imp = /(?:^|\/)imp-([0-9a-f]{16})-/.exec(src.split('?')[0]);
+  return imp ? `imp:${imp[1]}` : `src:${pictureKey(src)}`;
+}
+
 /** The pictures a Resize run reads, in the runner's order (runners/resize.ts `wiredJobs`). */
-export function resizeJobRefs(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): { id: string; size?: { w: number; h: number }; path?: boolean }[] {
+export function resizeJobRefs(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): ResizeJobRef[] {
   const lines = parseSourceLines(node.params?.sources);
-  if (lines.length) return lines.map((l) => ({ id: `path:${l}`, path: true }));
+  if (lines.length) {
+    // R18 FIX O1 (BRK-01): a folder is priced by its files — the count the server listed (same listing as the runner).
+    const known = knownFolderCount(lines, { recursive: node.params?.recursive === true, nameTemplate: node.params?.nameTemplate });
+    if (!known) return [{ id: 'path:?', path: true, counting: true }];
+    return Array.from({ length: known.count }, (_, i) => ({ id: `path:#${i + 1}`, path: true }));
+  }
   const edge = edges.find((e) => e.to === node.id && e.toPort === 'image');
   const src = edge ? nodes.find((n) => n.id === edge.from) : undefined;
   if (!src) return [];
   // The store hands every pictured version of a wired Import (or an "all versions" card) over `allPictures`.
   if (PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || src.outputAll || src.type === 'image-import' || src.type === 'moodboard-import') {
     const pics = src.variants.filter((v) => v.image);
-    if (pics.length) return pics.map((v) => ({ id: `${src.id}:${v.id}`, size: sizeOf(v) }));
+    if (pics.length) return pics.map((v) => ({ id: `${src.id}:${v.id}`, size: sizeOf(v), pic: pictureIdentity(v) }));
   }
   const v = front(src);
   // Wired but no picture yet (it runs first): one picture of unknown size — never under-quote.
-  return v?.image ? [{ id: `${src.id}:${v.id}`, size: sizeOf(v) }] : [{ id: `${src.id}:next` }];
+  return v?.image ? [{ id: `${src.id}:${v.id}`, size: sizeOf(v), pic: pictureIdentity(v) }] : [{ id: `${src.id}:next` }];
 }
 
 /** Largest tier these settings can ask for (unknown picture size). */
@@ -843,13 +879,19 @@ function worstTier(params: Record<string, unknown> | undefined): ResizeTier {
 }
 
 /**
- * The call one Extend picture makes. Nano Banana 3 = a hard-mask edit (result ≤ 2K; masked outputs bill at 2K;
- * thinking = the edit op's default, medium — lib/nb3/ops.ts). Other models = one generateContent picture edit at the
- * tier. An id the table does not know is priced as Nano Banana Pro (the dearest): never under-quote.
+ * The call one Extend picture makes — R18 FIX O2: the SAME rule the server sends by (`extendCall`, lib/expand/plan).
+ * Nano Banana 3 at ≤ 2K (canvas inside the mask budget) = a hard-mask edit (result ≤ 2K; masked outputs bill at 2K;
+ * thinking = the edit op's default, medium — lib/nb3/ops.ts). Nano Banana 3 above 2K = a plain generateContent edit at
+ * that size (no mask), priced at that size with medium thinking (never under). Other models = one generateContent
+ * picture edit at the tier. An id the table does not know is priced as Nano Banana Pro (the dearest): never under.
  */
-export function resizeCallOf(model: string, tier: ResizeTier): PlanCall {
+export function resizeCallOf(model: string, tier: ResizeTier, canvas?: { w: number; h: number }, rect?: { x: number; y: number; w: number; h: number }): PlanCall {
   const m = modelByApiId(model) ?? MODEL_OPTIONS.pro;
-  if (m.hardMask) return { route: 'nb3', kind: 'edit', model: m.apiModel, imageSize: '2K', masked: true, thinking: 'medium' };
+  if (m.hardMask) {
+    const sent = extendCall(m.apiModel, tier, canvas, rect);
+    if (sent.masked) return { route: 'nb3', kind: 'edit', model: m.apiModel, imageSize: '2K', masked: true, thinking: 'medium' };
+    return { route: 'nb3', kind: 'edit', model: m.apiModel, imageSize: sent.imageSize, masked: false, thinking: 'medium' };
+  }
   return { route: 'generate', kind: 'image-edit', model: m.apiModel, imageSize: tier, masked: false };
 }
 
@@ -859,12 +901,15 @@ export function resizeItemPrice(
 ): { needsModel: boolean; model: string | null; tier: ResizeTier | null; usd: number } {
   if (resizeIsFree(params)) return { needsModel: false, model: null, tier: null, usd: 0 };
   const m = model ?? resizeModel(params) ?? LEGACY_EXPAND_MODEL;
-  let tier = worstTier(params);
   if (size) {
     const plan = resizePlan(size, params, { model: m });
     if (!plan.needsModel) return { needsModel: false, model: null, tier: null, usd: 0 };
-    tier = plan.layout.tier;
+    const tier = plan.layout.tier;
+    return { needsModel: true, model: m, tier, usd: runUsd(resizeCallOf(m, tier, plan.layout.canvas, plan.layout.rect), promptChars, 1) };
   }
+  // Size unknown: judged by the tier (an NB3 shape the mask cannot take goes plain at a ≤ 2K tier — never dearer than
+  // the masked 2K edit priced here: one input picture fewer, same output size).
+  const tier = worstTier(params);
   return { needsModel: true, model: m, tier, usd: runUsd(resizeCallOf(m, tier), promptChars, 1) };
 }
 
@@ -881,20 +926,38 @@ export function resizeQuote(node: PipelineNode, nodes: PipelineNode[], edges: Pi
     .map((e) => nodes.find((n) => n.id === e.from)).map((n) => (n ? front(n)?.text ?? '' : '')).join('\n');
   const chars = RESIZE_PROMPT_CHARS + String(params.prompt ?? '').length + wiredPrompt.length;
   const free = resizeIsFree(params);
-  const sent = JSON.stringify([
+  const sentOf = (skip: readonly string[]) => JSON.stringify([
     Object.keys(params).sort()
-      .filter((k) => !k.startsWith('__') && !RESIZE_KEY_SKIP.has(k) && !isSaveOnlyParam(node, k) && params[k] !== undefined)
+      .filter((k) => !k.startsWith('__') && !RESIZE_KEY_SKIP.has(k) && !skip.includes(k) && !isSaveOnlyParam(node, k) && params[k] !== undefined)
       .map((k) => [k, params[k]]),
     resizeModel(params), wiredPrompt,
   ]);
+  // R18 FIX O3 (BRK-03): an item's key holds only what its MODE reads (Extend ignores Zoom focus / Scale % / band
+  // colour) and (BRK-08) the picture's CONTENT, not its version id — a re-import of the same picture is made already.
+  // 5fee2e5 keys (every param, version id) still count as made, so no existing card pays again.
+  const sent = sentOf(resizeKeyIgnores(params));
+  const sentLegacy = sentOf([]);
   const items: ResizeItem[] = [];
+  const legacyOf = new Map<string, string>();
+  const seen = new Map<string, number>();
   const priced = new Map<string, ReturnType<typeof resizeItemPrice>>();
   for (const job of jobs) {
+    if (job.counting) continue;
     const sizeKey = job.size ? `${job.size.w}x${job.size.h}` : '?';
     let p = priced.get(sizeKey);
     if (!p) { p = resizeItemPrice(params, job.size, chars); priced.set(sizeKey, p); }
     for (let n = 1; n <= per; n += 1) {
-      items.push({ key: hashKey(JSON.stringify([job.id, n, sent])), job: job.id, n, known: !!job.size, ...p });
+      let key: string;
+      if (job.pic) {
+        // The same picture twice under one card = two items (~k), as Generate's duplicates.
+        const base = hashKey(JSON.stringify([job.pic, n, sent]));
+        const k = (seen.get(base) ?? 0) + 1;
+        seen.set(base, k);
+        key = k === 1 ? base : `${base}~${k}`;
+      } else key = hashKey(JSON.stringify([job.id, n, sent]));
+      const legacy = hashKey(JSON.stringify([job.id, n, sentLegacy]));
+      if (legacy !== key) legacyOf.set(key, legacy);
+      items.push({ key, job: job.id, n, known: !!job.size, ...p });
     }
   }
   const on = new Set<string>();
@@ -903,17 +966,19 @@ export function resizeQuote(node: PipelineNode, nodes: PipelineNode[], edges: Pi
     const done = v.meta?.doneItems;
     if (Array.isArray(done)) for (const d of done) if (typeof d === 'string') on.add(d);
   }
+  const has = (set: Set<string>, it: ResizeItem) => set.has(it.key) || (legacyOf.has(it.key) && set.has(legacyOf.get(it.key)!));
+  const counting = jobs.some((j) => j.counting);
   const perItem = jobs.length > 0 && jobs.every((j) => !j.path && !j.id.endsWith(':next'));
-  const pending = perItem ? items.filter((it) => !on.has(it.key)) : items;
+  const pending = perItem ? items.filter((it) => !has(on, it)) : items;
   const send = pending.length ? pending : items;
   const ledger = perItem && pending.length ? new Set(madeKeys(node)) : new Set<string>();
-  const again = ledger.size ? pending.filter((it) => ledger.has(it.key)) : [];
+  const again = ledger.size ? pending.filter((it) => has(ledger, it)) : [];
   const q: ResizeQuote = {
     items, pending, send, perItem, keyed: on.size > 0,
     upToDate: perItem && items.length > 0 && pending.length === 0,
     again: again.length, againUsd: again.reduce((s, it) => s + it.usd, 0),
     usd: send.reduce((s, it) => s + it.usd, 0), runs: send.filter((it) => it.needsModel).length, free,
-    promptChars: chars,
+    promptChars: chars, counting,
   };
   RESIZE_QUOTES.set(node, { nodes, edges, q });
   return q;

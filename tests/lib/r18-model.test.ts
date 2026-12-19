@@ -13,6 +13,7 @@ import { modelMenuRows, modelSwitch } from '@/lib/pipeline/runState';
 import { clearKeyModels, newResizeModel, probeKeyModels } from '@/lib/ai/keyModels';
 import { defaultParams, PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { nodeFingerprint, nodeRunEstimate } from '@/lib/pipeline/runQuote';
+import { noteFolderCount } from '@/lib/expand/client';
 import { resizeMenuPrices } from '@/components/workshop/nodePanels/ModelChip';
 
 const src = (f: string) => readFileSync(resolve(__dirname, '../../', f), 'utf8');
@@ -137,6 +138,8 @@ describe('switch — ONE labelled write, per-model memory, nothing re-paid', () 
 describe('menu price = the toolbar price for one picture', () => {
   it('the current row = nodeRunEstimate usd / runs (the function the toolbar sums)', () => {
     const n = resize({ fit: 'extend', model: NB3, outputSize: '2K', sources: '/a.png\n/b.png' });
+    // R18 FIX O1: a Source box is priced by the pictures the server counted (here 2); uncounted = blocked, 0 runs.
+    noteFolderCount(['/a.png', '/b.png'], { recursive: n.params.recursive === true, nameTemplate: n.params.nameTemplate }, 2);
     const prices = resizeMenuPrices(n, [n], []);
     const e = nodeRunEstimate(n, [n], []);
     expect(prices[NB3]).toBeCloseTo(e.usd / e.runs, 10);

@@ -14,6 +14,7 @@ import { MODEL_OPTIONS, resizeModelSwitchPatch } from '../../lib/pipeline/genera
 import { MODEL_PRICES } from '../../lib/usage/pricing';
 import { THINKING_TOKENS } from '../../lib/nb3/estimate';
 import { resizePlan } from '../../lib/expand/plan';
+import { noteFolderCount } from '../../lib/expand/client';
 import { hashKey, MADE_PARAM } from '../../lib/pipeline/runners/generate';
 import { registerRunner, type RunContext } from '../../lib/pipeline/runners';
 import { runResize } from '../../lib/pipeline/runners/resize';
@@ -51,6 +52,11 @@ const FREE_MODES: Record<string, Record<string, unknown>> = {
 /** One Extend picture priced from the published price table — independent of runQuote's code path. */
 function tableUsd(model: string, tier: '1K' | '2K' | '4K', promptChars: number): number {
   const promptTokens = Math.max(50, Math.round(promptChars * 0.25));
+  if (model === NB3 && tier === '4K') {
+    // R18 FIX O2: above 2K Nano Banana 3 gets NO mask — a plain edit at 4K (one input picture, medium thinking).
+    const p = MODEL_PRICES[NB3];
+    return ((1120 + 200) * p.input + THINKING_TOKENS.medium * p.outputText + 3780 * (p.outputImage ?? 0)) / 1e6 + (promptTokens * p.input) / 1e6;
+  }
   if (model === NB3) {
     const p = MODEL_PRICES[NB3];
     // Hard-mask edit: base + mask pictures (1120 each) + 200; medium thinking; masked bills 2K (1,680 tokens).
@@ -173,6 +179,8 @@ describe('Extend price = what the runner charges (model · size · pictures · a
 
   it('unknown picture size (Source lines / a picture still to come) is priced as a model call at the largest tier — never under', () => {
     const r = resize('rz', { fit: 'extend', model: PRO, outputSize: 'source', sources: '/a.png\n/b.png' });
+    // R18 FIX O1: a Source box is priced by the pictures the server counted (here 2).
+    noteFolderCount(['/a.png', '/b.png'], { recursive: false, nameTemplate: r.params.nameTemplate }, 2);
     const q = resizeQuote(r, [r], []);
     expect(q.runs).toBe(2);
     expect(q.items[0].tier).toBe('4K');

@@ -11,7 +11,7 @@ import {
 } from '@/lib/expand/plan';
 import { modelFrame } from '@/lib/expand/geometry';
 import { DEFAULT_EXPAND_MODEL } from '@/lib/expand/prompt';
-import { expandParamsFrom } from '@/lib/expand/client';
+import { expandParamsFrom, noteFolderCount } from '@/lib/expand/client';
 import { runExpand, type ExpandResult } from '@/lib/expand/server';
 import type { ModelCaller } from '@/lib/expand/gemini';
 import { runResize } from '@/lib/pipeline/runners/resize';
@@ -138,6 +138,8 @@ describe('N3 params: nothing unsent travels; NB3 is the default for new cards', 
     const bodies: Record<string, unknown>[] = [];
     const n = card('r', OLD_FIXTURES.creative);
     n.params.sources = quads;
+    // R18 FIX O1: a paid Source run needs the folder counted first (the quote prices it); 1 picture here.
+    noteFolderCount([quads], { recursive: false, nameTemplate: n.params.nameTemplate }, 1);
     const ctx = { node: n, texts: {}, pictures: [], apiKey: 'k', stopped: () => false, progress: () => {}, addVersion: () => {}, warn: () => {} } as unknown as RunContext;
     await runResize(ctx, {
       run: async (b) => { bodies.push(b as unknown as Record<string, unknown>); return { fileName: 'f.png', outputPath: '/x/f.png', folder: '/x', canvas: { w: 1, h: 1 }, rect: { x: 0, y: 0, w: 1, h: 1 }, source: { name: 'q', width: 1, height: 1 }, frame: { ratio: '1:1', width: 1, height: 1 }, imageSize: '1K', generated: true, thumb: '', bytes: 1, ms: 1 }; },

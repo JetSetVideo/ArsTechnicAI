@@ -234,6 +234,12 @@ export function modelChoices(
   const wasTried = (apiModel: string) => tried.has(apiModel) || isModelUnreachable(apiModel, ctx.apiKey);
   const textChoices = (): ModelChoice[] => BANANA_TEXT_MODELS.map((id) => ({ id, apiModel: id, label: BANANA_TEXT_MODEL_NAMES[id], tried: wasTried(id), ...known(id) }));
   if (node.type === 'prompt') return textChoices();
+  // R18 FIX O8 (ADV-01): a Resize in Extend can switch to any Generate picture model (all of them edit pictures) — so
+  // a failed Nano Banana 3 points at a SERVED model ("use Nano Banana Pro"), never at the key when another one works.
+  if (node.type === 'image-expand') {
+    if (!resizeModel(node.params)) return [];
+    return Object.values(MODEL_OPTIONS).map((m) => ({ id: m.id, apiModel: m.apiModel, label: m.label, tried: wasTried(m.apiModel), ...known(m.apiModel) }));
+  }
   if (node.type !== 'generate') return [];
   if ((node.params?.mode ?? 'image') === 'text') return textChoices();
   return Object.values(MODEL_OPTIONS).map((m) => ({
@@ -316,6 +322,9 @@ export function failureConcerns(model: string | undefined, failure: ModelFailure
  * reach — its last run failed on it, or this key already failed on it in this session (LK9)?
  */
 export function modelBlocked(node: Pick<PipelineNode, 'id' | 'type' | 'params' | 'status' | 'error'>, apiKey?: string): boolean {
+  // R18 FIX O8 (ADV-02/ADV-10): a Resize whose save folder the save checks refuse is blocked on every Run surface
+  // (toolbar quote AND the store's runAll both call this) until the folder changes — never priced green into a wall.
+  if (node.type === 'image-expand' && node.status !== 'running' && saveRefusalFor(node)) return true;
   const model = cardModel(node)?.apiModel;
   if (!model || node.status === 'running') return false;
   return isModelUnreachable(model, apiKey) || lastRunModelFailed(node, FAILURES.get(node.id), model);
@@ -794,4 +803,150 @@ export function cardLabels(nodes: readonly Pick<PipelineNode, 'id' | 'title'>[])
   }
   LABELS.set(nodes, out);
   return out;
+}
+
+// ── R18 FIX lane UX (O8): the Resize card says WHY — one plain sentence on card, panel and toolbar ─────────────────────
+
+const LIBRARY_SAVES = new Set(['library', 'project']);
+/** What a Resize save checks against: `saveTo|folder|subfolder` ('' = the project folder, never refused). Pure. */
+export function resizeSaveKey(params: Record<string, unknown> | undefined): string {
+  const p = params ?? {};
+  const to = typeof p.saveTo === 'string' && p.saveTo ? p.saveTo : 'library';
+  if (LIBRARY_SAVES.has(to)) return '';
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  return `${to}|${to === 'folder' ? str(p.folder) : ''}|${to === 'subfolder' ? str(p.subfolder) || 'resized' : ''}`;
+}
+
+/** The save checks' refusal words (save-output / expand server), as the runner or the check-only call report them. */
+export const SAVE_REFUSAL_RE = /system folders are off limits|^save to:|choose a folder to save to|no permission to write|cannot be reached|is a file, not a folder|link to a folder that is not there|use a full path|invalid path/i;
+
+// nodeId → the last check-only answer for a save key (null = allowed).
+const SAVE_CHECKS = new Map<string, { key: string; reason: string | null }>();
+
+/** Record a check-only answer (Output panel, as soon as a folder is chosen) — the toolbar re-quotes at once. */
+export function noteSaveCheck(nodeId: string, key: string, reason: string | null): void {
+  const was = SAVE_CHECKS.get(nodeId);
+  if (was && was.key === key && was.reason === reason) return;
+  SAVE_CHECKS.set(nodeId, { key, reason });
+  emitFailures();
+}
+/** Test hook. */
+export function clearSaveChecks(): void { if (SAVE_CHECKS.size) { SAVE_CHECKS.clear(); emitFailures(); } }
+
+/**
+ * Why this Resize card cannot save where it is set to (raw refusal text), else undefined. A check for the CURRENT
+ * folder wins; without one, a last run the save checks refused still blocks (same folder — any change re-checks).
+ */
+export function saveRefusalFor(node: Pick<PipelineNode, 'id' | 'params' | 'status' | 'error'>): string | undefined {
+  const key = resizeSaveKey(node.params);
+  if (!key) return undefined;
+  const checked = SAVE_CHECKS.get(node.id);
+  if (checked && checked.key === key) return checked.reason ?? undefined;
+  const err = (node.error ?? '').trim();
+  if (node.status !== 'done' && err && SAVE_REFUSAL_RE.test(err.split('\n')[0])) return err;
+  return undefined;
+}
+
+export type ResizeFailureKind = 'model' | 'folder' | 'server' | 'key' | 'quota' | 'billed' | 'other';
+export interface ResizeFailureView {
+  kind: ResizeFailureKind;
+  /** ONE sentence: cause + fix (card, panel, toolbar say the same). */
+  text: string;
+  /** The toolbar's short form (after "<card>: "), lower-case start. */
+  short: string;
+  /** A served model to switch to (model failures). */
+  switchTo?: { id: string; short: string };
+  /** Raw text for Details only. */
+  details: string;
+}
+
+/** "/Users/me/Library/LaunchAgents/x" → "…/LaunchAgents/x"; short paths stay whole. Pure. */
+export function shortFolder(folder: string): string {
+  const f = folder.trim().replace(/\/+$/, '');
+  if (!f) return 'that folder';
+  const home = /^\/Users\/[^/]+/.exec(f);
+  const rel = home ? `~${f.slice(home[0].length)}` : f;
+  const parts = rel.split('/').filter(Boolean);
+  return parts.length <= 3 ? rel : `…/${parts.slice(-2).join('/')}`;
+}
+
+function folderReason(raw: string): string {
+  if (/system folders are off limits/i.test(raw)) return 'the app may not write in system folders — choose another folder';
+  if (/no permission to write/i.test(raw)) return 'no permission to write there — choose another folder';
+  if (/cannot be reached/i.test(raw)) return "the folder can't be reached — is its disk connected?";
+  if (/is a file, not a folder/i.test(raw)) return 'that is a file, not a folder — choose a folder';
+  if (/link to a folder that is not there/i.test(raw)) return 'it links to a folder that is gone — choose another folder';
+  if (/use a full path|invalid path/i.test(raw)) return 'write the full path (starting with / or ~)';
+  if (/choose a folder/i.test(raw)) return 'no folder chosen yet — choose one in Output';
+  return raw.replace(/^Save to:\s*/i, '').replace(/\s*Nothing was sent[^.]*\.?\s*$/i, '').replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase());
+}
+
+const SERVER_RE = /\b5\d\d\b|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|server error|overloaded|bad gateway|service unavailable/i;
+const KEY_ERR_RE = /api[_ ]?key|unauthori[sz]ed|permission[_ ]denied|invalid key|key (?:is )?not valid|\b401\b/i;
+const QUOTA_ERR_RE = /quota|rate[- ]?limit|resource[_ ]exhausted|\b429\b|too many requests/i;
+
+/**
+ * O8: a failed Resize run in one plain sentence (missing model → "Nano Banana 3 isn't available — use Nano Banana Pro",
+ * refused folder → "Can't save to <folder>: <reason>", Google 5xx → "Google had a server error — try again").
+ * Raw text only in `details`. Pure apart from the session failure record read through `modelFailureFix`.
+ */
+export function resizeFailure(
+  node: Pick<PipelineNode, 'id' | 'type' | 'params' | 'status' | 'error'>,
+  ctx: { apiKey?: string; served?: readonly string[] | null; worked?: readonly string[]; failure?: ModelFailure } = {},
+): ResizeFailureView {
+  const raw = (node.error ?? '').trim();
+  const failure = ctx.failure ?? FAILURES.get(node.id);
+  const model = cardModel(node);
+  const refusal = saveRefusalFor(node) ?? (SAVE_REFUSAL_RE.test(raw.split('\n')[0]) ? raw : undefined);
+  if (refusal) {
+    const p = node.params ?? {};
+    const to = String(p.saveTo ?? 'library');
+    const folder = to === 'folder' ? String(p.folder ?? '') : to === 'subfolder' ? `the “${String(p.subfolder || 'resized')}” sub-folder` : to === 'same' ? "the picture's own folder" : '';
+    const where = to === 'folder' ? shortFolder(folder) : folder || 'that folder';
+    const why = folderReason(refusal);
+    return { kind: 'folder', text: `Can't save to ${where}: ${why}`, short: `can't save to ${where}: ${why}`, details: [raw, refusal !== raw ? refusal : ''].filter(Boolean).join('\n') };
+  }
+  const modelFailed = !!model && (lastRunModelFailed(node, failure, model.apiModel) || isModelUnreachable(model.apiModel, ctx.apiKey)
+    || (/model (?:not available|unavailable)|model[^.\n]*(?:not found|not supported)/i.test(raw) && !SERVER_RE.test(raw)));
+  if (modelFailed && model) {
+    const fix = modelFailureFix(node, { failure, error: raw, apiKey: ctx.apiKey, ...(ctx.served !== undefined ? { served: ctx.served } : {}), ...(ctx.worked ? { worked: ctx.worked } : {}) });
+    if (fix.fix.kind === 'switch') {
+      const alt = fix.fix.label.replace(/^Use /, '');
+      return { kind: 'model', text: `${model.short} isn't available — use ${alt}`, short: `${model.short} isn't available — use ${alt}`, switchTo: { id: fix.fix.id, short: alt }, details: fix.details || raw };
+    }
+    return { kind: 'model', text: `${model.short} isn't available to your Google key — check the key in Settings → AI Models`, short: `${model.short} isn't available to your key — check it in Settings → AI Models`, details: fix.details || raw };
+  }
+  if (/picture not found|not a file:/i.test(raw)) {
+    return { kind: 'other', text: 'The source picture is no longer in its folder — wire or list it again', short: 'the source picture is gone — wire it again', details: raw };
+  }
+  if (/without a picture|no-picture|billed/i.test(raw)) {
+    return { kind: 'billed', text: 'The model answered without a picture (that call was paid) — try again', short: 'the model answered without a picture — try again', details: raw };
+  }
+  if (QUOTA_ERR_RE.test(raw)) return { kind: 'quota', text: 'Google says the key is over its limit for now — wait a minute, then run again', short: 'the key is over its limit — wait a minute', details: raw };
+  if (KEY_ERR_RE.test(raw)) return { kind: 'key', text: 'Google refused the key — check it in Settings → AI Models', short: 'Google refused the key — check it in Settings', details: raw };
+  if (SERVER_RE.test(raw)) return { kind: 'server', text: 'Google had a server error — try again', short: 'Google had a server error — try again', details: raw };
+  return { kind: 'other', text: 'The last run failed — nothing was saved for it', short: 'the last run failed', details: raw };
+}
+
+/**
+ * ADV-08: what a finished-with-a-note Resize run says on its card ("Stopped after 1 of 3 — 1 saved"), from the runner's
+ * warning ("1 saved · Stopped after 1 of 3." / "2 saved, 1 failed: …"). Null when there is nothing to say. Pure.
+ */
+export function resizeRunNote(node: Pick<PipelineNode, 'status' | 'error'>): { kind: 'stopped' | 'partial'; text: string; details: string } | null {
+  if (node.status === 'error' || node.status === 'running') return null;
+  const raw = (node.error ?? '').trim();
+  if (!raw) return null;
+  const stop = /Stopped after (\d+) of (\d+)/.exec(raw);
+  const saved = /^(\d+) saved/.exec(raw);
+  const failed = /^(\d+) saved, (\d+) failed/.exec(raw);
+  if (failed) {
+    const first = raw.slice(raw.indexOf(':') + 1).split(' · ')[0].replace(/^[^:]*:\s*/, '');
+    const why = resizeFailure({ id: '', type: 'image-expand', params: {}, status: 'error', error: first }).text;
+    return { kind: 'partial', text: `${failed[1]} saved, ${failed[2]} failed — ${why.charAt(0).toLowerCase()}${why.slice(1)}`, details: raw };
+  }
+  if (stop) {
+    const n = saved ? Number(saved[1]) : Number(stop[1]);
+    return { kind: 'stopped', text: `Stopped after ${stop[1]} of ${stop[2]} — ${n} saved. Run again to make the rest.`, details: raw };
+  }
+  return null;
 }

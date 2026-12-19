@@ -132,7 +132,10 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
   const model = isResize ? undefined : cardModel(node);
   const textMode = !isResize && (node.params?.mode ?? 'image') === 'text';
   const param = modelParamOf(node);
-  const name = resizeId ? MODEL_OPTIONS[resizeId].short : model?.short ?? 'Choose a model';
+  // R18 FIX O10 (ADV-14): Fit / Zoom / Scale show the chip GREYED with its reason ("No model · free"); a click still opens
+  // the menu, whose rows say why each model is off ("Fit needs no model — it runs on this computer, free.").
+  const freeResize = isResize && mode !== 'extend';
+  const name = freeResize ? 'No model · free' : resizeId ? MODEL_OPTIONS[resizeId].short : model?.short ?? 'Choose a model';
   const cardTitle = node.title || (isResize ? 'Resize' : 'Generate');
 
   const rows: ModelMenuRow[] = useMemo(
@@ -147,7 +150,13 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
         // Generate's rows for the same model (key notes, served-first order, price labels), rewritten for Extend.
         const asGenerate = { id: node.id, type: 'generate', params: { model: resizeId } } as Pick<PipelineNode, 'id' | 'type' | 'params'>;
         const base = modelMenuRows(asGenerate, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key, prices });
-        return resizeMenuRows(base, fresh.params, { unset: resizeUnset(), mode });
+        // R18 FIX O2 wording (MONEY P-UX-2): "pixel-exact" only when the mask is really sent (NB3 ≤ 2K) — else the
+        // row says what happens (`extendClaim`: "repaints the original (no mask above 2K)").
+        return resizeMenuRows(base, fresh.params, { unset: resizeUnset(), mode }).map((r) => {
+          if (!/pixel-exact/.test(r.does ?? '')) return r;
+          const claim = resizePlan.extendClaim({ ...(fresh.params ?? {}), model: r.apiModel });
+          return claim && !claim.masked ? { ...r, does: (r.does ?? '').replace(/keeps your picture pixel-exact \(mask\)/, claim.words) } : r;
+        });
       }
       const prices = node.type === 'generate' ? modelMenuPrices(st.nodes.find((n) => n.id === node.id) ?? node, st.nodes, st.edges, { project: useUserStore.getState().currentProject?.name || undefined }) : undefined;
       return modelMenuRows(node, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key, ...(prices ? { prices } : {}) });
@@ -259,6 +268,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
         data-gen-model-chip={placement}
         data-model-chip-for={node.type}
         {...(isResize ? { 'data-resize-mode': mode } : {})}
+        {...(freeResize ? { 'data-model-chip-free': '', style: { color: '#a9a9c0', fontWeight: 500, fontStyle: 'italic' } } : {})}
         {...(hook ? { 'data-gen-param': param } : {})}
         aria-haspopup="menu"
         aria-expanded={!!open}
