@@ -46,13 +46,18 @@ describe('R14 integration — Run all prices runner-owned cards from their own p
     const wires = [edge('c', 'l', 'character', 'character')];
     const lifted = runnerOptions('light-room').blocker!(lr, nodes, wires, { upstreamChanges: true });
     expect(lifted).toBe(runnerOptions('light-room').blocker!(lr, nodes, wires));
-    // R14 FIX (STW-14): the matrix is listed as blocked with its formula, its price kept aside, nothing quoted to send.
+    // R19 SPEND (P1 — one spender) replaces R14 FIX STW-14: the panel no longer runs a matrix, the TOOLBAR does — priced
+    // from the runner's own plan (2 relights), confirmed above the limit like any card; runAll approves that plan.
+    // Its only blocker here is the real one: no picture wired into Image.
     const q = quoteRun(nodes, wires);
     expect(q.nodes.l.action).toBe('run');
-    expect(q.nodes.l.blockKind).toBe('setup');
-    expect(q.nodes.l.blocker).toMatch(/^Lighting matrix: 2 set-ups = 2 relights/);
+    expect(q.nodes.l.blocker).not.toMatch(/Light Room panel/);
+    expect(q.nodes.l.blocker).toMatch(/^Wire a picture into Image/);
     expect(q.nodes.l.blockedUsd).toBeGreaterThan(0);
-    expect(q.nodes.l.usd).toBe(0);
-    expect(q.blocked.map((b) => b.id)).toEqual(['l']);
+    const img = node('i', 'import', [{ id: 'iv', image: 'data:image/png;base64,AA==' } as never]);
+    const q2 = quoteRun([...nodes, img], [...wires, edge('i', 'l', 'image', 'image', 'out')]);
+    expect(q2.nodes.l.blocker).toBeUndefined();
+    expect(q2.nodes.l.runs).toBe(2);
+    expect(q2.nodes.l.usd).toBeGreaterThan(0);
   });
 });

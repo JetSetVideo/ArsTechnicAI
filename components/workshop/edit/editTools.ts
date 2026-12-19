@@ -54,7 +54,7 @@ export const EDIT_TOOLS: EditTool[] = [
     ],
   },
   {
-    id: 'nb3-cutout', label: 'Cut out & background', hint: 'Isolate objects, replace or remove the backdrop', icon: 'scissors', group: 'fix',
+    id: 'nb3-cutout', label: 'Cut out (AI) & background', hint: 'Isolate objects, replace or remove the backdrop', icon: 'scissors', group: 'fix',
     modes: [
       { id: 'cutout', label: 'Cut out', hint: 'Objects on transparent PNGs (Banana 3)', engine: { kind: 'nb3', tool: 'cutout' }, modeParam: { id: 'mode', value: 'cutout' } },
       { id: 'replace', label: 'New background', hint: 'Swap the backdrop', engine: { kind: 'retouch', op: 'background' }, modeParam: { id: 'mode', value: 'replace-bg' } },

@@ -5,15 +5,12 @@
 // - Light Room gets a "Quick setup" (Retouch Lighting) above the rig: with no light switched on and a
 //   setup picked, Relight sends Retouch's prompt (lib/pipeline/runners/lightRoom.ts); with a light on, the rig.
 import React, { useId } from 'react';
-import { Loader2, Play } from 'lucide-react';
 import { LIGHTING } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { readLights } from '@/lib/lightroom/lights';
 import { lightRoomSettings } from '@/lib/lightroom/run';
 import { buildQuickSetupPrompt, lightRoomUsesQuickSetup } from '@/lib/lightroom/prompt';
-import { estimateRelightUsd } from '@/lib/lightroom/estimate';
 import { EDIT_NODE_TYPES } from '@/lib/nb3/editModes';
-import { formatUsd } from '@/lib/usage/pricing';
 import wf from '../WorkshopFlow.module.css';
 import nb3 from '../Nb3Panel.module.css';
 import s from './EditNodePanels.module.css';
@@ -21,15 +18,14 @@ import { Nb3NodePanel, PictureUseChip } from './Nb3NodePanels';
 import { LightRoomPanel } from './LightRoomPanel';
 import { CameraAnglePanel } from './CameraAnglePanel';
 import { pictureUse, pictureUseText } from '@/lib/pipeline/generatePlan';
-import { PICTURE_EDIT_FAMILY } from '@/lib/pipeline/nodes/editNodes';
 import type { PipelineNode } from '@/types/pipeline';
 import gen from './GeneratePanel.module.css';
-import { registerCardNote, registerNodePanel, type NodePanelProps } from './registry';
+import { registerNodePanel, type NodePanelProps } from './registry';
+import { RunThisCardButton } from '../flow/RunTargetButton';
 
 export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const id = useId();
   const setParam = usePipelineStore((st) => st.setParam);
-  const runNode = usePipelineStore((st) => st.runNode);
   const edges = usePipelineStore((st) => st.edges);
   const setup = typeof node.params.setup === 'string' ? node.params.setup : '';
   const lights = readLights(node.params.lights);
@@ -40,8 +36,6 @@ export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) 
   const hasReference = edges.some((e) => e.to === node.id && e.toPort === 'reference');
   const settings = lightRoomSettings(node.params);
   const built = buildQuickSetupPrompt({ setup, notes: settings.notes, reference: hasReference });
-  const usd = estimateRelightUsd({ size: settings.size, thinking: settings.thinking, versions: settings.versions, guide: false, reference: hasReference });
-  const running = node.status === 'running';
   const blocked = !hasPicture ? 'Wire a picture into Image' : !apiKey ? 'Add your Google API key in Settings first' : null;
 
   return (
@@ -66,12 +60,10 @@ export const LightRoomQuickPanel: React.FC<NodePanelProps> = ({ node, apiKey }) 
               <summary>Prompt sent to Banana 3</summary>
               <p className={s.prompt}>{built.prompt}</p>
             </details>
-            <button type="button" className={`${wf.tbtn} ${wf.runBtn} ${wf.inspectorRun}`} data-quick-relight
-              disabled={running || !!blocked} title={blocked ?? `${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''}`}
-              onClick={() => void runNode(node.id, apiKey)}>
-              {running ? <Loader2 size={13} className={wf.spin} /> : <Play size={13} />}
-              {running ? 'Relighting…' : blocked ?? `Relight · ${setup} · ≈ ${formatUsd(usd)}`}
-            </button>
+            {/* R19 SPEND (P1 — one spender): Relight with the quick setup = Run this card (toolbar quote + confirm). */}
+            <span data-quick-relight title={blocked ?? `Relight · ${setup} · ${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''}`}>
+              <RunThisCardButton nodeId={node.id} apiKey={apiKey} />
+            </span>
           </>
         )}
       </div>
@@ -98,4 +90,6 @@ export const EditCardNote: React.FC<{ node: PipelineNode }> = ({ node }) => {
   if (!text) return null;
   return <div className={`${gen.cardNote} ${text.startsWith('Uses') ? gen.cardNoteWarn : ''}`} data-card-note="picture-use">{text}</div>;
 };
-for (const type of PICTURE_EDIT_FAMILY) registerCardNote(type, EditCardNote);
+// R19 FACE (P4): the facts subtitle of the sentence face (SentenceFace.tsx `EditSentenceSubtitle`) now says "Uses 1 of 4
+// pictures" / "4 pictures in → 4 pictures" under the title — the separate card note would say it twice. `EditCardNote`
+// stays exported for any caller that still wants the one-liner.

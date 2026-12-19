@@ -72,6 +72,9 @@ import { usableCanvasRect } from './flow/useViewGlide';
 import { uncoverShift } from './nodePanels/generateFaceModel';
 // R18 FACE (N5): the Resize face + its facts-line subtitle; `withResizeCard` = face + no card Run for image-expand.
 import { RESIZE_TYPE } from './nodePanels/ResizeCardFace';
+// R19 FACE (P4): the 12 picture-edit tools get the sentence face + facts subtitle + no card Run, merged into whatever
+// entry their panel module registered (`withSentenceCard`, memoised — never a second registrar).
+import { SENTENCE_FACE_TYPES, withSentenceCard } from './nodePanels/SentenceFace';
 
 // R15.2 SP-2: the fit toggle writes through the pipeline store (one undo step per press, labelled with the card name).
 bindFitStore(
@@ -106,6 +109,8 @@ function useWaitingPictures(node: PipelineNode): number {
 
 /** Card types whose preview shows the whole picture (object-fit: contain) — fidelity lane. Exported for tests. */
 export const WHOLE_PICTURE_TYPES = new Set(['import', 'generate', 'image-expand']);
+// R19 FACE (P4, "whole picture"): the 12 picture-edit tools show their result whole too (w10-fidelity/r18-face pin the line above).
+for (const t of SENTENCE_FACE_TYPES) WHOLE_PICTURE_TYPES.add(t);
 
 const ICONS: Record<string, LucideIcon> = {
   palette: Palette, scroll: Scroll, users: Users, 'layout-grid': LayoutGrid,
@@ -572,7 +577,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const [hovered, setHovered] = React.useState(false);
   const [focusWithin, setFocusWithin] = React.useState(false);
   // R15 CR-1 / CH-1: no Run on the card face (Character, Sheet) → no footer; a registered face fills the body.
-  const panelEntry = nodePanelFor(node.type); // R18 P-FACE-1: Resize registers Card + cardRun:false + Subtitle itself
+  const panelEntry = withSentenceCard(node.type, nodePanelFor(node.type)); // R18 P-FACE-1: Resize registers Card + cardRun:false + Subtitle itself
   const noCardRun = panelEntry?.cardRun === false;
   const faceCard = noCardRun && !!panelEntry?.Card;
 
@@ -622,10 +627,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (!WHOLE_PICTURE_TYPES.has(node.type) || !active?.image || node.cardFolded) return null;
     const root = cardRef.current;
     if (!root) return null;
-    const face = root.querySelector<HTMLElement>('[data-gen-face], [data-resize-face]');
+    const face = root.querySelector<HTMLElement>('[data-gen-face], [data-resize-face], [data-sentence-face]');
     let pic: HTMLImageElement | null = null;
     // R17 FIX M6: only the face's own picture counts — never a strip thumbnail (a missing file draws no picture).
-    if (face) pic = face.querySelector<HTMLImageElement>('img[data-gen-face-picture], img[data-resize-face-picture]');
+    if (face) pic = face.querySelector<HTMLImageElement>('img[data-gen-face-picture], img[data-resize-face-picture], img[data-sentence-face-picture="result"]');
     else pic = imgRef.current;
     if (!pic) return null;
     const img = pic as HTMLImageElement;
@@ -1576,7 +1581,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     style={WHOLE_PICTURE_TYPES.has(node.type) ? { objectFit: 'contain' } : undefined} />
                   <LayerOverlay variant={active} />
                   {/* R17 FACE (L7): the Generate face draws its own results strip (GenerateVersionStrip). */}
-                  {!folded && node.type !== 'generate' && node.type !== RESIZE_TYPE && <VersionScrubber node={node} active={active} />}
+                  {!folded && !SENTENCE_FACE_TYPES.has(node.type) && node.type !== 'generate' && node.type !== RESIZE_TYPE && <VersionScrubber node={node} active={active} />}
                   {picture && (
                     <button type="button" className={importStyles.cardAdd} title="Add more pictures or a folder (in the inspector)"
                       onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>
@@ -1586,7 +1591,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </>
               ) : active?.text ? (
                 <div className={styles.previewText}>{active.text}</div>
-              ) : node.status === 'error' ? (
+              ) : node.status === 'error' && !faceCard ? (
                 <div className={styles.errorText}>{friendlyNodeError(node.error)}</div>
               ) : faceCard ? null : (
                 <div className={styles.previewEmpty}>
@@ -1612,7 +1617,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   data-preview-badge
                   // R15 FIX ADV-05: with 2+ pictured versions the version strip ("1/2 · name · This one | All") fills the
                   // preview's bottom edge — the badge moves to the top-right corner so it never covers the switch.
-                  className={`${styles.previewBadge} ${node.type === RESIZE_TYPE || node.variants.filter((v) => v.image).length > 1 ? styles.previewBadgeTop : ''}`}
+                  className={`${styles.previewBadge} ${SENTENCE_FACE_TYPES.has(node.type) || node.type === RESIZE_TYPE || node.variants.filter((v) => v.image).length > 1 ? styles.previewBadgeTop : ''}`}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
                   // R16 FIX ADV-06 (H10): the tab is "Versions" — say the tab's own name.

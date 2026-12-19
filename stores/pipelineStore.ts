@@ -40,13 +40,16 @@ import { useToastStore } from '@/stores/toastStore';
 import { applyBlueprintGroups, shiftInserted } from '@/lib/pipeline/insertGroups';
 import { normalizeAspectRatio } from '@/lib/pipeline/bananaModels';
 import '@/lib/pipeline/runners/index';
-import { LIGHT_ROOM_VARIANT_CAP } from '@/lib/pipeline/runners/lightRoom';
+import { approveLightMatrix, LIGHT_ROOM_VARIANT_CAP } from '@/lib/pipeline/runners/lightRoom';
+import { approveDialogueRun, DIALOGUE_TYPE } from '@/lib/pipeline/runners/dialogueTts';
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
-import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, nodeRunEstimate, quoteRun, RAN_KEY_META, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
+import { approvalCovers, DNA_KEY_META, isAiWritingPrompt, isPaidNode, isUpToDate, lightMatrixFromGraph, nodeFingerprint, nodeRunEstimate, projectLimit, quoteRun, ranUnchanged, RAN_KEY_META, RUN_KEY_META, wiredStyleStamp, type RunQuote } from '@/lib/pipeline/runQuote';
 import { cardEditLabel, distinctCardTitle, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, madeKeys, MADE_PARAM, pendingRun, withMade, type RunScope } from '@/lib/pipeline/runners/generate';
+import { keepsMadeLedger, madeOfVersion } from '@/lib/pipeline/madeLedger';
+import { reconcileHonestOutputs } from '@/lib/pipeline/nodes/honestOutputs';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
 import { cardName, displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { loopRefusal, wouldCloseLoop } from '@/lib/pipeline/wireGesture';
@@ -430,6 +433,8 @@ function normalizeLoadedNode(node: PipelineNode): PipelineNode {
 export const IMPORT_VARIANT_CAP = 300;
 function variantCap(node: PipelineNode): number {
   // R14: a Light Room matrix keeps every relight of one Relight (MATRIX_MAX_RUNS in runners/lightRoom.ts).
+  // R19 P6: a Cut card keeps every piece of its latest run (CUT_VARIANT_CAP = 256, lib/cut/types.ts); older runs drop first.
+  if (node.type === 'cut') return 256;
   return PIPELINE_NODE_DEFS[node.type]?.execution === 'import' ? IMPORT_VARIANT_CAP : node.type === 'light-room' ? LIGHT_ROOM_VARIANT_CAP : 24;
 }
 
@@ -473,6 +478,42 @@ function priceGrewRefusal(id: string, nodes: PipelineNode[], edges: PipelineEdge
 }
 
 /**
+ * R19 SPEND (P1, audit fix 2 — store backstop): an OUTER runNode on a paid card (not Generate: its runner keeps its
+ * own approval) that Run pipeline / Run this card did not approve (no RUN_APPROVALS entry) is refused when it would
+ * re-pay a card that is done and unchanged, or cost more than the project limit. Any future button that calls
+ * runNode directly therefore cannot spend silently twice or above the limit. Nothing is sent, the card is untouched.
+ */
+export const SPEND_REFUSED = 'Not run from here';
+const SPEND_REFUSALS = new Map<string, string>();
+/**
+ * R19 SPEND — the approved path for code that calls runNode directly (tests, real-runner harnesses): approve `id` for
+ * `usd` (default: its current estimate) while `run` executes, exactly as runAll does for a quoted card. The backstop and
+ * the price-grew guard then treat it as a toolbar-approved run.
+ *   await withRunApproval(id, () => usePipelineStore.getState().runNode(id, 'k'));
+ */
+export async function withRunApproval<T>(id: string, run: () => Promise<T>, usd?: number): Promise<T> {
+  const st = usePipelineStore.getState();
+  const node = st.nodes.find((n) => n.id === id);
+  RUN_APPROVALS.set(id, usd ?? (node ? nodeRunEstimate(node, st.nodes, st.edges).usd : 0));
+  try { return await run(); } finally { RUN_APPROVALS.delete(id); }
+}
+/** The last backstop refusal for a card (tests / walks), or undefined. */
+export function lastSpendRefusal(id: string): string | undefined { return SPEND_REFUSALS.get(id); }
+function spendRefusal(id: string, nodes: PipelineNode[], edges: PipelineEdge[]): string | null {
+  const node = nodes.find((n) => n.id === id);
+  if (!node || node.type === 'generate' || RUN_APPROVALS.has(id) || !isPaidNode(node)) return null;
+  if (isUpToDate(node, nodes, edges) || ranUnchanged(node, nodes, edges)) {
+    return `${SPEND_REFUSED}: ${node.title} already ran on these inputs — running it again pays again. Use Run this card or the toolbar Run (it asks first). Nothing was sent.`;
+  }
+  const usd = nodeRunEstimate(node, nodes, edges).usd;
+  const limit = projectLimit(nodes);
+  if (usd > limit) {
+    return `${SPEND_REFUSED}: ${node.title} costs ≈ $${usd.toFixed(2)}, above your $${limit.toFixed(2)} limit. Use Run this card or the toolbar Run (it asks first). Nothing was sent.`;
+  }
+  return null;
+}
+
+/**
  * R15 FIX (ADV-01): how the last runner call of a card ended. A warning raised BEFORE the first output is advice
  * ("No hero master approved…"): the run is complete and the card is up to date. A warning after an output (a refused
  * save, "N more not run") or a Stop leaves it not up to date — but a re-run on the same inputs still pays again.
@@ -499,8 +540,12 @@ function loadedGraph(rawNodes: PipelineNode[], rawEdges: PipelineEdge[] | undefi
   if (film.notice) useToastStore.getState().info(film.notice.title, film.notice.detail);
   const graph = consistentPromptGraph(film.nodes, film.edges, { positionOf: nodePosition });
   if (graph.notice) useToastStore.getState().info(graph.notice.title, graph.notice.detail);
+  // R19 CATALOG: Animate Image now sends a still picture, Music / SFX a text brief — wires that still fit are
+  // retyped (no fingerprint moves), wires that cannot carry anything are removed and named, as part of the load.
+  const honest = reconcileHonestOutputs(graph.nodes, graph.edges);
+  if (honest.notice) useToastStore.getState().info(honest.notice.title, honest.notice.detail);
   // R13 FIX DF3: Films without their own frame/target take the project's once, as part of the load.
-  return { nodes: seededFilms(consistentFilmNodes(graph.nodes, graph.edges, uuidv4), currentFilmSeed()), edges: graph.edges, scenes: film.scenes };
+  return { nodes: seededFilms(consistentFilmNodes(graph.nodes, honest.edges, uuidv4), currentFilmSeed()), edges: honest.edges, scenes: film.scenes };
 }
 
 /** R13 FIX DF3: what a new / first-loaded Film takes from the open project (frame + runtime). */
@@ -800,7 +845,7 @@ function carryMade(nodes: PipelineNode[]): PipelineNode[] {
   let changed = false;
   const out = nodes.map((n) => {
     const cur = now.get(n.id);
-    if ((n.type !== 'generate' && n.type !== 'image-expand') || !cur || cur.params?.[MADE_PARAM] === n.params?.[MADE_PARAM]) return n;
+    if (!keepsMadeLedger(n.type) || !cur || cur.params?.[MADE_PARAM] === n.params?.[MADE_PARAM]) return n;
     const keys = madeKeys(cur);
     if (!keys.length) return n;
     const params = withMade(n, keys);
@@ -1054,6 +1099,8 @@ export const usePipelineStore = create<PipelineState>()(
           params: type === FILM_TYPE ? { ...params, film: seedFilmDoc(filmDocOf({ params }), currentFilmSeed()) } : params,
           status: 'idle',
           variants: [],
+          // R19 P6: a new Cut hands ALL its pieces on (the next card runs per piece); the scrubber can still pick one.
+          ...(type === 'cut' ? { outputAll: true } : {}),
           ...(def.defaultWidth ? { width: def.defaultWidth } : {}),
           ...(def.defaultHeight ? { height: def.defaultHeight } : {}),
           ...(opts?.at ? { inLane: false, x: Math.round(opts.at.x), y: Math.round(opts.at.y) } : {}),
@@ -1324,7 +1371,8 @@ export const usePipelineStore = create<PipelineState>()(
         };
         // R16 FIX K1: a Generate item made = its key in the card's ledger (outside versions: undo/delete/cap never lose it).
         // R18 N4: Resize keeps the same ledger (adding a picture to a done batch pays for that picture only).
-        const made = (node?.type === 'generate' || node?.type === 'image-expand') && typeof v.meta?.itemKey === 'string' ? [v.meta.itemKey] : null;
+        // R19 P5: every keyed card type (Generate, Resize, the NB3 tools — madeLedger `keepsMadeLedger`).
+        const made = madeOfVersion(node?.type, v);
         const addTo = (n: PipelineNode): PipelineNode => (n.id === nodeId
           ? { ...n, ...(made ? { params: withMade(n, made) } : {}), variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
           : n);
@@ -1901,6 +1949,7 @@ export const usePipelineStore = create<PipelineState>()(
           params: startParams,
           status: 'idle',
           variants: [],
+          ...(type === 'cut' ? { outputAll: true } : {}), // R19 P6: same rule as addNode
           ...(def.defaultWidth ? { width: def.defaultWidth } : {}),
           ...(def.defaultHeight ? { height: def.defaultHeight } : {}),
         };
@@ -2298,10 +2347,20 @@ export const usePipelineStore = create<PipelineState>()(
         // the GUARDED sentinel; the store's own batch loop passes real picks (sequential, unguarded).
         if (!pick) {
           if (ACTIVE_RUNS.has(id) || get().runningNodeIds.includes(id)) return;
+          // R19 SPEND backstop: an unapproved re-pay / over-the-limit spend is refused before anything else.
+          const refusal = spendRefusal(id, get().nodes, get().edges);
+          if (refusal) {
+            SPEND_REFUSALS.set(id, refusal);
+            useToastStore.getState().addToast({ type: 'warning', duration: 7000, title: 'Not run — nothing was sent', message: refusal });
+            return;
+          }
+          SPEND_REFUSALS.delete(id);
           ACTIVE_RUNS.add(id);
           const startState = get();
           const startNode = startState.nodes.find((n) => n.id === id);
           const runKey = startNode ? nodeFingerprint(startNode, startState.nodes, startState.edges) : undefined;
+          // R19 INTEGRATE (F1): the wired Style DNA this run reads (stamped with runKey; undefined = none wired).
+          const dnaKey = startNode ? wiredStyleStamp(startNode, startState.nodes, startState.edges) : undefined;
           const frontBefore = startNode?.variants[0]?.id;
           RUN_OUTCOME.delete(id);
           try {
@@ -2324,7 +2383,7 @@ export const usePipelineStore = create<PipelineState>()(
               const stamp = isAiWritingPrompt(after) ? nodeFingerprint(after, get().nodes, get().edges) : runKey;
               set((st) => ({ nodes: st.nodes.map((n) => (n.id !== id ? n : {
                 ...n,
-                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), ...(clean ? { [RUN_KEY_META]: stamp } : {}), [RAN_KEY_META]: stamp } }, ...n.variants.slice(1)],
+                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), ...(clean ? { [RUN_KEY_META]: stamp } : {}), [RAN_KEY_META]: stamp, [DNA_KEY_META]: dnaKey } }, ...n.variants.slice(1)],
               })) }));
             }
           }
@@ -2699,8 +2758,8 @@ export const usePipelineStore = create<PipelineState>()(
             : undefined;
 
           for (let i = 0; i < count; i++) {
-            const seedParam = Number(node.params.seed ?? -1);
-            const seed = seedParam >= 0 ? seedParam + i : Math.floor(Math.random() * 1e9);
+            // R19 P2: the route takes no seed — never label a version with one it did not use.
+            const seed = undefined;
             const result = await callBanana({
               kind,
               prompt,
@@ -2774,7 +2833,13 @@ export const usePipelineStore = create<PipelineState>()(
                 return;
               }
               // R15 FIX BRK-01: every other paid card is approved for its quoted share; runNode re-prices it before sending.
-              if (q.paid && node.type !== 'generate') RUN_APPROVALS.set(id, q.usd);
+              if (q.paid && node.type !== 'generate') {
+                RUN_APPROVALS.set(id, q.usd);
+                // R19 SPEND (P1): the toolbar quote/confirm IS the approval the bespoke runners ask for — a lighting
+                // matrix (exactly the plan that was quoted) and a Gemini TTS line above its card's own limit.
+                if (node.type === 'light-room') { const plan = lightMatrixFromGraph(node, now.nodes, now.edges); if (plan.active) approveLightMatrix(id, plan); }
+                if (node.type === DIALOGUE_TYPE) approveDialogueRun(id, q.usd);
+              }
               try {
                 await get().runNode(id, apiKey);
               } finally {
@@ -2882,7 +2947,7 @@ export const usePipelineStore = create<PipelineState>()(
         const edit = add('image-edit');
         const anim = add('image-to-video');
         const tts = add('dialogue-tts');
-        const music = add('music-gen');
+        add('music-gen'); // R19 P2: writes a music brief (text) — Mix takes audio, so it stays unwired in the demo
         const mix = add('audio-mix');
         const seq = add('film');
         const subs = add('subtitle-gen');
@@ -2920,8 +2985,7 @@ export const usePipelineStore = create<PipelineState>()(
         link(script, 'text', tts, 'script', 'text');
         link(char, 'character', tts, 'character', 'character');
         link(tts, 'audio', mix, 'dialogue', 'audio');
-        link(music, 'audio', mix, 'music', 'audio');
-        link(anim, 'video', seq, 'media', 'video');
+        link(anim, 'video', seq, 'media', 'image');
         link(mix, 'mix', seq, 'mix', 'audio');
         link(script, 'script', subs, 'script', 'script');
         link(seq, 'timeline', fmt, 'timeline', 'timeline');

@@ -11,8 +11,9 @@
 //      shown as "Project folder" and never rewritten), Choose folder…
 // "Last saved" lives in the Versions tab (N7, ../expand/ResizeVersionsHead.tsx). Creativity and Seed are not shown
 // (not sent — do-not-add list). Folds are remembered per card TYPE (`usePanelSections('image-expand')`).
+// R19 KIT (P3): sections, What will be made and the Output block are the shared kit (./panelKit.tsx) — same markup.
 import React, { useEffect, useId, useState, useSyncExternalStore } from 'react';
-import { Check, ChevronRight, FolderOpen, Loader2, Square } from 'lucide-react';
+import { Check, Loader2, Square } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
@@ -38,7 +39,7 @@ import {
 } from '../expand/frameRules';
 import { radioStep } from '../prompt/GenerateInputList';
 import { ModelChip } from './ModelChip';
-import { usePanelSections } from './panelSections';
+import { ChooseFolderRow, NameTokens, OutputBlock, PanelSection, WhatWillBeMade, useFolderPicker } from './panelKit';
 import wf from '../WorkshopFlow.module.css';
 import styles from '../expand/ExpandFields.module.css';
 import s from './GeneratePanel.module.css';
@@ -176,31 +177,17 @@ const Chips: React.FC<{ label: string; value: string; options: Chip[]; dflt?: st
   );
 };
 
-/** A foldable section; open/closed is remembered per card TYPE. A folded section says what it holds in one line. */
-const Section: React.FC<{ nodeId: string; k: ResizeSectionKey; summary?: string; children: React.ReactNode }> = ({ nodeId, k, summary, children }) => {
-  const sections = usePanelSections(TYPE);
-  const open = sections.isOpen(k, RESIZE_SECTION_OPEN[k]);
-  // A card-face word for a field in this section opens it (a reveal, not a remembered fold choice).
-  const request = useSyncExternalStore(subscribeResizeField, currentResizeField, () => null);
-  useEffect(() => {
-    if (request && request.nodeId === nodeId && sectionOfResizeField(request.field) === k && !open) sections.reveal(k);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, nodeId, k]);
-  const title = RESIZE_SECTIONS.find((x) => x.key === k)!.title;
-  const bodyId = useId();
-  return (
-    <div className={`${wf.section} ${s.section}`} data-resize-section={k}>
-      <button type="button" className={`${wf.sectionToggle} ${s.sectionToggle}`} aria-expanded={open} aria-controls={bodyId}
-        data-resize-section-toggle={k} onClick={() => sections.setOpen(k, !open)}
-        title={open ? `Fold ${title} (remembered for every Resize card)` : `Open ${title}`}>
-        <ChevronRight size={12} aria-hidden style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 0.15s' }} />
-        <span className={s.sectionTitle}>{title}</span>
-        {!open && summary ? <small className={s.sectionSummary} data-resize-section-summary>{summary}</small> : null}
-      </button>
-      <div id={bodyId} hidden={!open} className={s.sectionBody}>{open && children}</div>
-    </div>
-  );
-};
+/** R19 KIT: a face word for a Resize field opens its section (the kit's reveal source). */
+const RESIZE_REQUESTS = { subscribe: subscribeResizeField, current: currentResizeField, sectionOf: sectionOfResizeField };
+
+/** A foldable section = the kit's `PanelSection`; open/closed is remembered per card TYPE. A folded one says what it holds. */
+const Section: React.FC<{ nodeId: string; k: ResizeSectionKey; summary?: string; children: React.ReactNode }> = ({ nodeId, k, summary, children }) => (
+  <PanelSection type={TYPE} k={k} title={RESIZE_SECTIONS.find((x) => x.key === k)!.title} defaultOpen={RESIZE_SECTION_OPEN[k]} summary={summary}
+    typeWord="Resize" reveal={{ nodeId, ...RESIZE_REQUESTS }}
+    attrs={{ root: { 'data-resize-section': k }, toggle: { 'data-resize-section-toggle': k }, summary: { 'data-resize-section-summary': true } }}>
+    {children}
+  </PanelSection>
+);
 
 /** Old Expand params → Resize params (same shape where the old preset was a ratio). */
 function migrateLegacy(params: Record<string, unknown>): Record<string, unknown> {
@@ -291,8 +278,7 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const setParam = usePipelineStore((st) => st.setParam);
   const isRunning = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const found = useExpandSources(node);
-  const [picking, setPicking] = useState(false);
-  const [pickNote, setPickNote] = useState<string | null>(null);
+  const folderPicker = useFolderPicker((path) => setParam(node.id, 'folder', path));
   const saveCheck = useSaveCheck(node, found.sources[0]?.path);
   if (!def) return null;
   const params = node.params;
@@ -325,20 +311,6 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const refusal = saveCheck.state === 'refused' ? saveCheck.reason : saveCheck.state === 'idle' ? saveRefusalFor(node) : undefined;
   const refusalText = refusal ? resizeFailure({ ...node, status: 'error', error: refusal }).text : null;
 
-  const pickFolder = async () => {
-    setPicking(true);
-    setPickNote(null);
-    try {
-      const resp = await fetch('/api/expand/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'folder' }) });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) setPickNote(data.error || `The folder dialog failed (${resp.status})`);
-      else if (Array.isArray(data.paths) && data.paths[0]) setParam(node.id, 'folder', data.paths[0]);
-    } catch (err) {
-      setPickNote(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPicking(false);
-    }
-  };
   const insertToken = (tok: string) => {
     const cur = String(params.nameTemplate ?? RESIZE_NAME_TEMPLATE);
     setParam(node.id, 'nameTemplate', `${cur}${cur && !/[_\-\s]$/.test(cur) ? '_' : ''}{${tok}}`);
@@ -391,15 +363,14 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
 
       {/* 1. What will be made */}
       <Section nodeId={node.id} k="made" summary={sentence}>
-        <div className={s.outLine} data-resize-sentence>
-          <span><b>{sentence}</b>{' · '}{mode === 'extend' ? <>with <b>{modelShort(params)}</b></> : <span data-resize-free>free — no model</span>}</span>
-          {/* O10 (ADV-14): the model chip stays reachable in the free modes, greyed — its menu says why no model is used */}
-          {mode !== 'extend' && <span className={s.modelChipSlot} data-resize-free-chip><ModelChip node={node} apiKey={apiKey} placement="panel" fieldHook={false} /></span>}
-        </div>
-        <div className={styles.facts} data-resize-plan>{planLine(src, settings, layout)}{source ? '' : ' (example picture)'}</div>
-        <div className={styles.facts} data-resize-made-file>
-          → <b>{fileName}</b> in {where}{variantCount > 1 && mode === 'extend' ? ` · ${variantCount} alternatives per picture` : ''}{count > 1 ? ` · ${count} files` : ''}
-        </div>
+        {/* O10 (ADV-14): the model chip stays reachable in the free modes, greyed — its menu says why no model is used */}
+        <WhatWillBeMade hook="resize" sentence={sentence} factClassName={styles.facts}
+          tail={mode === 'extend' ? <>with <b>{modelShort(params)}</b></> : <span data-resize-free>free — no model</span>}
+          chip={mode !== 'extend' && <span className={s.modelChipSlot} data-resize-free-chip><ModelChip node={node} apiKey={apiKey} placement="panel" fieldHook={false} /></span>}
+          facts={[
+            { key: 'plan', node: <>{planLine(src, settings, layout)}{source ? '' : ' (example picture)'}</> },
+            { key: 'made-file', node: <>→ <b>{fileName}</b> in {where}{variantCount > 1 && mode === 'extend' ? ` · ${variantCount} alternatives per picture` : ''}{count > 1 ? ` · ${count} files` : ''}</> },
+          ]} />
       </Section>
 
       {/* 2. Source */}
@@ -468,48 +439,41 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
 
       {/* 5. Output — the same block as Generate's */}
       <Section nodeId={node.id} k="output" summary={refusalText ? `⚠ ${refusalText}` : resizeOutputSummary({ format, where, next: fileName })}>
-        <div className={s.outLine} data-resize-out title={`${where}/${fileName}`}>
-          <span>
-            {last && <>Saved <b data-resize-out-last>{last.name}</b>{placeWord(last.where) !== where ? <> in {placeWord(last.where)}</> : null} · </>}
-            {last ? 'next' : 'Next'} <b data-resize-out-name>{fileName}</b>{' · in '}<span data-resize-out-where>{where}</span>
-          </span>
-        </div>
-
-        <Chips label="Format" hook="format" value={format} dflt="same" options={formatOptions} onPick={(v) => setParam(node.id, 'format', v)} />
-        {(format === 'jpg' || format === 'webp') && <P node={node} id="quality" />}
-        <div className={wf.field} data-resize-field="nameTemplate">
-          <label className={wf.fieldLabel} htmlFor={`resize-${node.id}-nameTemplate`}>{paramDef('nameTemplate')?.label ?? 'File name'}</label>
-          <input id={`resize-${node.id}-nameTemplate`} type="text" className={wf.input} value={String(params.nameTemplate ?? RESIZE_NAME_TEMPLATE)}
-            onChange={(e) => setParam(node.id, 'nameTemplate', e.target.value)} data-resize-param="nameTemplate" />
-          <div className={s.tokens} role="group" aria-label="Insert a name token">
-            {NAME_TOKENS.map((t) => (
-              <button key={t} type="button" className={`${s.chip} ${s.chipSmall}`} onClick={() => insertToken(t)}>{`{${t}}`}</button>
-            ))}
-          </div>
-          <div className={s.names} data-resize-name-preview aria-live="polite">
-            <div>→ <b>{fileName}</b></div>
-            <div className={s.dim}>in {where} · never overwrites (a taken name gets _2)</div>
-          </div>
-        </div>
-        <P node={node} id="saveTo" options={saveToOptions} />
-        {/* O9: why a Save-to choice is unavailable is WRITTEN under the select, not only in an option tooltip */}
-        {noFolder && <div className={wf.fieldHelp} data-resize-saveto-why>“Same folder” and “Sub-folder beside it” are unavailable: {noFolderReason}.</div>}
-        {noFolder && (saveTo === 'same' || saveTo === 'subfolder') && <div className={styles.warn}>Saving to the {projectPlace.toLowerCase()}: {noFolderReason}.</div>}
-        {saveTo === 'folder' && (
-          <>
-            <P node={node} id="folder" />
-            {refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
-            {saveCheck.state === 'ok' && <div className={wf.fieldHelp} data-resize-save-ok>This folder can be used.</div>}
-            <div className={s.row}>
-              <button type="button" className={`${wf.layerAddBtn} ${styles.editorBtn}`} aria-disabled={picking || undefined} onClick={() => { if (!picking) void pickFolder(); }}>
-                {picking ? <Loader2 size={11} className={wf.spin} /> : <FolderOpen size={11} />} Choose folder…
-              </button>
-              {pickNote && <span className={s.bad}>{pickNote}</span>}
+        <OutputBlock
+          line={{ hook: 'resize', last, next: fileName, where, title: `${where}/${fileName}` }}
+          format={<>
+            <Chips label="Format" hook="format" value={format} dflt="same" options={formatOptions} onPick={(v) => setParam(node.id, 'format', v)} />
+            {(format === 'jpg' || format === 'webp') && <P node={node} id="quality" />}
+          </>}
+          name={(
+            <div className={wf.field} data-resize-field="nameTemplate">
+              <label className={wf.fieldLabel} htmlFor={`resize-${node.id}-nameTemplate`}>{paramDef('nameTemplate')?.label ?? 'File name'}</label>
+              <input id={`resize-${node.id}-nameTemplate`} type="text" className={wf.input} value={String(params.nameTemplate ?? RESIZE_NAME_TEMPLATE)}
+                onChange={(e) => setParam(node.id, 'nameTemplate', e.target.value)} data-resize-param="nameTemplate" />
+              <NameTokens tokens={NAME_TOKENS} onInsert={insertToken} />
+              <div className={s.names} data-resize-name-preview aria-live="polite">
+                <div>→ <b>{fileName}</b></div>
+                <div className={s.dim}>in {where} · never overwrites (a taken name gets _2)</div>
+              </div>
             </div>
-          </>
-        )}
-        {saveTo === 'subfolder' && <P node={node} id="subfolder" />}
-        {saveTo !== 'folder' && refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
+          )}
+          saveTo={<>
+            <P node={node} id="saveTo" options={saveToOptions} />
+            {/* O9: why a Save-to choice is unavailable is WRITTEN under the select, not only in an option tooltip */}
+            {noFolder && <div className={wf.fieldHelp} data-resize-saveto-why>“Same folder” and “Sub-folder beside it” are unavailable: {noFolderReason}.</div>}
+            {noFolder && (saveTo === 'same' || saveTo === 'subfolder') && <div className={styles.warn}>Saving to the {projectPlace.toLowerCase()}: {noFolderReason}.</div>}
+            {saveTo === 'folder' && (
+              <>
+                <P node={node} id="folder" />
+                {refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
+                {saveCheck.state === 'ok' && <div className={wf.fieldHelp} data-resize-save-ok>This folder can be used.</div>}
+                <ChooseFolderRow picker={folderPicker} className={styles.editorBtn} />
+              </>
+            )}
+          </>}>
+          {saveTo === 'subfolder' && <P node={node} id="subfolder" />}
+          {saveTo !== 'folder' && refusalText && <div className={styles.warn} role="alert" data-resize-save-refused>{refusalText}</div>}
+        </OutputBlock>
       </Section>
     </div>
   );

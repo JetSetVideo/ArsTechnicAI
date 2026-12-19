@@ -111,7 +111,8 @@ describe('R18 FACE — result that does not load (N1)', () => {
 describe('R18 FACE — card wiring (RS-3, RS-4)', () => {
   it('no card Run: image-expand gets cardRun:false + the face, whatever ResizePanel registered', () => {
     // R18 integrate (P-FACE-1): ResizePanel registers the face + cardRun:false itself; the card reads the registry.
-    expect(CARD).toMatch(/const panelEntry = nodePanelFor\(node\.type\);/);
+    // R19 FACE: the lookup is wrapped by `withSentenceCard` (picture-edit tools only; other types pass through unchanged).
+    expect(CARD).toMatch(/const panelEntry = (?:withSentenceCard\(node\.type, )?nodePanelFor\(node\.type\)\)?;/);
     expect(readFileSync(join(ROOT, 'components/workshop/nodePanels/ResizePanel.tsx'), 'utf8')).toMatch(/cardRun: false, versionsHead: ResizeVersionsHead, Card: ResizeCardFace/);
     expect(FACE).toMatch(/cardRun: false/);
   });

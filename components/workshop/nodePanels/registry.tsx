@@ -9,6 +9,7 @@
 
 import type React from 'react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 
 export interface NodePanelProps {
   node: PipelineNode;
@@ -31,6 +32,8 @@ export interface NodePanelEntry {
   versionsHead?: React.ComponentType<{ node: PipelineNode }>;
   /** R18 N5: replaces the card header's subtitle (unfolded cards), e.g. Resize's facts line. */
   Subtitle?: React.ComponentType<{ node: PipelineNode; className?: string }>;
+  /** R19 SPEND: a stand-in entry (no panel registered) that only carries the paid default `cardRun: false`. */
+  noPanel?: true;
 }
 
 const PANELS = new Map<string, NodePanelEntry>();
@@ -47,8 +50,36 @@ export function registerNodePanel(type: string, entry: NodePanelEntry, owner?: s
   PANELS.set(type, entry);
 }
 
+/**
+ * R19 SPEND (P1 — one spender): executions that call a paid model (same set as runQuote's PAID_EXECUTIONS). Their
+ * cards have NO card Run and no price by default (`cardRun: false`): the toolbar Run selection / pipeline runs them,
+ * priced and confirmed there; panels offer only "Run this card" (= the toolbar path, flow/RunTargetButton runThisCard).
+ */
+const PAID_EXECUTIONS = new Set(['banana-image', 'banana-image-edit', 'banana-text', 'expand', 'nb3']);
+export function cardRunOffByDefault(type: string): boolean {
+  return PAID_EXECUTIONS.has(PIPELINE_NODE_DEFS[type]?.execution ?? '');
+}
+const NoPanel: React.ComponentType<NodePanelProps> = () => null;
+const BARE = new Map<string, NodePanelEntry>();
+const MERGED = new WeakMap<NodePanelEntry, NodePanelEntry>();
+
+/** The card type's entry. Paid types always read `cardRun: false` (merged once per entry, identity-stable). */
 export function nodePanelFor(type: string): NodePanelEntry | undefined {
-  return PANELS.get(type);
+  const entry = PANELS.get(type);
+  if (!cardRunOffByDefault(type) || entry?.cardRun === false) return entry;
+  if (!entry) {
+    let bare = BARE.get(type);
+    if (!bare) { bare = { Panel: NoPanel, cardRun: false, noPanel: true }; BARE.set(type, bare); }
+    return bare;
+  }
+  let merged = MERGED.get(entry);
+  if (!merged) { merged = { ...entry, cardRun: false }; MERGED.set(entry, merged); }
+  return merged;
+}
+
+/** A real registered panel (not the paid-default stand-in). */
+export function hasOwnPanel(entry: NodePanelEntry | undefined): entry is NodePanelEntry {
+  return !!entry && !entry.noPanel;
 }
 
 // W10 (lane generate): a one-line note on the node CARD (e.g. Generate "40 × 5 × 1 = 200 runs · ≈ $14.00",

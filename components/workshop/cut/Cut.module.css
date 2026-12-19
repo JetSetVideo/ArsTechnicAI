@@ -1,0 +1,85 @@
+/* R19 lane CUT-UI — the Cut editor (large view), the panel's Cuts section and the card face.
+   Workshop look: opaque dark surfaces, teal accent (#00d4aa), amber = Picture family (#fbbf24). Text ≥ 11 px, targets ≥ 24 px. */
+
+.scrim { position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; background: rgba(6, 6, 10, 0.72); backdrop-filter: blur(3px); }
+.modal { position: relative; display: flex; flex-direction: column; width: min(1360px, calc(100vw - 32px)); height: min(900px, calc(100vh - 32px)); border-radius: 14px; background: rgb(34, 34, 40); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55); outline: none; overflow: hidden; color: #e8e8f0; font-size: 12px; accent-color: #00d4aa; }
+.head { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: rgb(28, 28, 34); min-height: 44px; }
+.title { margin: 0; font-size: 14px; font-weight: 700; color: #f2f2fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32%; }
+.headNote { flex: 1 1 auto; min-width: 0; color: #a9a9c0; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iconBtn { display: inline-grid; place-items: center; min-width: 28px; height: 28px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: #c8c8da; cursor: pointer; }
+.iconBtn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.iconBtn:focus-visible, .tool:focus-visible, .chip:focus-visible, .pieceChip:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+
+.body { flex: 1 1 auto; min-height: 0; display: flex; }
+.rail { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 10px 6px; border-right: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 30, 36); position: relative; }
+.tool { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 56px; min-height: 48px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #c9c9db; cursor: pointer; font-size: 11px; }
+.tool:hover { background: rgba(255, 255, 255, 0.06); }
+.tool[aria-pressed='true'] { background: rgba(0, 212, 170, 0.16); border-color: rgba(0, 212, 170, 0.55); color: #eafff9; }
+.toolKey { position: absolute; top: 2px; right: 4px; font: 600 11px/1 Menlo, ui-monospace, monospace; color: #8c8ca6; }
+.railSep { height: 1px; margin: 4px 6px; background: rgba(255, 255, 255, 0.08); }
+.shapeMenu { position: absolute; left: 66px; z-index: 5; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 10px; background: rgb(44, 44, 52); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); }
+.shapeMenu button { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 4px 10px; border-radius: 6px; border: 0; background: transparent; color: #e8e8f0; cursor: pointer; font-size: 12px; text-align: left; }
+.shapeMenu button:hover, .shapeMenu button[aria-checked='true'] { background: rgba(0, 212, 170, 0.16); }
+
+.main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.hint { margin: 0; padding: 6px 12px; min-height: 28px; color: #b4b4c8; font-size: 11.5px; line-height: 1.4; border-bottom: 1px solid rgba(255, 255, 255, 0.05); display: flex; gap: 10px; align-items: center; }
+.hint b { color: #e8e8f0; font-weight: 600; }
+.stageWrap { position: relative; flex: 1 1 auto; min-height: 0; display: grid; place-items: center; padding: 14px; background: repeating-conic-gradient(rgb(40, 40, 46) 0% 25%, rgb(32, 32, 38) 0% 50%) 50% / 20px 20px; }
+.stage { position: relative; touch-action: none; user-select: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 30px rgba(0, 0, 0, 0.4); }
+.stage img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.stage[data-cut-active-tool='select'] { cursor: default; }
+.stage[data-cut-active-tool='line'], .stage[data-cut-active-tool='shape'], .stage[data-cut-active-tool='freehand'] { cursor: crosshair; }
+.handle { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; cursor: grab; display: grid; place-items: center; pointer-events: auto; }
+.handle::after { content: ''; width: 11px; height: 11px; border-radius: 3px; background: #fff; border: 2px solid #00d4aa; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.handleEnd::after { border-radius: 50%; }
+.pin { position: absolute; transform: translate(-50%, -50%); min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; display: grid; place-items: center; font: 700 11px/1 system-ui, sans-serif; color: #1a1205; background: #fbbf24; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); pointer-events: none; }
+.pinSkipped { background: #5a5a66; color: #ddd; text-decoration: line-through; }
+.startDot { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; pointer-events: auto; display: grid; place-items: center; cursor: pointer; }
+.startDot::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: #00d4aa; border: 2px solid #fff; }
+.noPic { color: #a9a9c0; font-size: 13px; padding: 30px; text-align: center; max-width: 420px; line-height: 1.5; }
+.gridPop { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgb(44, 44, 52); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); font-size: 12px; }
+.stepper { display: inline-flex; align-items: center; gap: 2px; }
+.stepper input { width: 44px; height: 26px; text-align: center; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgb(24, 24, 30); color: #fff; font-size: 12px; }
+.foot { display: flex; align-items: center; gap: 10px; padding: 6px 12px; min-height: 36px; border-top: 1px solid rgba(255, 255, 255, 0.06); color: #b4b4c8; font-size: 11.5px; }
+.foot .facts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 30, 36); overflow: auto; }
+
+/* Cuts list (shared by the panel and the large view) */
+.list { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.listHead { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 11.5px; color: #b4b4c8; }
+.row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06); cursor: default; }
+.row[data-selected='true'] { border-color: rgba(0, 212, 170, 0.6); background: rgba(0, 212, 170, 0.08); }
+.rowHead { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.rowName { flex: 1 1 auto; min-width: 0; font-weight: 600; color: #ececf6; font-size: 12px; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 24px; }
+.rowNum { flex: 0 0 auto; min-width: 20px; height: 20px; border-radius: 10px; display: grid; place-items: center; font: 700 11px/1 system-ui; background: rgba(255, 255, 255, 0.1); color: #e8e8f0; }
+.fields { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 11.5px; color: #b4b4c8; }
+.num { display: inline-flex; align-items: center; gap: 3px; }
+.num input { width: 58px; height: 24px; padding: 0 4px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgb(24, 24, 30); color: #fff; font-size: 11.5px; }
+.seg { display: inline-flex; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14); overflow: hidden; }
+.chip { min-height: 24px; padding: 2px 8px; border: 0; background: transparent; color: #c9c9db; cursor: pointer; font-size: 11.5px; }
+.chip[aria-checked='true'], .chip[aria-pressed='true'] { background: rgba(0, 212, 170, 0.2); color: #eafff9; }
+.chipRemove[aria-checked='true'] { background: rgba(244, 96, 96, 0.22); color: #ffe7e7; }
+.muted { margin: 0; color: #9a9ab2; font-size: 11.5px; line-height: 1.45; }
+.rule { margin: 0; padding: 6px 8px; border-radius: 8px; background: rgba(251, 191, 36, 0.07); color: #d9d2bd; font-size: 11.5px; line-height: 1.45; }
+.pieces { display: flex; flex-wrap: wrap; gap: 4px; }
+.pieceChip { min-width: 28px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.12); color: #ffe9b0; font: 600 11px/1 system-ui; cursor: pointer; }
+.pieceChip[aria-checked='false'] { border-color: rgba(255, 255, 255, 0.14); background: transparent; color: #8a8a9c; text-decoration: line-through; }
+.links { display: flex; flex-direction: column; gap: 2px; }
+.link { background: none; border: 0; padding: 2px 0; min-height: 24px; color: #7fe3cc; cursor: pointer; font-size: 11.5px; text-align: left; text-decoration: underline dotted; }
+
+/* Panel inline preview */
+.preview { position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(rgb(40, 40, 46) 0% 25%, rgb(32, 32, 38) 0% 50%) 50% / 14px 14px; cursor: zoom-in; border: 1px solid rgba(255, 255, 255, 0.1); padding: 0; display: block; }
+.preview:focus-visible { outline: 2px solid #00d4aa; outline-offset: 2px; }
+.previewInner { position: relative; margin: 0 auto; }
+.previewInner img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.openBtn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Card face overlay (inside SentenceFace's stage) */
+.cardFace { position: absolute; inset: 0; }
+/* The face shows the SOURCE with its cuts at full strength (not the dimmed "Before" look of edit tools). */
+.cardFace :global([data-sentence-face]) :global(img[data-sentence-face-picture='source']) { opacity: 1; }
+.cardFace :global([data-sentence-face-before]) { display: none; }
+.faceArt { position: absolute; pointer-events: none; }
+.facePin { position: absolute; transform: translate(-50%, -50%); min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; display: grid; place-items: center; font: 700 11px/1 system-ui, sans-serif; color: #1a1205; background: #fbbf24; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.faceMore { position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 8px; background: rgba(0, 0, 0, 0.7); color: #ffe9b0; font: 600 11px/1.4 system-ui; }

@@ -21,6 +21,8 @@ import { quoteRun } from '@/lib/pipeline/runQuote';
 
 const src = (f: string) => readFileSync(resolve(__dirname, '../../', f), 'utf8');
 const PANEL = src('components/workshop/nodePanels/GeneratePanel.tsx');
+// R19 KIT: Section / output line / Results moved into the shared panel kit (Generate renders them, markup unchanged).
+const KIT = src('components/workshop/nodePanels/panelKit.tsx');
 
 const gen = (id: string, title: string, params: Record<string, unknown> = {}, extra: Partial<PipelineNode> = {}): PipelineNode =>
   ({ id, type: 'generate', title, stage: 'image', slot: 0, status: 'idle', variants: [], params: { model: 'nb2', instruction: 'a red kite over a beach', variantCount: 2, ...params }, ...extra } as unknown as PipelineNode);
@@ -57,12 +59,14 @@ describe('M6 file names keep the part that differs (middle ellipsis) — card st
   it('a missing file says \"File missing — <name>\" in the panel Results (and Show in Explorer says the same)', () => {
     expect(missingText({ name: 'a_4.png', where: 'Library', library: true })).toBe('File missing — a_4.png (not in the project folder any more)');
     expect(missingText({ name: 'a.png', where: '/Users/me/out', library: false })).toBe('File missing — a.png (not in /Users/me/out any more)');
-    expect(PANEL).toMatch(/if \(missing\.has\(r\.id\)\) \{ setNote\(\{ id: r\.id, text: missingText\(r\) \}\); return; \}/);
+    expect(KIT).toMatch(/if \(missing\.has\(r\.id\)\) \{ setNote\(\{ id: r\.id, text: missingText\(r\) \}\); return; \}/);
+    expect(PANEL).toMatch(/<ResultsList node=\{node\} \/>/);
   });
   it('output line = \"Saved <last file> · next <name>\"', () => {
     expect(savedNextLine('P_Generate_4.png', 'P_Generate_1_2.png', 'Library')).toBe('Saved P_Generate_4.png · next P_Generate_1_2.png · in Library');
     expect(savedNextLine(undefined, 'P_Generate_1.png', 'Library')).toBe('Next P_Generate_1.png · in Library');
-    expect(PANEL).toMatch(/Saved <b data-gen-out-last>\{lastRow\.name\}<\/b>/);
+    expect(KIT).toMatch(/Saved <b \{\.\.\.hookAttr\(hook, 'out-last'\)\}>\{last\.name\}<\/b>/);
+    expect(PANEL).toMatch(/line=\{\{ hook: 'gen', last: lastRow, next: out\.name, where: outWhere/);
   });
 });
 
@@ -76,7 +80,7 @@ describe('M7 one meaning per word: "Library" = the shared library only; a projec
   it('the panel names the place with placeWord / PROJECT_PLACE (never the bare word Library for a project save)', () => {
     expect(PANEL).toMatch(/o\.value === 'project' \? \{ \.\.\.o, label: PROJECT_PLACE \}/);
     expect(PANEL).toMatch(/const outWhere = placeWord\(out\.where\);/);
-    expect(PANEL).toMatch(/\{placeWord\(r\.where\)\} · \{r\.name\}/);
+    expect(KIT).toMatch(/\{placeWord\(r\.where\)\} · \{r\.name\}/);
     expect(PANEL).not.toMatch(/label: 'Library'/);
   });
   it('Show in Explorer: the project folder row first (where the Explorer lists a project save), the Library folder row next', () => {
@@ -180,7 +184,8 @@ describe('M9 panel length: first open = What will be sent + Inputs; the rest fol
     expect(isPanelSectionOpen(st(), 'generate', 'model', SECTION_OPEN.model)).toBe(true);
     st().reveal('generate', 'output');
     expect(isPanelSectionOpen(st(), 'generate', 'output', SECTION_OPEN.output)).toBe(true);
-    expect(PANEL).toMatch(/const open = sections\.isOpen\(k, SECTION_OPEN\[k\]\);/);
+    expect(PANEL).toMatch(/defaultOpen=\{SECTION_OPEN\[k\]\}/);
+    expect(KIT).toMatch(/const open = sections\.isOpen\(key, defaultOpen\);/);
   });
   it('one-line summaries', () => {
     expect(modelSectionSummary({ mode: 'image', model: 'Nano Banana 3', aspect: '1:1', size: '1K', thinking: 'medium', count: 1 }))

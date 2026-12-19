@@ -36,7 +36,9 @@ describe('L8 sections: five, in order, each face word opens one', () => {
   });
   it('every section renders through the remembered Section (no local useState fold)', () => {
     for (const k of ['sent', 'inputs', 'model', 'output', 'results']) expect(PANEL).toContain(`k="${k}"`);
-    expect(PANEL).toMatch(/const sections = usePanelSections\(type\)/);
+    // R19 KIT: the remembered fold lives in the shared PanelSection (panelKit.tsx); Generate's Section renders it.
+    expect(PANEL).toMatch(/<PanelSection type=\{type\} k=\{k\}/);
+    expect(src('components/workshop/nodePanels/panelKit.tsx')).toMatch(/const sections = usePanelSections\(type\)/);
     expect(PANEL).not.toMatch(/const \[open, setOpen\] = useState\(start\)/);
   });
 });

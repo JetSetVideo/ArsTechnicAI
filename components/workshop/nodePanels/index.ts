@@ -16,5 +16,7 @@ import './FilmPanel';
 import './CharacterBiblePanel';
 import './StyleDnaPanel';
 import '../voice/DialoguePanel';
+// R19 CUT-UI — the Cut card: panel (large-view editor), sentence face, facts subtitle (registers itself)
+import '../cut/CutPanel';
 
 export { nodePanelFor } from './registry';

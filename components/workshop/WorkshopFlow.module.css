@@ -924,7 +924,7 @@
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.55);
   color: #f2f2f8;
-  font-size: 0.58rem;
+  font-size: 11px; /* R19 FACE (fix 10): card text ≥ 11 px at 100 % (was 0.58rem = 9.3 px) */
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
@@ -1081,11 +1081,11 @@
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.55);
   color: #fff;
-  font-size: 0.62rem;
+  font-size: 11px; /* R19 FACE (fix 10) */
   cursor: pointer;
 }
 .previewText {
-  font-size: 0.6rem;
+  font-size: 11px; /* R19 FACE (fix 10): was 0.6rem = 9.6 px */
   line-height: 1.5;
   color: #a9a9c2;
   padding: 8px 10px;
@@ -1102,10 +1102,13 @@
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  color: #56566e;
-  font-size: 0.62rem;
+  /* R19 FACE (fix 10): 11 px and ≥ 4.5:1 on the card (#56566e at 9.92 px read 2.6:1) */
+  color: #a3a3ba;
+  font-size: 11px;
+  text-align: center;
+  padding: 0 8px;
 }
-.errorText { color: #f87171; font-size: 0.6rem; padding: 6px 10px; text-align: center; }
+.errorText { color: #fca5a5; font-size: 11px; padding: 6px 10px; text-align: center; }
 
 .nodeFooter {
   display: flex;
@@ -1120,7 +1123,7 @@
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
   color: #c9c9de;
-  font-size: 0.62rem;
+  font-size: 11px; /* R19 FACE (fix 10): footer text ≥ 11 px (was 0.62rem = 9.92 px) */
   font-weight: 600;
   border-radius: 7px;
   padding: 4px 8px;
@@ -2486,7 +2489,7 @@
   border: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(255, 255, 255, 0.04);
   color: #c2c2da;
-  font-size: 0.58rem;
+  font-size: 11px; /* R19 FACE (fix 10): was 0.58rem = 9.28 px */
   font-weight: 600;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -2671,7 +2674,7 @@
   background: rgba(239, 68, 68, 0.14);
   border: 1px solid rgba(239, 68, 68, 0.4);
   color: #fca5a5;
-  font-size: 0.58rem;
+  font-size: 11px; /* R19 FACE (fix 10) */
   line-height: 1.3;
 }
 

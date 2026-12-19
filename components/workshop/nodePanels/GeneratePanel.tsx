@@ -11,9 +11,10 @@
 //   4. Output — where + file name line, format (chips, default marked), name tokens, Save to, sub-folder, spend limit
 //   5. Results — every version: batch, time, file, where; click = show it on the card
 // Every section folds; folds are remembered per card TYPE (`usePanelSections('generate')`, persisted).
+// R19 KIT (P3): sections, the Output block and Results are the shared kit (./panelKit.tsx) — same markup as before.
 // Everything shown comes from ONE pure plan — generatePlan(node, inputs) — the same call the runner makes.
-import React, { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, Check, ChevronRight, FolderOpen, Loader2, Square } from 'lucide-react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Check, Loader2, Square } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
@@ -24,8 +25,8 @@ import { AddInputChips, GenerateInputList, radioStep, requestSummary, WhatWillBe
 import { planBlockers, saveFolderProblem } from '@/lib/pipeline/runners/generate';
 import { NAME_TOKENS, outputLine } from '@/lib/files/outputName';
 import { MODEL_OPTIONS, modelIdOf, modelTakes, ratioOptionsFor, sizeOptionsFor, thinkingFor } from '@/lib/pipeline/generateModels';
-import { versionRows, batchText, whenText, lastSaved, type VersionRow } from '@/lib/pipeline/versionInfo';
-import { placeText, placeWord, PROJECT_PLACE, revealInExplorer } from '@/components/layout/explorerReveal';
+import { versionRows, lastSaved } from '@/lib/pipeline/versionInfo';
+import { placeText, placeWord, PROJECT_PLACE } from '@/components/layout/explorerReveal';
 import { requestExpandStop } from '@/lib/expand/client';
 import wf from '../WorkshopFlow.module.css';
 import s from './GeneratePanel.module.css';
@@ -36,7 +37,10 @@ import { currentGenerateField, subscribeGenerateField } from './generateFaceMode
 import { ModelFixNote, useGenerateRunState, useModelFixFocus } from './GenerateRunState';
 import { ModelChip } from './ModelChip';
 import { stepCount } from './GenerateCardFaceCount';
-import { usePanelSections } from './panelSections';
+import { ChooseFolderRow, NamePreview, NameTokens, OutputBlock, PanelSection, ResultsList, useFolderPicker } from './panelKit';
+// R19 KIT: the Results helpers moved into the shared kit (re-exported: their tests import them from here).
+export { missingText, resultsSectionSummary } from './panelKit';
+import { resultsSectionSummary } from './panelKit';
 
 const DEF = () => PIPELINE_NODE_DEFS.generate;
 const paramDef = (id: string): ParamDef | undefined => DEF()?.params.find((p) => p.id === id);
@@ -137,12 +141,6 @@ export function outputSectionSummary(a: { format?: string; where: string; next?:
   const fmt = a.format ? (a.format === 'jpg' ? 'JPEG' : a.format.toUpperCase()) : '';
   return [fmt, a.where, a.next ? `next ${a.next}` : ''].filter(Boolean).join(' · ');
 }
-/** M9: "3 results · newest today 13:13" — the folded Results header. Pure. */
-export function resultsSectionSummary(rows: readonly Pick<VersionRow, 'at'>[], now = Date.now()): string {
-  if (!rows.length) return 'none yet';
-  const newest = Math.max(...rows.map((r) => r.at || 0));
-  return [`${rows.length} result${rows.length === 1 ? '' : 's'}`, newest ? `newest ${whenText(newest, now)}` : ''].filter(Boolean).join(' · ');
-}
 /** M6: the panel's output line — "Saved <last file> · next <name>" (the next name alone before the first save). Pure. */
 export function savedNextLine(last: string | undefined, next: string, where: string): string {
   const n = next ? `next ${next}` : 'no file yet';
@@ -152,34 +150,21 @@ export function savedNextLine(last: string | undefined, next: string, where: str
 export const sectionOfField = (field: string): GenerateSectionKey | undefined =>
   GENERATE_SECTIONS.find((x) => (x.fields as readonly string[]).includes(field))?.key;
 
+/** R19 KIT: a face word / fix request for a Generate field opens its section (the kit's reveal source). */
+const GENERATE_REQUESTS = { subscribe: subscribeGenerateField, current: currentGenerateField, sectionOf: sectionOfField };
+
 /**
- * A foldable section. Open/closed is remembered per card TYPE (`usePanelSections`), so folding Inputs on one Generate
- * folds it on every Generate (and after a reload). A face word for one of its fields opens it (a reveal: not a choice).
+ * A foldable section = the kit's `PanelSection` (R19 P3). Open/closed is remembered per card TYPE, so folding Inputs on
+ * one Generate folds it on every Generate (and after a reload). A face word for one of its fields opens it (a reveal).
  */
 const Section: React.FC<{ nodeId: string; type: string; k: GenerateSectionKey; title?: string; count?: string; summary?: string; children: React.ReactNode }> = ({ nodeId, type, k, title, count, summary, children }) => {
-  const sections = usePanelSections(type);
-  const open = sections.isOpen(k, SECTION_OPEN[k]);
-  const def = GENERATE_SECTIONS.find((x) => x.key === k)!;
-  const bodyId = useId();
-  const request = useSyncExternalStore(subscribeGenerateField, currentGenerateField, () => null);
-  useEffect(() => {
-    if (request && request.nodeId === nodeId && sectionOfField(String(request.field)) === k && !open) sections.reveal(k);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, nodeId, k]);
-  const label = title ?? def.title;
+  const label = title ?? GENERATE_SECTIONS.find((x) => x.key === k)!.title;
   return (
-    <div className={`${wf.section} ${s.section}`} data-gen-section={label} data-gen-section-key={k}>
-      <button type="button" className={`${wf.sectionToggle} ${s.sectionToggle}`} aria-expanded={open} aria-controls={bodyId}
-        data-gen-section-toggle={k} onClick={() => sections.setOpen(k, !open)}
-        title={open ? `Fold ${label} (remembered for every ${type === 'generate' ? 'Generate' : type} card)` : `Open ${label}`}>
-        <ChevronRight size={12} aria-hidden style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 0.15s' }} />
-        <span className={s.sectionTitle}>{label}</span>
-        {/* M9: a folded section says what it holds in one line ("Nano Banana 3 · 1:1 · 1K · think medium"). */}
-        {!open && summary ? <small className={s.sectionSummary} data-gen-section-summary>{summary}</small>
-          : count && <small className={s.sectionCount}>{count}</small>}
-      </button>
-      <div id={bodyId} hidden={!open} className={s.sectionBody}>{open && children}</div>
-    </div>
+    <PanelSection type={type} k={k} title={label} defaultOpen={SECTION_OPEN[k]} count={count} summary={summary}
+      typeWord={type === 'generate' ? 'Generate' : type} reveal={{ nodeId, ...GENERATE_REQUESTS }}
+      attrs={{ root: { 'data-gen-section': label, 'data-gen-section-key': k }, toggle: { 'data-gen-section-toggle': k }, summary: { 'data-gen-section-summary': true } }}>
+      {children}
+    </PanelSection>
   );
 };
 
@@ -364,62 +349,16 @@ export function keepSpaceInPanel(e: { key: string; code?: string; target: EventT
 
 const MODES = ['image', 'text'] as const;
 
-/** M6: "File missing — <name>" (+ where it was). */
-export const missingText = (r: Pick<VersionRow, 'name' | 'where' | 'library'>): string =>
-  `File missing — ${r.name} (not in ${r.library ? 'the project folder' : r.where} any more)`;
-
-/** R17 L8 section 5: one row per version (newest first) — batch, time, file, where; click = the card shows it. */
-const ResultsList: React.FC<{ node: PipelineNode }> = ({ node }) => {
-  const rows = useMemo(() => versionRows(node), [node]);
-  const selectVariant = usePipelineStore((st) => st.selectVariant);
-  const [note, setNote] = useState<{ id: string; text: string } | null>(null);
-  // R17 FIX M6 (BRK-07): a version whose file is gone says so (thumbnail error) instead of a blank square.
-  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
-  if (!rows.length) return <div className={s.note} data-gen-results-empty>No results yet — Run selection on the toolbar makes the first one.</div>;
-  const reveal = async (r: VersionRow) => {
-    if (missing.has(r.id)) { setNote({ id: r.id, text: missingText(r) }); return; }
-    // M7 (ADV-04): revealed where the Explorer lists it (the project folder for project saves).
-    const res = await revealInExplorer({ nodeId: node.id, variantId: r.id, src: r.url });
-    setNote(res.ok ? null : { id: r.id, text: res.reason === 'no-row' ? `In ${r.library ? 'the project folder' : r.where} as ${r.name} (no Explorer row lists it).` : 'Open the Explorer (left side bar) to see it.' });
-  };
-  return (
-    <ol className={s.results} data-gen-results aria-label={`Results of ${node.title}`}>
-      {rows.map((r) => (
-        <li key={r.id} className={`${s.result} ${r.front ? s.resultFront : ''}`} data-gen-result={r.id} data-front={r.front ? '' : undefined}>
-          <button type="button" className={s.resultPick} aria-pressed={r.front} data-gen-result-pick
-            title={r.front ? 'The card shows this one' : 'Show this one on the card'}
-            onClick={() => { if (!r.front) selectVariant(node.id, r.id); }}>
-            {r.url && !r.text && !missing.has(r.id)
-              ? <img src={r.url} alt="" className={s.resultThumb} onError={() => setMissing((m) => new Set(m).add(r.id))} />
-              : <span className={`${s.resultThumb} ${missing.has(r.id) ? s.resultThumbMissing : ''}`} aria-hidden>{missing.has(r.id) ? '?' : null}</span>}
-            <span className={s.resultText}>
-              <b>{r.n} / {r.of} · {batchText(r)}</b>
-              <span>{whenText(r.at)}{r.w && r.h ? ` · ${r.w} × ${r.h}` : ''}</span>
-              {missing.has(r.id)
-                ? <span className={`${s.resultFile} ${s.resultMissing}`} data-gen-result-missing>{missingText(r)}</span>
-                : <span className={s.resultFile}>{placeWord(r.where)} · {r.name}</span>}
-            </span>
-          </button>
-          <button type="button" className={`${s.chip} ${s.chipSmall}`} data-gen-result-reveal onClick={() => { void reveal(r); }}
-            aria-label={`Show ${r.name} in Explorer`} title="Show in Explorer">Show in Explorer</button>
-          {note?.id === r.id && <div className={s.note} role="status">{note.text}</div>}
-        </li>
-      ))}
-    </ol>
-  );
-};
-
 export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const def = DEF();
   const setParam = usePipelineStore((st) => st.setParam);
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const { plan, inputs } = usePlan(node, apiKey);
   const checkedNames = useCheckedNames(plan, node.params);
-  const [picking, setPicking] = useState(false);
-  const [pickNote, setPickNote] = useState<string | null>(null);
   // R12 R1/R3: the same run state as the card; the card's "Fix model" focuses the Model field here.
   const rootRef = useRef<HTMLDivElement>(null);
   const run = useGenerateRunState(node, plan, running, apiKey);
+  const folderPicker = useFolderPicker((path) => setParam(node.id, 'folder', path));
   useModelFixFocus(node.id, rootRef);
   const namesId = useId();
   // A15: one polite line when a run finishes (the visual “done” state alone says nothing to a screen reader).
@@ -447,21 +386,6 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
 
   const folderProblem = saveFolderProblem(plan, node.params);
   const blockers = planBlockers(plan, node.params);
-
-  const pickFolder = async () => {
-    setPicking(true);
-    setPickNote(null);
-    try {
-      const resp = await fetch('/api/expand/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'folder' }) });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) setPickNote(data.error || `The folder dialog failed (${resp.status})`);
-      else if (Array.isArray(data.paths) && data.paths[0]) setParam(node.id, 'folder', data.paths[0]);
-    } catch (err) {
-      setPickNote(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPicking(false);
-    }
-  };
 
   const insertToken = (tok: string) => {
     const cur = String(val(node, 'nameTemplate') ?? '');
@@ -600,48 +524,30 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
 
       {/* 4. Output: where, under which name, which format. */}
       <Section nodeId={node.id} type={type} k="output" summary={outputSectionSummary({ format: mode === 'image' ? String(val(node, 'format') ?? '') : undefined, where: outWhere, next: out.name })}>
-        {/* GN-6: where the next file goes and its name (the same line as the card face). */}
-        {/* M6 (ADV-06): the LAST saved file, then the next name — labelled, so the next names are not read as saves. */}
-        <div className={s.outLine} data-gen-out title={placeText(out.title)} id={namesId} aria-label={savedNextLine(lastRow?.name, out.name, outWhere)}>
-          <span>
-            {lastRow && <>Saved <b data-gen-out-last>{lastRow.name}</b>{placeWord(lastRow.where) !== outWhere ? <> in {placeWord(lastRow.where)}</> : null} · </>}
-            {out.name ? <>{lastRow ? 'next' : 'Next'} <b data-gen-out-name>{out.name}</b></> : lastRow ? 'no file yet' : 'No file yet'}
-            {' · in '}<span data-gen-out-where>{outWhere}</span>
-          </span>
-        </div>
-        {mode === 'image' && <ChipRadios node={node} id="format" options={formatOptions} disabledWhy={formatWhy} />}
-        <ParamField node={node} id="nameTemplate" describedBy={namesId} extra={(
-          <>
-            <div className={s.tokens} role="group" aria-label="Insert a name token">
-              {[...NAME_TOKENS, ...listNames.filter((n) => !(NAME_TOKENS as readonly string[]).includes(n))].map((t) => (
-                <button key={t} type="button" className={`${s.chip} ${s.chipSmall}`} onClick={() => insertToken(t)}>{`{${t}}`}</button>
-              ))}
-            </div>
-            <div className={s.names} data-gen-names>
-              <div>→ <b data-gen-name-first>{plan.names.first || '—'}</b></div>
-              {plan.counts.runs > 1 && <div>… <b data-gen-name-last>{plan.names.last}</b> <span className={s.dim}>(+{plan.counts.runs - 1} more)</span></div>}
-              <div className={s.dim}>in <span data-gen-folder>{outWhere}</span> · never overwrites (a taken name gets _2)</div>
-            </div>
-          </>
-        )} />
-        <ParamField node={node} id="saveTo" showHelp={false} describedBy={namesId} options={saveToOptions} />
-        {saveTo === 'folder' && (
-          <ParamField node={node} id="folder" extra={(
-            <div className={s.row}>
-              <button type="button" className={wf.layerAddBtn} aria-disabled={picking} onClick={() => { if (!picking) void pickFolder(); }}>
-                {picking ? <Loader2 size={11} className={wf.spin} /> : <FolderOpen size={11} />} Choose folder…
-              </button>
-              {pickNote && <span className={s.bad}>{pickNote}</span>}
-            </div>
-          )} />
-        )}
-        <ParamField node={node} id="subfolder" extra={saveTo === 'project'
-          ? <small className={s.note}>In the project folder a sub-folder becomes a name prefix (shop-…).</small>
-          : undefined} />
-        <ParamField node={node} id="confirmAbove" />
-        {lastRow && !lastRow.library && lastRow.path ? (
-          <div className={s.note} data-gen-last>Last saved to {lastRow.path}</div>
-        ) : null}
+        {/* GN-6 / M6 (ADV-06): the kit's Output block — the LAST saved file, then the next name (the same line as the card
+            face), labelled so the next names are not read as saves; then format → file name → where. */}
+        <OutputBlock
+          line={{ hook: 'gen', last: lastRow, next: out.name, where: outWhere, title: placeText(out.title), id: namesId, ariaLabel: savedNextLine(lastRow?.name, out.name, outWhere) }}
+          format={mode === 'image' && <ChipRadios node={node} id="format" options={formatOptions} disabledWhy={formatWhy} />}
+          name={<ParamField node={node} id="nameTemplate" describedBy={namesId} extra={(
+            <>
+              <NameTokens tokens={[...NAME_TOKENS, ...listNames.filter((n) => !(NAME_TOKENS as readonly string[]).includes(n))]} onInsert={insertToken} />
+              <NamePreview first={plan.names.first || '—'} last={plan.names.last} more={plan.counts.runs > 1 ? plan.counts.runs - 1 : 0} where={outWhere}
+                attrs={{ root: { 'data-gen-names': true }, first: { 'data-gen-name-first': true }, last: { 'data-gen-name-last': true }, where: { 'data-gen-folder': true } }} />
+            </>
+          )} />}
+          saveTo={<>
+            <ParamField node={node} id="saveTo" showHelp={false} describedBy={namesId} options={saveToOptions} />
+            {saveTo === 'folder' && <ParamField node={node} id="folder" extra={<ChooseFolderRow picker={folderPicker} />} />}
+          </>}>
+          <ParamField node={node} id="subfolder" extra={saveTo === 'project'
+            ? <small className={s.note}>In the project folder a sub-folder becomes a name prefix (shop-…).</small>
+            : undefined} />
+          <ParamField node={node} id="confirmAbove" />
+          {lastRow && !lastRow.library && lastRow.path ? (
+            <div className={s.note} data-gen-last>Last saved to {lastRow.path}</div>
+          ) : null}
+        </OutputBlock>
       </Section>
 
       {/* 5. Results: every version this card holds. */}

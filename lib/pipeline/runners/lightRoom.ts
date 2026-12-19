@@ -13,7 +13,7 @@ import { EXISTING_WORDS, buildQuickSetupPrompt, lightRoomUsesQuickSetup, REFEREN
 import { estimateRelightUsd } from '@/lib/lightroom/estimate';
 import { closestAspectRatio } from '@/lib/nb3/ops';
 import { asDataUrl } from '@/lib/pipeline/layers';
-import { MODEL_PRICES, formatUsd } from '@/lib/usage/pricing';
+import { MODEL_PRICES } from '@/lib/usage/pricing';
 import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { BIBLE_NODE_TYPE, bibleOf, heroKeyOf, lightPhrase, type LightSpec } from '@/lib/bible';
 import { EMPTY_CAST, NB3_MAX_REFS, castFrom, castKeepSentence, castLineage, castRefBodies, type Cast } from './nb3';
@@ -166,7 +166,7 @@ async function runMatrix(ctx: RunContext, plan: LightMatrixPlan, deps: LightRoom
   const s = lightRoomSettings(node.params);
   if (plan.blockers.length) throw new Error(plan.blockers[0]);
   if (plan.runs > 1 && !takeApproval(node.id, plan)) {
-    throw new Error(`Lighting matrix: ${plan.formula} — confirm the quote with Relight in the Light Room panel first. Nothing was sent.`);
+    throw new Error(`Lighting matrix: ${plan.formula} — run it from the toolbar (Run this card) — it asks first. Nothing was sent.`);
   }
   if (!ctx.apiKey) throw new Error('Add your Google API key in Settings → AI Provider first.');
   const image = ctx.pictures.find((p) => p.port === 'image');
@@ -319,7 +319,8 @@ export function lightMatrixBlocker(node: PipelineNode, nodes: PipelineNode[], ed
   if (!strList(node.params.lightPresets).length) return undefined;
   const plan = lightMatrixPlan(node.params, graphInputs(node, nodes, edges), edges.some((e) => e.to === node.id && e.toPort === 'image'));
   if (plan.blockers.length) return plan.blockers[0];
-  return plan.runs > 1 ? `Lighting matrix: ${plan.formula} · ≈ ${formatUsd(plan.usd)} — Relight it from the Light Room panel (one confirm).` : undefined;
+  // R19 SPEND (P1): a matrix is priced + confirmed by the toolbar (runAll approves it) — no longer "set up first".
+  return undefined;
 }
 
 /**

@@ -107,12 +107,15 @@ describe('BRK-13 — a spend confirm takes a deliberate press only', () => {
     expect(isDeliberateConfirm(1000, 1000 + CONFIRM_ARM_MS + 500, 2)).toBe(false); // dblclick
     expect(isDeliberateConfirm(1000, 1120, 1)).toBe(false); // too soon (under the pointer)
   });
-  it('Light Room panel: Relight never approves while the confirm is open; only data-light-matrix-go spends', () => {
+  // R19 SPEND (P1 — one spender) replaces this gate: the panel has no spend and no confirm of its own any more. Relight is
+  // "Run this card" (the toolbar path: quote, deliberate-press confirm above the limit, approvedUsd); runAll approves the
+  // quoted matrix for the runner (stores/pipelineStore runAll → approveLightMatrix).
+  it('Light Room panel: no own spend/confirm — Relight is Run this card; the toolbar approves the matrix', () => {
     const panel = src('components/workshop/nodePanels/LightRoomPanel.tsx');
-    expect(panel).toMatch(/const relight = \(\) => \{\s*if \(confirming\) return;/);
-    expect(panel).toMatch(/data-light-matrix-go\s+onClick=\{\(ev\) => \{ if \(confirmAsk && isDeliberateConfirm\(confirmAsk\.at, Date\.now\(\), ev\.detail\)\) spend\(\); \}\}/);
-    expect(panel).not.toMatch(/MATRIX_CONFIRM_USD/);
-    expect(panel).toMatch(/matrix\.usd > limit/);
+    expect(panel).not.toMatch(/runNode\(|approveLightMatrix|data-light-matrix-go/);
+    expect(panel).toMatch(/<RunThisCardButton nodeId=\{node\.id\} apiKey=\{apiKey\} \/>/);
+    expect(panel).toMatch(/data-relight/);
+    expect(src('stores/pipelineStore.ts')).toMatch(/if \(plan\.active\) approveLightMatrix\(id, plan\)/);
     expect(panel).not.toMatch(/fontSize: '0\.66rem'/); // A11Y-09
   });
   it('ADVOCATE-13: the quick-setup CSS hides Relight only while no matrix is active', () => {

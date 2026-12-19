@@ -66,7 +66,8 @@ export const nb3NodeDefs: NodeDefBuilder = (kit) => {
     },
     'nb3-cutout': {
       type: 'nb3-cutout', stage: 'visual',
-      title: 'Cut out & background', subtitle: 'Banana 3 · cut objects out, replace or remove the background', icon: 'scissors',
+      // R19 P6: "(AI)" so it reads apart from the hand Cut node (free, pixel for pixel) beside it in the menu.
+      title: 'Cut out (AI) & background', subtitle: 'Banana 3 · cut objects out, replace or remove the background', icon: 'scissors',
       execution: 'nb3',
       inputs: [image],
       outputs: [{ id: 'image', label: 'Image', type: 'image' }],

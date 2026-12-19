@@ -125,7 +125,8 @@ describe('Make a node: params carried', () => {
   });
 
   it('spawnEditNode reports a node without picture output', async () => {
-    const src = { id: 'v', type: 'image-to-video', params: {}, variants: [] } as unknown as PipelineNode;
+    // R19 CATALOG: Animate Image now honestly outputs a picture (a still), so the non-picture example is Mix.
+    const src = { id: 'v', type: 'audio-mix', params: {}, variants: [] } as unknown as PipelineNode;
     Object.assign(state, { spawnLinkedNode: vi.fn(() => null) });
     expect(await spawnEditNode(src, 'upscale', {})).toEqual({ error: expect.stringMatching(/no picture output/) });
   });
@@ -140,7 +141,8 @@ describe('Inspector tabs: Edit replaces Retouch + Banana 3', () => {
   });
   it('legacy retouch / nb3 land on edit (or params where there is no Edit)', () => {
     const pic = inspectorTabsFor(PIPELINE_NODE_DEFS['keyframe-gen']);
-    const video = inspectorTabsFor(PIPELINE_NODE_DEFS['image-to-video']);
+    // R19 CATALOG: Animate Image makes a still picture now (gets Edit) — a real video card stands in.
+    const video = inspectorTabsFor(PIPELINE_NODE_DEFS['stabilize']);
     expect(effectiveTab(pic, 'retouch')).toBe('edit');
     expect(effectiveTab(pic, 'nb3')).toBe('edit');
     expect(effectiveTab(pic, 'edit')).toBe('edit');

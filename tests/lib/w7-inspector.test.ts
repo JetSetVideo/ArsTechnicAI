@@ -48,14 +48,16 @@ describe('D11 inspector tabs by output kind', () => {
   });
 
   it('video / audio / data / manual nodes: Params · Versions', () => {
-    for (const t of ['image-to-video', 'video-import', 'audio-mix', 'sequence', 'palette-extract', 'character-profile', 'publish', 'script-gen', 'transcode', 'model3d-import']) {
+    // R19 CATALOG: Animate Image left this list — it honestly outputs a still picture now (Params · Edit · Versions).
+    expect(labels('image-to-video')).toEqual(['Params', 'Edit', 'Versions']);
+    for (const t of ['stabilize', 'music-gen', 'video-import', 'audio-mix', 'sequence', 'palette-extract', 'character-profile', 'publish', 'script-gen', 'transcode', 'model3d-import']) {
       expect(labels(t)).toEqual(['Params', 'Versions']);
       expect(ids(t)).toEqual(['params', 'layers']);
     }
   });
 
   it('a remembered picture tab falls back to Params on a non-picture node', () => {
-    const video = inspectorTabsFor(PIPELINE_NODE_DEFS['image-to-video']);
+    const video = inspectorTabsFor(PIPELINE_NODE_DEFS['stabilize']); // R19: Animate Image is a picture card now
     expect(effectiveTab(video, 'retouch')).toBe('params');
     expect(effectiveTab(video, 'nb3')).toBe('params');
     // R16 H10: a remembered Info tab (store, saved state, old walks) lands on Versions on every card type.

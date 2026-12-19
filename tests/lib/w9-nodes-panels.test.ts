@@ -7,7 +7,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-const state: { nodes: unknown[]; edges: unknown[]; setParam: () => void; runNode: () => void } = { nodes: [], edges: [], setParam: () => {}, runNode: () => {} };
+// R19: + isRunning / runningNodeIds (the panel's Run is SPEND's "Run this card", which reads them).
+const state: { nodes: unknown[]; edges: unknown[]; setParam: () => void; runNode: () => void; isRunning: boolean; runningNodeIds: string[] } = { nodes: [], edges: [], setParam: () => {}, runNode: () => {}, isRunning: false, runningNodeIds: [] };
 vi.mock('@/stores/pipelineStore', () => ({ usePipelineStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }));
 import { nodePanelFor } from '@/components/workshop/nodePanels/registry';
 import '@/components/workshop/nodePanels/index';
@@ -81,8 +82,10 @@ describe('W9 Edit family panels', () => {
   it('new nodes + color grade render their fields, an estimate and Run', () => {
     const tw = render(nodeOf('edit-time-weather'));
     expect(params(tw)).toEqual(['time', 'weather', 'size', 'thinking']);
-    expect(tw).toContain('data-nb3-estimate');
-    expect(tw).toMatch(/Run Time &amp; weather · ≈/);
+    // R19 KIT/SPEND (P1): no panel price, one "Run this card" (the toolbar quote + confirm).
+    expect(tw).toContain('data-nb3-facts');
+    expect(tw).toContain('Run this card');
+    expect(tw.replace(/<button[^>]*data-run-this-card=[\s\S]*?<\/button>/g, '')).not.toMatch(/≈/);
     expect(params(render(nodeOf('edit-character', { to: 'smile' })))).toEqual(['who', 'change', 'to', 'keepPose', 'size', 'thinking']);
     expect(params(render(nodeOf('edit-restyle')))).toEqual(['style', 'strength', 'size', 'thinking']);
     const cg = render(nodeOf('color-grade', { direction: 'teal' }));

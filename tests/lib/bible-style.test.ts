@@ -1,6 +1,6 @@
 // R14 CORE — CB-02: Style DNA compiled LIVE (no Run), negatives in their own channel, no contradicting default style.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePipelineStore } from '../../stores/pipelineStore';
+import { usePipelineStore, withRunApproval } from '../../stores/pipelineStore';
 import { compileStyle, styleFromNode, styleRefsOf, tagList } from '../../lib/bible/style';
 import { wireText } from '../../lib/pipeline/promptVars';
 import { withBible } from '../../lib/bible/legacy';
@@ -64,7 +64,9 @@ describe('R14 style · live in every consumer (CB-02)', () => {
       usePipelineStore.setState({ nodes: [char, dna, sheet], edges: [edge('char', 'sheet', 'character', 'character', 'character'), edge('dna', 'sheet', 'style', 'style', 'style')] });
       await S().runNode('sheet', 'k');
       S().setParam('dna', 'keywords', ['KW-TWO-EDITED']);
-      await S().runNode('sheet', 'k');
+      // R19 SPEND backstop: a Style DNA edit (no version) is not in the Sheet's fingerprint, so a direct re-run reads as a
+      // re-pay of unchanged inputs and needs the approval Run this card / the toolbar gives (they ask first).
+      await withRunApproval('sheet', () => S().runNode('sheet', 'k'));
       expect(bodies).toHaveLength(2);
       expect(String(bodies[0].prompt)).toContain('KW-ONE');
       expect(String(bodies[1].prompt)).toContain('KW-TWO-EDITED');

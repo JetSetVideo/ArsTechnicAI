@@ -2,22 +2,24 @@
 // Panel (above the card's own form: line(s), style, language, emotion, pace, pitch): engine (free local voice or
 // Gemini TTS), voice, what the run will speak + its price, and the Run button. A Gemini run above the card's limit
 // asks once ("Confirm — spend ≈ $x"), then `approveDialogueRun` lets the runner spend (lib/pipeline/runners/dialogueTts.ts).
+// R19 SPEND (P1): the panel's Run + confirm are gone — "Run this card" (flow/RunTargetButton) runs it the toolbar way and
+// runAll gives the runner its approveDialogueRun from the confirmed quote.
 // R14 FIX: the engine select says where the engine comes from (card / Character voice profile / default — STW-01), the
 // confirm ignores the 2nd click of a double-click (BRK-09), Cancel returns focus to Run and the price is in the status
 // line (A11Y-08), and a Gemini stand-in for a Character's local voice is named as such (ADVOCATE-19).
 // Card face: the front version's line + an audio player with waveform. Walk hooks: [data-dialogue-panel]
 // (data-engine, data-usd), [data-dialogue-run] (data-state), [data-dialogue-face], [data-voice-player].
-import React, { useRef, useState } from 'react';
-import { Loader2, Mic } from 'lucide-react';
+import React from 'react';
+import { Mic } from 'lucide-react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { approveDialogueRun, dialoguePlanFromGraph } from '@/lib/pipeline/runners/dialogueTts';
+import { dialoguePlanFromGraph } from '@/lib/pipeline/runners/dialogueTts';
 import { GEMINI_TTS_VOICES, DEFAULT_TTS_VOICE, usdPerMinute } from '@/lib/voice/gemini';
 import { formatUsd } from '@/lib/usage/pricing';
 import { VOICE_ENGINE_LABEL } from '@/lib/voice/engine';
 import { registerNodePanel, type NodePanelProps } from '../nodePanels/registry';
 import { AudioPlayer } from './AudioPlayer';
-import { deliberateConfirm } from './confirmGuard';
+import { RunThisCardButton } from '../flow/RunTargetButton';
 import s from './Voice.module.css';
 
 const numOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
@@ -26,35 +28,20 @@ export function DialoguePanel({ node, apiKey }: NodePanelProps) {
   const nodes = usePipelineStore((st) => st.nodes);
   const edges = usePipelineStore((st) => st.edges);
   const running = node.status === 'running';
-  const [confirmAt, setConfirmAt] = useState<number | null>(null);
-  const runRef = useRef<HTMLButtonElement>(null);
 
   const plan = dialoguePlanFromGraph(node, nodes, edges);
-  const confirming = confirmAt !== null;
   const ownEngine = node.params.engine === 'say' || node.params.engine === 'gemini' ? String(node.params.engine) : '';
   const inherited = plan.engineFrom === 'character' ? `Same as ${plan.speaker ?? 'the character'} · ${VOICE_ENGINE_LABEL[plan.engine]}`
     : `Default · ${VOICE_ENGINE_LABEL[plan.engine]}`;
   const standIn = plan.engine === 'gemini' && plan.profileVoiceUnused && plan.speaker
     ? `${plan.voice ?? DEFAULT_TTS_VOICE} (stand-in: ${plan.speaker}'s own voice ${plan.profileVoiceUnused} is a free local voice)` : undefined;
-  const above = plan.engine === 'gemini' && plan.usd > plan.limit;
   const noKey = plan.engine === 'gemini' && !apiKey;
   const blocked = plan.blocker ?? (noKey ? 'Add your Google key in Settings for Gemini TTS — or use the free local voice.' : undefined);
-  const priceText = plan.engine === 'say' ? 'free (this Mac)' : `≈ ${formatUsd(plan.usd)}`;
-  const runText = running ? 'Speaking…' : confirming ? `Confirm — spend ${priceText}` : `Run · ${priceText}`;
   const front = node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0];
   const fm = (front?.meta ?? {}) as Record<string, unknown>;
 
   const setParam = (key: string, value: unknown) => {
     usePipelineStore.getState().setParam(node.id, key, value);
-    setConfirmAt(null);
-  };
-  const run = (detail: number) => {
-    if (running || blocked) return;
-    if (above && confirmAt === null) { if (detail <= 1) setConfirmAt(Date.now()); return; }
-    if (above && confirmAt !== null && !deliberateConfirm(detail, confirmAt)) return;
-    approveDialogueRun(node.id, plan.usd);
-    setConfirmAt(null);
-    void usePipelineStore.getState().runNode(node.id, apiKey);
   };
 
   return (
@@ -90,16 +77,14 @@ export function DialoguePanel({ node, apiKey }: NodePanelProps) {
         {plan.pitchSt ? ` · ${plan.pitchSt > 0 ? '+' : ''}${plan.pitchSt} st` : ''}{plan.style ? ` · ${plan.style}` : ''}
         {plan.engine === 'gemini' ? ` · limit ${formatUsd(plan.limit)}` : ''}
       </p>
-      <div className={s.actions}>
-        <button ref={runRef} type="button" className={`${s.btn} ${s.primary}`} data-dialogue-run data-state={running ? 'running' : confirming ? 'confirm' : 'idle'}
-          aria-disabled={running || !!blocked || undefined} title={blocked ?? (above ? `Above this card's ${formatUsd(plan.limit)} limit — the first press shows the price` : 'Speak the line(s) and add an audio version')}
-          onClick={(e) => run(e.detail)}>
-          {running ? <Loader2 size={13} className={s.spin} aria-hidden /> : <Mic size={13} aria-hidden />}
-          {runText}
-        </button>
-        {confirming && <button type="button" className={s.btn} data-dialogue-cancel onClick={() => { setConfirmAt(null); runRef.current?.focus(); }}>Cancel</button>}
+      {/* R19 SPEND (P1 — one spender): "Run this card" = the toolbar path (quote, confirm above the project limit or for a
+          re-pay, approvedUsd); the toolbar approves the Gemini line it quoted. No spend and no confirm in this panel. */}
+      <div className={s.actions} data-dialogue-run data-state={running ? 'running' : 'idle'}>
+        {blocked && !running
+          ? <span className={s.note}><Mic size={13} aria-hidden /> {blocked}</span>
+          : <RunThisCardButton nodeId={node.id} apiKey={apiKey} />}
       </div>
-      <span role="status" aria-live="polite" className={blocked || node.error ? s.error : s.note}>{blocked ?? node.error ?? (confirming ? `Gemini TTS costs ≈ ${formatUsd(plan.usd)}, above this card's ${formatUsd(plan.limit)} limit — press again to speak, or Cancel.` : '')}</span>
+      <span role="status" aria-live="polite" className={blocked || node.error ? s.error : s.note}>{blocked ?? node.error ?? ''}</span>
       {fm.kind === 'audio' && typeof fm.url === 'string' && (
         <AudioPlayer src={fm.url} label={front?.label ?? 'speech'} peaks={Array.isArray(fm.peaks) ? (fm.peaks as number[]) : undefined} durationSec={numOf(fm.durationSec)} />
       )}

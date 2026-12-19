@@ -166,7 +166,12 @@ describe('BRK-09 · a double-click never passes a two-press spend confirm', () =
     expect(deliberateConfirm(0, at, at + CONFIRM_ARM_MS)).toBe(true);   // keyboard Enter after the delay
   });
   it('both voice confirms use the guard, put the price in the status line and give focus back on Cancel', () => {
-    for (const f of ['components/workshop/voice/VoiceProfile.tsx', 'components/workshop/voice/DialoguePanel.tsx']) {
+    // R19 SPEND (P1): the Dialogue panel's own Run + confirm are gone ("Run this card" = the toolbar confirm, which has
+    // the same deliberate-press guard); only the voice preview in VoiceProfile keeps a panel confirm.
+    const dlg = read('components/workshop/voice/DialoguePanel.tsx');
+    expect(dlg).not.toMatch(/runNode\(|approveDialogueRun\(/);
+    expect(dlg).toMatch(/<RunThisCardButton nodeId=\{node\.id\} apiKey=\{apiKey\} \/>/);
+    for (const f of ['components/workshop/voice/VoiceProfile.tsx']) {
       const src = read(f);
       expect(src).toContain('deliberateConfirm(');
       expect(src).toMatch(/Ref\.current\?\.focus\(\)/);

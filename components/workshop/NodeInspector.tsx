@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  X, Dices, Upload, Play, Loader2, Trash2, Maximize2, ChevronRight,
+  X, Dices, Upload, Trash2, Maximize2, ChevronRight,
   MoreHorizontal, Pin, Copy, Plus, RotateCcw, Minimize2, Link2, FileText, Eraser,
 } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
@@ -13,6 +13,9 @@ import { LayersPanelBody, LayerOverlay, VariantInfoBody, activeVariantOf } from 
 import { useParentScripts } from './useParentScripts';
 import { EditPanel } from './edit/EditPanel';
 import { nodePanelFor } from './nodePanels';
+import { hasOwnPanel } from './nodePanels/registry';
+import { RunThisCardButton } from './flow/RunTargetButton';
+import { cardRuns, isPlanOnly, PLAN_ONLY, PLAN_ONLY_TITLE } from '@/lib/pipeline/runQuote';
 import { untagCard } from './prompt/promptEdit';
 import styles from './WorkshopFlow.module.css';
 import { ExpandPlacementField, ExpandSourcesField } from './expand/ExpandFields';
@@ -312,7 +315,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const edges = usePipelineStore((s) => s.edges);
   const allNodes = usePipelineStore((s) => s.nodes);
   const {
-    setParam, select, renameNode, runNode, removeNode, addVariant,
+    setParam, select, renameNode, removeNode, addVariant,
     openEditor, selectVariant, pinVariant, duplicateVariant, removeVariant,
     setVariantText, saveTemplate, applyTemplate, resetNodeSize, resetNodePosition,
   } = usePipelineStore.getState();
@@ -801,7 +804,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
         </div>
       )}
 
-      {tab === 'params' && !importNode && customPanel && (
+      {tab === 'params' && !importNode && hasOwnPanel(customPanel) && (
         <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel?.replaceForm ? panelProps('params') : {})}>
           {/* R14 FIX (ADVOCATE-07): one panel instance per card — a field never carries its draft into another card. */}
           <customPanel.Panel key={node.id} node={node} apiKey={apiKey} />
@@ -932,18 +935,16 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
       )}
 
       {/* R18 N6: no Expand-and-save button — the toolbar runs, prices and stops Resize (stopRun → requestExpandStop); the
-          Resize panel shows progress + its own Stop in its status line. */}
-      {def.execution !== 'expand' && !importNode && !customPanel?.ownsRun && (
-      <button
-        className={`${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`}
-        disabled={isRunning}
-        onClick={() => void runNode(node.id, apiKey)}
-      >
-        {isRunning ? <Loader2 size={14} className={styles.spin} /> : <Play size={14} />}
-        {def.execution.startsWith('banana')
-          ? (node.variants.length > 0 ? 'Regenerate (stacks a new alternative)' : 'Generate')
-          : 'Apply'}
-      </button>
+          Resize panel shows progress + its own Stop in its status line.
+          R19 SPEND (P1 — one spender): the old Generate / Regenerate / Apply button is gone. A card that runs gets
+          "Run this card" = the toolbar path (runThisCard: quote, Run-again confirm, approvedUsd); a free card that only
+          writes a plan says "Plan only"; a Film (free, immediate) needs neither. */}
+      {def.execution !== 'expand' && !importNode && !customPanel?.ownsRun && node.type !== 'film' && (
+        isPlanOnly(node) ? (
+          <div className={styles.fieldHelp} data-inspector-plan-only title={PLAN_ONLY_TITLE} style={{ fontSize: 12, padding: '8px 12px' }}>
+            <b>{PLAN_ONLY}</b> — this card writes a plan for the cards after it; nothing is processed. Run selection in the toolbar writes it.
+          </div>
+        ) : cardRuns(node) ? <RunThisCardButton nodeId={node.id} apiKey={apiKey} /> : null
       )}
     </div>
   );

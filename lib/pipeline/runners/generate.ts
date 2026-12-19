@@ -24,6 +24,7 @@ import { formatUsd } from '@/lib/usage/pricing';
 import { useUserStore } from '@/stores/userStore';
 import { apiErrorFrom, clearModelFailure, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import type { AssetLayer, NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
+import { hashKey, MADE_CAP, MADE_PARAM, madeKeys, madeKeysBefore17, metaStr, onCardKeys, withMade } from '@/lib/pipeline/madeLedger';
 
 export type RunScope = 'first' | 'all';
 
@@ -58,14 +59,9 @@ export function itemsFor(plan: GeneratePlan, scope: RunScope): PlanItem[] {
 
 // ── Resume / up to date (item + batch keys) ─────────────────────────────────
 
-/** Small stable hash (FNV-1a, base 36). */
-export function hashKey(text: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  let h2 = 5381;
-  for (let i = 0; i < text.length; i += 1) h2 = (Math.imul(h2, 33) ^ text.charCodeAt(i)) | 0;
-  return `${(h >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
-}
+// R19 P5: hashKey + the made ledger live in lib/pipeline/madeLedger.ts (shared with Resize and the NB3 tools);
+// re-exported here so every existing import keeps working.
+export { hashKey };
 
 /** What one item SENDS (no run number: How many 3 → 1 keeps copy 1 of each combination = the same call). */
 function itemContent(plan: GeneratePlan, item: PlanItem): string {
@@ -178,65 +174,10 @@ export interface PendingRun {
   againUsd: number;
 }
 
-/** R16 FIX K1: the node-level ledger of made item keys (outside versions: survives undo, deletes and the 24 cap). */
-export const MADE_PARAM = '__made';
-/** Oldest keys drop first past this many (≈ 30 bytes each). */
-export const MADE_CAP = 2000;
-
-/** The card's ledger (only when it was written for THIS card: a duplicated / pasted card starts empty). */
-export function madeKeys(node: { id: string; params?: Record<string, unknown> }): string[] {
-  const raw = node.params?.[MADE_PARAM] as { of?: unknown; keys?: unknown } | undefined;
-  if (!raw || raw.of !== node.id || !Array.isArray(raw.keys)) return [];
-  return raw.keys.filter((k): k is string => typeof k === 'string');
-}
-
-/**
- * R17 FIX M3 (BRK-03/04): the ledger keys written BEFORE R17 FIX code ran on this card — the only ones an R16
- * compatibility key may match. `r17` = the first key this code added (keys are appended in order, so every key before
- * it is older); no marker = every key is older; a marker no longer in the list (cap dropped it) = none is.
- */
-export function madeKeysBefore17(node: { id: string; params?: Record<string, unknown> }): string[] {
-  const keys = madeKeys(node);
-  const mark = (node.params?.[MADE_PARAM] as { r17?: unknown } | undefined)?.r17;
-  if (typeof mark !== 'string') return keys;
-  const at = keys.indexOf(mark);
-  return at < 0 ? [] : keys.slice(0, at);
-}
-
-/** The ledger with `keys` added (same object when nothing is new). Capped by count, oldest dropped. */
-export function withMade(node: { id: string; params: Record<string, unknown> }, keys: readonly string[]): Record<string, unknown> {
-  const have = madeKeys(node);
-  const set = new Set(have);
-  const add = keys.filter((k) => typeof k === 'string' && k && !set.has(k) && (set.add(k), true));
-  if (!add.length) return node.params;
-  const all = [...have, ...add];
-  const prev = (node.params?.[MADE_PARAM] as { of?: unknown; r17?: unknown } | undefined);
-  // M3: mark where the keys made by this code start (kept once set; `__made` is out of every key).
-  const r17 = prev?.of === node.id && typeof prev.r17 === 'string' ? prev.r17 : add[0];
-  return { ...node.params, [MADE_PARAM]: { of: node.id, keys: all.length > MADE_CAP ? all.slice(all.length - MADE_CAP) : all, r17 } };
-}
+export { MADE_PARAM, MADE_CAP, madeKeys, madeKeysBefore17, withMade };
 
 /** R17 FIX M3: stamped on every version this code makes — R16 compatibility keys never match it (`meta.keyV17`). */
 export const KEY_V17_META = 'keyV17';
-
-const metaStr = (v: NodeVariant | undefined, k: string): string | undefined =>
-  typeof v?.meta?.[k] === 'string' ? (v.meta[k] as string) : undefined;
-
-const metaList = (v: NodeVariant | undefined, k: string): string[] => {
-  const raw = v?.meta?.[k];
-  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
-};
-
-/** Item keys whose picture is on the card: each kept version's own key + the `doneItems` it carries (24-cap safe). */
-function onCardKeys(variants: readonly NodeVariant[]): Set<string> {
-  const on = new Set<string>();
-  for (const v of variants) {
-    const k = metaStr(v, 'itemKey');
-    if (k) on.add(k);
-    for (const d of metaList(v, 'doneItems')) on.add(d);
-  }
-  return on;
-}
 
 /** R17 FIX M3: the same, from versions made BEFORE R17 FIX only (no `meta.keyV17`) — what the R16 call key may match. */
 function onCardKeysBefore17(variants: readonly NodeVariant[], all: Set<string>): Set<string> {

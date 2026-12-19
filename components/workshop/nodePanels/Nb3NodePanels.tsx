@@ -1,27 +1,71 @@
 // Inspector panels for the Nano Banana 3 node types + Upscale — OWNER: W7 lane `nb3nodes` (D4).
 //
-// One panel for all six types (replaces the generic form): wired source picture, the node's own
+// One panel for all six types + the W9 Edit family (replaces the generic form): wired source picture, the node's own
 // fields (from the node def, so the def stays the source of truth), the Masked Edit mask (painted
-// on the UPSTREAM picture, saved as a file on the node: params maskUrl / maskSize / maskFor),
-// a cost estimate from the SAME plan the runner executes, and Run.
+// on the UPSTREAM picture, saved as a file on the node: params maskUrl / maskSize / maskFor).
+//
+// R19 KIT (P3, NODE-AUDIT fix 6) — the shared panel kit's order (./panelKit.tsx), every section folds (per card type):
+//   1. What will be sent — OPEN: the sentence (the card face's words), the facts, the picture (+ mask) and the exact
+//      words sent to Nano Banana 3 — all from the SAME plan the runner executes. No price (R17 L1: prices are the
+//      toolbar Run / confirm).
+//   2. Picture & mask — which picture of the source is used, the painted / wired mask, wired words.
+//   3. Settings — mode chips, prompt starters, the def's fields.
+//   4. Output — the last saved file and where results go (each run adds versions on this card).
+//   5. Results — every version (kit ResultsList).
+//   Run this card — R19 P1: the toolbar path (quote + Run-again confirm), the panel's only run control.
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { Brush, Download, Loader2, Play, X } from 'lucide-react';
+import { Brush, Download, Loader2, X } from 'lucide-react';
 import type { AssetLayer, ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { maskToCanvas, pictureSize, saveMaskCanvas } from '@/lib/nb3/client';
 import {
-  MASK_PARAMS, NB3_NODE_TYPES, estimatePlanUsd, maskStatus, perceiveMaps, planNb3Node, upscaleTarget,
+  MASK_PARAMS, NB3_NODE_TYPES, maskStatus, perceiveMaps, planNb3Node, upscaleTarget,
 } from '@/lib/nb3/nodeOps';
 import { EDIT_PRESETS } from '@/lib/nb3/presets';
+import * as editModes from '@/lib/nb3/editModes';
 import { MODE_PARAMS, fieldLabel, fieldPlaceholder, fieldVisible, legacyColorGradePrompt, modeOf } from '@/lib/nb3/editModes';
-import { formatUsd } from '@/lib/usage/pricing';
 import { pictureUse, pictureUseText } from '@/lib/pipeline/generatePlan';
+import { lastSaved, versionRows } from '@/lib/pipeline/versionInfo';
+import { PROJECT_PLACE } from '@/components/layout/explorerReveal';
 import { activeVariantOf } from '../LayerSystem';
 import { Nb3MaskPainter } from '../Nb3MaskPainter';
 import wf from '../WorkshopFlow.module.css';
 import styles from '../Nb3Panel.module.css';
 import { registerNodePanel, type NodePanelProps } from './registry';
+import { OutputLine, PanelSection, ResultsList, RunThisCardButton, WhatWillBeMade, resultsSectionSummary, subscribePanelField, currentPanelField } from './panelKit';
+import kit from './panelKit.module.css';
+
+/** R19 KIT: the NB3 panel's sections, in order; `defaultOpen` = before the user folds one (remembered per card type). */
+export const NB3_SECTIONS = [
+  { key: 'sent', title: 'What will be sent', defaultOpen: true },
+  { key: 'inputs', title: 'Picture & mask', defaultOpen: true },
+  { key: 'settings', title: 'Settings', defaultOpen: true },
+  { key: 'output', title: 'Output', defaultOpen: false },
+  { key: 'results', title: 'Results', defaultOpen: false },
+] as const;
+export type Nb3SectionKey = typeof NB3_SECTIONS[number]['key'];
+/** The section a card-face word / field request opens (pure): the picture + mask live in Inputs, the rest in Settings. */
+export const nb3SectionOf = (field: string): Nb3SectionKey | undefined =>
+  !field ? undefined : field === 'image' || field === 'mask' || field === 'picture' ? 'inputs' : field === 'results' ? 'results' : 'settings';
+
+/**
+ * The sentence + facts of the card face (lane FACE `editSentence` / `editFacts` in lib/nb3/editModes.ts), read
+ * duck-typed so the panel works before and after FACE lands; falls back to the card's title.
+ */
+type SentenceApi = {
+  editSentence?: (type: string, params: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+  editSentenceText?: (s: unknown) => string;
+  editFacts?: (type: string, params: Record<string, unknown>, ctx: Record<string, unknown>) => string;
+};
+export function nb3Sentence(type: string, params: Record<string, unknown>, ctx: { wired: number; masked: boolean; wiredText: boolean }, title: string): { sentence: string; facts: string } {
+  const api = editModes as unknown as SentenceApi;
+  let sentence = '';
+  let facts = '';
+  try { sentence = api.editSentence && api.editSentenceText ? api.editSentenceText(api.editSentence(type, params, ctx)) : ''; } catch { sentence = ''; }
+  try { facts = api.editFacts ? api.editFacts(type, params, ctx) : ''; } catch { facts = ''; }
+  return { sentence: sentence || title, facts };
+}
 
 const NO_LAYERS: AssetLayer[] = [];
 
@@ -153,7 +197,6 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const edges = usePipelineStore((s) => s.edges);
   const nodes = usePipelineStore((s) => s.nodes);
   const setParam = usePipelineStore((s) => s.setParam);
-  const runNode = usePipelineStore((s) => s.runNode);
   const params = node.params ?? {};
   const isRunning = node.status === 'running';
 
@@ -195,7 +238,6 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
     }),
     [node.type, params, srcImage, hasMask, wiredPrompt, dims?.w, dims?.h, wiredPalette],
   );
-  const usd = estimatePlanUsd(plan);
   const staleBlock = node.type === 'nb3-edit' && params.onlyMasked !== false && !wiredMask && mStatus === 'stale';
 
   if (!def) return null;
@@ -233,107 +275,137 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const main = fields.filter((p) => p.section !== 'Render' && p.section !== 'Brand' && p.section !== 'Mode')
     .map((p) => ({ ...p, label: fieldLabel(node.type, p.id, params, p.label), placeholder: fieldPlaceholder(node.type, p.id, params, p.placeholder) }));
   const mode = modeOf(node.type, params);
-  const sentPrompt = plan.ok && plan.calls.length === 1 && plan.calls[0].op.kind === 'edit' && (plan.calls[0].mode || !['nb3-edit'].includes(node.type))
-    ? plan.calls[0].op.prompt : undefined;
   const brand = fields.filter((p) => p.section === 'Brand');
   const render = fields.filter((p) => p.section === 'Render');
   const outputs = plan.ok ? plan.calls.reduce((s, c) => s + c.outputs, 0) : 0;
   const activeSvg = activeVariantOf(node)?.meta?.svg;
-  const blocked = isRunning || busy || !apiKey || !plan.ok || staleBlock;
+
+  const rows = versionRows(node);
+  const last = lastSaved(rows);
+  const words = nb3Sentence(node.type, params, { wired: srcImage ? 1 : 0, masked: wiredMask, wiredText: !!wiredPrompt }, def.title);
+  const sentPrompts = plan.ok
+    ? plan.calls.map((c) => (c.op as { prompt?: string }).prompt ?? '').filter((x) => x.trim())
+    : [];
+  const calls = plan.ok ? plan.calls.length : 0;
+  // Panel-only blocks; everything the toolbar quote knows (no key, no picture, price, Run again) is SPEND's button line 2.
+  const why = staleBlock ? 'The mask is for a different picture — repaint it or clear it first'
+    : busy ? 'Saving the mask…' : undefined;
+  const reveal = { nodeId: node.id, subscribe: subscribePanelField, current: currentPanelField, sectionOf: nb3SectionOf };
+  const section = (key: Nb3SectionKey) => {
+    const d = NB3_SECTIONS.find((x) => x.key === key)!;
+    return { type: node.type, k: key, title: d.title, defaultOpen: d.defaultOpen, typeWord: def.title, reveal, attrs: { root: { 'data-nb3-section': key } } };
+  };
+  const modeLabel = mode ? (MODE_PARAMS[node.type]?.values ?? []).find((v) => v.value === mode)?.label : undefined;
 
   return (
-    <div className={styles.nodePanel} data-nb3-node={node.type} data-edit-node={node.type} {...(mode ? { 'data-mode': mode } : {})}>
-      <div className={wf.nodeSubtitle} style={{ whiteSpace: 'normal' }}>{def.subtitle} · runs on gemini-nano-banana-3 with your Google key</div>
+    <div className={`${styles.nodePanel} ${kit.panel}`} data-nb3-node={node.type} data-edit-node={node.type} {...(mode ? { 'data-mode': mode } : {})}>
+      {isRunning && <div className={styles.note} role="status" data-nb3-status="running"><Loader2 size={12} className={wf.spin} aria-hidden /> Nano Banana 3 is working… (Stop is on the toolbar)</div>}
+      {node.status === 'error' && node.error && !isRunning && <div className={wf.errorText} role="alert" data-nb3-error>{node.error}</div>}
 
-      <div className={styles.nodeSource} data-nb3-source>
-        <div className={styles.nodeThumb}>
-          {srcImage ? <img src={srcImage} alt={`Source: ${srcNode?.title ?? ''}`} /> : null}
-          {srcImage && node.type === 'nb3-edit' && maskUrl && mStatus === 'ok' && <img className={styles.maskOverlay} src={maskUrl} alt="" />}
-        </div>
-        <div className={styles.nodeFrom}>
-          {srcImage
-            ? <><span>from: <b>{srcNode?.title}</b></span><small>{srcVariant?.label}{dims ? ` · ${dims.w}×${dims.h}` : ''}</small></>
-            : <span>{node.type === 'nb3-svg' && params.usePicture === false ? 'No picture needed: the SVG is drawn from the prompt.' : 'Wire a picture into the Image input (drag from any picture output).'}</span>}
-        </div>
-      </div>
-      <PictureUseChip nodeId={node.id} />
-
-      {node.type === 'nb3-edit' && (
-        <div className={wf.field} data-nb3-mask={mStatus}>
-          <span className={wf.fieldLabel}>Mask</span>
-          <div className={styles.maskRow}>
-            <button type="button" className={styles.chip} disabled={!srcImage || busy} onClick={() => void openPainter()} data-nb3-paint>
-              {busy ? <Loader2 size={12} className={wf.spin} /> : <Brush size={12} />} {maskUrl && mStatus === 'ok' ? 'Edit mask' : 'Paint mask'}
-            </button>
-            {maskUrl && (
-              <button type="button" className={styles.chip} onClick={clearMask} title="Forget the painted mask" aria-label="Clear the painted mask" data-nb3-clear-mask>
-                <X size={12} /> Clear
-              </button>
-            )}
+      {/* 1. What will be sent — the words, the picture and the mask, before anything is spent. */}
+      <PanelSection {...section('sent')} count={calls > 1 ? `${calls} calls` : undefined}>
+        <WhatWillBeMade hook="nb3" sentence={words.sentence} tail={<>with <b>Nano Banana 3</b></>}
+          facts={plan.ok
+            ? [{ key: 'facts', node: words.facts || `${calls} call${calls === 1 ? '' : 's'} · ${outputs} picture${outputs === 1 ? '' : 's'}` }]
+            : []}>
+          {!plan.ok && <div className={styles.note} role="status" data-nb3-plan-error>{plan.error}</div>}
+          <div className={styles.nodeSource} data-nb3-source>
+            <div className={styles.nodeThumb}>
+              {srcImage ? <img src={srcImage} alt={`Source: ${srcNode?.title ?? ''}`} /> : null}
+              {srcImage && node.type === 'nb3-edit' && maskUrl && mStatus === 'ok' && <img className={styles.maskOverlay} src={maskUrl} alt="" />}
+            </div>
+            <div className={styles.nodeFrom}>
+              {srcImage
+                ? <><span>from: <b>{srcNode?.title}</b></span><small>{srcVariant?.label}{dims ? ` · ${dims.w}×${dims.h}` : ''}</small></>
+                : <span>{node.type === 'nb3-svg' && params.usePicture === false ? 'No picture needed: the SVG is drawn from the prompt.' : 'Wire a picture into the Image input (drag from any picture output).'}</span>}
+            </div>
           </div>
-          {staleBlock
-            ? <div className={styles.warn} role="status">Mask is for a different picture — repaint it or clear it. Run is disabled so nothing is spent on a wrong mask.</div>
-            : <small className={styles.note}>
-                {wiredMask ? 'Using the wired Mask input (it wins over a painted mask). '
-                  : mStatus === 'ok' ? 'Painted mask saved on this node — unpainted pixels stay exactly as they are. '
-                  : 'No mask: paint one, or the prompt alone decides what changes. '}
-              </small>}
-        </div>
-      )}
-
-      {modeParams.map((p) => <ModeChips key={p.id} type={node.type} p={p} params={params} onChange={(v) => set(p.id, v)} />)}
-
-      {node.type === 'nb3-edit' && mode === 'edit' && (
-        <div className={styles.presets} aria-label="Prompt starters">
-          {EDIT_PRESETS.map((p) => (
-            <button key={p.label} type="button" className={styles.chip} onClick={() => set('prompt', p.text)}>{p.label}</button>
+          {sentPrompts.map((text, i) => (
+            <div key={i} data-edit-prompt>
+              <div className={kit.sentLabel}>Prompt sent to Banana 3{sentPrompts.length > 1 ? ` · call ${i + 1} of ${sentPrompts.length}` : ''}</div>
+              <pre className={kit.sent} data-nb3-sent-prompt>{text}</pre>
+            </div>
           ))}
-        </div>
-      )}
+        </WhatWillBeMade>
+      </PanelSection>
 
-      {main.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}
-      {wiredPrompt && <small className={styles.note}>Wired text is added to the prompt.</small>}
-      {brand.length > 0 && <div>{brand.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}</div>}
-      {render.length > 0 && (
-        <div className={styles.optionsRow}>
-          {render.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}
-        </div>
-      )}
-      {node.type === 'upscale' && upscaleTarget(params) === '8K' && <small className={styles.note}>8K needs a 2K-or-larger picture: upscale to 2K first if this one is smaller.</small>}
-      {node.type === 'upscale' && params.target === undefined && params.factor !== undefined && (
-        <small className={styles.note}>Saved before Banana 3: the old ×{String(params.factor)} factor now means {upscaleTarget(params)}.</small>
-      )}
-      {node.type === 'nb3-edit' && hasMask && params.onlyMasked !== false && (params.size === '4K' || params.size === '8K') && (
-        <small className={styles.note}>Masked edits run at 2K (the API&apos;s limit for hard masks).</small>
-      )}
+      {/* 2. Picture & mask */}
+      <PanelSection {...section('inputs')} summary={srcImage ? `${srcNode?.title ?? 'picture'}${node.type === 'nb3-edit' ? ` · mask ${wiredMask ? 'wired' : mStatus === 'ok' ? 'painted' : mStatus === 'stale' ? 'for another picture' : 'none'}` : ''}` : 'no picture wired'}>
+        {srcImage
+          ? <small className={styles.note} data-nb3-input-line>Picture: <b>{srcNode?.title}</b>{srcVariant?.label ? ` · ${srcVariant.label}` : ''}{dims ? ` · ${dims.w} × ${dims.h}` : ''} (wired into Image)</small>
+          : <small className={styles.note} data-nb3-input-line>{node.type === 'nb3-svg' && params.usePicture === false ? 'No picture needed.' : 'No picture yet: drag a picture output onto the Image input.'}</small>}
+        <PictureUseChip nodeId={node.id} />
+        {node.type === 'nb3-edit' && (
+          <div className={wf.field} data-nb3-mask={mStatus}>
+            <span className={wf.fieldLabel}>Mask</span>
+            <div className={styles.maskRow}>
+              <button type="button" className={styles.chip} aria-disabled={!srcImage || busy || undefined} onClick={() => { if (srcImage && !busy) void openPainter(); }} data-nb3-paint
+                title={!srcImage ? 'Wire a picture first' : undefined}>
+                {busy ? <Loader2 size={12} className={wf.spin} /> : <Brush size={12} />} {maskUrl && mStatus === 'ok' ? 'Edit mask' : 'Paint mask'}
+              </button>
+              {maskUrl && (
+                <button type="button" className={styles.chip} onClick={clearMask} title="Forget the painted mask" aria-label="Clear the painted mask" data-nb3-clear-mask>
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+            {staleBlock
+              ? <div className={styles.warn} role="status">Mask is for a different picture — repaint it or clear it. Run this card waits so nothing is spent on a wrong mask.</div>
+              : <small className={styles.note}>
+                  {wiredMask ? 'Using the wired Mask input (it wins over a painted mask). '
+                    : mStatus === 'ok' ? 'Painted mask saved on this node — unpainted pixels stay exactly as they are. '
+                    : 'No mask: paint one, or the prompt alone decides what changes. '}
+                </small>}
+          </div>
+        )}
+        {wiredPrompt && <small className={styles.note} data-nb3-wired-text>Wired text is added to the prompt.</small>}
+      </PanelSection>
 
-      {sentPrompt && (
-        <details className={styles.note} data-edit-prompt>
-          <summary>Prompt sent to Banana 3</summary>
-          <p style={{ whiteSpace: 'pre-wrap', margin: '4px 0 0' }}>{sentPrompt}</p>
-        </details>
-      )}
+      {/* 3. Settings */}
+      <PanelSection {...section('settings')} summary={modeLabel}>
+        {modeParams.map((p) => <ModeChips key={p.id} type={node.type} p={p} params={params} onChange={(v) => set(p.id, v)} />)}
 
-      {plan.ok
-        ? <div className={styles.estimate} data-nb3-estimate>Estimate ≈ <b>{formatUsd(usd)}</b> · {plan.calls.length} call{plan.calls.length > 1 ? 's' : ''} · {outputs} image{outputs > 1 ? 's' : ''}</div>
-        : <div className={styles.note} role="status" data-nb3-plan-error>{plan.error}</div>}
+        {node.type === 'nb3-edit' && mode === 'edit' && (
+          <div className={styles.presets} aria-label="Prompt starters">
+            {EDIT_PRESETS.map((p) => (
+              <button key={p.label} type="button" className={styles.chip} onClick={() => set('prompt', p.text)}>{p.label}</button>
+            ))}
+          </div>
+        )}
 
-      <button
-        type="button"
-        className={`${wf.tbtn} ${wf.runBtn} ${wf.inspectorRun}`}
-        disabled={blocked}
-        data-nb3-run
-        title={apiKey ? 'Run on Nano Banana 3 — results stack as new versions on this node' : 'Add your Google API key in Settings first'}
-        onClick={() => void runNode(node.id, apiKey)}
-      >
-        {isRunning ? <Loader2 size={14} className={wf.spin} /> : <Play size={14} />}
-        {isRunning ? 'Nano Banana 3 is working…' : `Run ${def.title}${apiKey ? (plan.ok ? ` · ≈ ${formatUsd(usd)}` : '') : ' (needs API key)'}`}
-      </button>
+        {main.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}
+        {brand.length > 0 && <div>{brand.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}</div>}
+        {render.length > 0 && (
+          <div className={styles.optionsRow}>
+            {render.map((p) => <Field key={p.id} p={p} value={valueOf(p)} onChange={(v) => set(p.id, v)} />)}
+          </div>
+        )}
+        {node.type === 'upscale' && upscaleTarget(params) === '8K' && <small className={styles.note}>8K needs a 2K-or-larger picture: upscale to 2K first if this one is smaller.</small>}
+        {node.type === 'upscale' && params.target === undefined && params.factor !== undefined && (
+          <small className={styles.note}>Saved before Banana 3: the old ×{String(params.factor)} factor now means {upscaleTarget(params)}.</small>
+        )}
+        {node.type === 'nb3-edit' && hasMask && params.onlyMasked !== false && (params.size === '4K' || params.size === '8K') && (
+          <small className={styles.note}>Masked edits run at 2K (the API&apos;s limit for hard masks).</small>
+        )}
+      </PanelSection>
+
+      {/* 4. Output — results are versions of this card; files are named by the app (nb3-…) in the project folder. */}
+      <PanelSection {...section('output')} summary={last ? `${PROJECT_PLACE} · last ${last.name}` : `${PROJECT_PLACE} · no file yet`}>
+        <OutputLine hook="nb3" last={last} where={PROJECT_PLACE}
+          nextText={<>{last ? 'each' : 'Each'} run adds {outputs > 1 ? `${outputs} pictures` : 'a picture'} as new versions on this card</>} />
+        {typeof activeSvg === 'string' && (
+          <a className={styles.chip} href={activeSvg} download target="_blank" rel="noreferrer"><Download size={12} /> Download layered SVG</a>
+        )}
+      </PanelSection>
+
+      {/* 5. Results */}
+      <PanelSection {...section('results')} count={rows.length ? String(rows.length) : undefined} summary={resultsSectionSummary(rows)}>
+        <ResultsList node={node} hook="nb3" />
+      </PanelSection>
+
+      {/* R19 P1: the toolbar path — price + confirm come from the toolbar, never a second spender here. */}
+      <RunThisCardButton nodeId={node.id} apiKey={apiKey} why={why} running={isRunning} attrs={{ 'data-nb3-run': true }} />
       {localError && <div className={wf.errorText}>{localError}</div>}
-      {node.status === 'error' && node.error && <div className={wf.errorText} role="alert">{node.error}</div>}
-      {typeof activeSvg === 'string' && (
-        <a className={styles.chip} href={activeSvg} download target="_blank" rel="noreferrer"><Download size={12} /> Download layered SVG</a>
-      )}
 
       {painting && srcImage && (
         <Nb3MaskPainter

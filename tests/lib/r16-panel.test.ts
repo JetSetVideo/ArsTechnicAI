@@ -125,7 +125,7 @@ describe('panel source gates (H3/H4/H5, GN-7 order, A11Y-02/11)', () => {
   it('order (R17 L8): Make → model chip → What will be sent → Inputs → Model & picture → Output (format, name, Save to) → Results', () => {
     const at = (needle: string) => { const i = panel.indexOf(needle, panel.indexOf('return (\n    <div ref={rootRef}')); expect(i, needle).toBeGreaterThan(0); return i; };
     const order = ['aria-label="Make"', '<ModelChip', 'k="sent"', 'k="inputs"', 'k="model"', 'id="aspectRatio"', 'id="imageSize"',
-      'id="variantCount"', 'k="output"', 'data-gen-out ', 'id="format"', 'id="nameTemplate"', 'id="saveTo"', 'k="results"'];
+      'id="variantCount"', 'k="output"', /* R19 KIT: the output line is the kit's OutputBlock line (data-gen-out via hook 'gen') */ '<OutputBlock', "hook: 'gen'", 'id="format"', 'id="nameTemplate"', 'id="saveTo"', 'k="results"'];
     const pos = order.map(at);
     expect([...pos].sort((a, b) => a - b)).toEqual(pos);
   });

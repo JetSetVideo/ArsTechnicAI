@@ -27,6 +27,8 @@ import { sketchNodeDefs } from '@/lib/pipeline/nodes/sketch';
 import { annotateNodeDefs } from '@/lib/pipeline/nodes/annotate';
 import { generateNodeDefs } from '@/lib/pipeline/nodes/generate';
 import { filmNodeDefs } from '@/lib/pipeline/nodes/film';
+// R19 P6: the hand Cut node (free, pixel for pixel) — CUT-ENGINE owns the file, CATALOG merges it.
+import { cutNodeDefs } from '@/lib/pipeline/nodes/cut';
 
 const opts = (...values: [string, string][]): ParamOption[] =>
   values.map(([value, label]) => ({ value, label }));
@@ -226,10 +228,9 @@ const LANGUAGES = opts(
 
 // ── Shared param fragments ───────────────────────────────────────────────────
 
-const seedParam: ParamDef = {
-  id: 'seed', label: 'Seed', widget: 'seed', section: 'Generation',
-  default: -1, help: '-1 = random each run; fix it to reproduce a result',
-};
+// R19 CATALOG (P2, audit M6): no Seed field. The picture route never sends a seed, so the field promised a
+// reproducible result it could not give. Cards saved with `params.seed` keep it untouched (their fingerprint and run
+// key hash the stored params, never the def), it is still never sent, and new cards simply have no seed.
 
 const imageSizeParam: ParamDef = {
   id: 'imageSize', label: 'Output quality', widget: 'select', section: 'Generation',
@@ -318,7 +319,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -556,7 +557,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { ...styleParams[0], label: 'Art style (if no Style DNA)', help: 'Used only when no Style DNA is wired into Style — the panel above shows the style that is sent.' },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -599,7 +600,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Place', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -623,7 +624,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '1:1' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -692,7 +693,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Shot', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -751,7 +752,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'extra', label: 'Extra direction', widget: 'textarea', section: 'Sketch', promptable: true },
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -782,7 +783,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -809,7 +810,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'instruction', label: 'Instruction', widget: 'textarea', section: 'Edit', placeholder: 'Turn the red coat into deep navy…', promptable: true },
       { id: 'strength', label: 'Edit strength', widget: 'slider', section: 'Edit', default: 0.7, min: 0.1, max: 1, step: 0.05 },
       { id: 'preserveIdentity', label: 'Preserve identity', widget: 'toggle', section: 'Edit', default: true },
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -870,13 +871,15 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'image-to-video': {
     type: 'image-to-video', stage: 'motion',
-    title: 'Animate Image', subtitle: 'Image → motion clip', icon: 'play',
+    // R19 CATALOG (P2): it asks the image model for ONE moved still — never a clip. Port id stays 'video' so saved
+    // wires keep their end; its type is now a picture (old wires: lib/pipeline/nodes/honestOutputs.ts).
+    title: 'Animate Image (still)', subtitle: 'One still of the next moment — no video', icon: 'play',
     execution: 'banana-image-edit',
     inputs: [
       { id: 'image', label: 'Image', type: 'image' },
       { id: 'endImage', label: 'End frame', type: 'image', optional: true },
     ],
-    outputs: [{ id: 'video', label: 'Clip', type: 'video' }],
+    outputs: [{ id: 'video', label: 'Still', type: 'image' }],
     promptTemplate: 'Animate this frame: {motionPrompt}. Camera: {cameraMove} at {moveSpeed} speed. Subject motion: {subjectMotion}. Ambient motion: {ambient}. Duration {duration}s, {fps} fps. Loop: {loop}.',
     params: [
       { id: 'motionPrompt', label: 'Motion description', widget: 'textarea', section: 'Motion', placeholder: 'Her scarf lifts in the wind as the camera pushes in…', promptable: true },
@@ -890,7 +893,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       { id: 'duration', label: 'Duration (s)', widget: 'slider', section: 'Timing', default: 5, min: 2, max: 10, step: 1, promptable: true },
       { id: 'fps', label: 'FPS', widget: 'select', section: 'Timing', default: '24', options: opts(['24', '24'], ['25', '25'], ['30', '30'], ['60', '60']), promptable: true },
       { id: 'loop', label: 'Seamless loop', widget: 'toggle', section: 'Timing', default: false, promptable: true },
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -983,10 +986,11 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'music-gen': {
     type: 'music-gen', stage: 'audio',
-    title: 'Music', subtitle: 'Score & songs brief', icon: 'music',
+    // R19 CATALOG (P2): the text model writes a brief — no audio. Port id stays 'audio' (saved wires keep their end).
+    title: 'Music brief', subtitle: 'Writes a music brief — no audio', icon: 'music',
     execution: 'banana-text',
     inputs: [{ id: 'script', label: 'Script / mood', type: 'script', optional: true }],
-    outputs: [{ id: 'audio', label: 'Music', type: 'audio' }],
+    outputs: [{ id: 'audio', label: 'Music brief', type: 'text' }],
     promptTemplate: 'Write a detailed music generation brief: {genre} at {bpm} BPM in {key}. Mood: {mood}. Instrumentation: {instruments}. Structure: {structure}. Duration {duration}s. Reference feel: {reference}. Describe intro/build/peak/outro with timestamps. [[Story / mood: {__input_script|4000}]]',
     params: [
       { id: 'genre', label: 'Genre', widget: 'select', section: 'Music', options: MUSIC_GENRES, default: 'orchestral', promptable: true },
@@ -1005,10 +1009,11 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 
   'sfx-gen': {
     type: 'sfx-gen', stage: 'audio',
-    title: 'SFX & Ambience', subtitle: 'Sound design brief', icon: 'waves',
+    // R19 CATALOG (P2): the text model writes a cue list — no audio. Port id stays 'audio' (saved wires keep their end).
+    title: 'SFX & Ambience brief', subtitle: 'Writes a sound cue list — no audio', icon: 'waves',
     execution: 'banana-text',
     inputs: [{ id: 'shotlist', label: 'Shot list', type: 'shotlist', optional: true }],
-    outputs: [{ id: 'audio', label: 'SFX', type: 'audio' }],
+    outputs: [{ id: 'audio', label: 'Sound cues', type: 'text' }],
     promptTemplate: 'Design a sound-effects cue list for: {description}. Category: {category}. Perspective: {perspective}. Intensity {intensity}. Return JSON [{"cue","description","durationSeconds","layer"}]. [[Shots: {__input_shotlist}]]',
     params: [
       { id: 'description', label: 'What we hear', widget: 'textarea', section: 'SFX', promptable: true },
@@ -1211,7 +1216,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
       ...styleParams,
       { id: 'aspectRatio', label: 'Aspect ratio', widget: 'aspect', section: 'Generation', options: ASPECT_RATIOS, default: '16:9' },
       imageSizeParam,
-      seedParam, variantCountParam,
+      variantCountParam,
     ],
   },
 
@@ -1242,7 +1247,7 @@ export const PIPELINE_NODE_DEFS: Record<string, PipelineNodeDef> = {
 export const W10_VISUAL_NODES = ['import', 'prompt', 'sketch', 'annotate', 'generate'] as const;
 
 const NODE_KIT: NodeKit = {
-  opts, seedParam, variantCountParam, ASPECT_RATIOS, ART_STYLES, CAMERA_SHOTS, CAMERA_ANGLES,
+  opts, variantCountParam, ASPECT_RATIOS, ART_STYLES, CAMERA_SHOTS, CAMERA_ANGLES,
   LIGHTING, MOODS, TIME_OF_DAY, WEATHER,
 };
 {
@@ -1254,6 +1259,7 @@ const NODE_KIT: NodeKit = {
     ...importNodeDefs(NODE_KIT), ...promptNodeDefs(NODE_KIT), ...sketchNodeDefs(NODE_KIT), ...annotateNodeDefs(NODE_KIT),
     ...generateNodeDefs(NODE_KIT),
     ...filmNodeDefs(NODE_KIT),
+    ...cutNodeDefs(NODE_KIT),
   };
   const ordered: Record<string, PipelineNodeDef> = {};
   // W9: the 12 picture-edit nodes sit together, in family order, where Color Grade was
@@ -1267,6 +1273,8 @@ const NODE_KIT: NodeKit = {
     }
     if (key === 'color-grade') {
       if (external['image-expand']) ordered['image-expand'] = external['image-expand'];
+      // R19 P6: Cut sits after Resize (the other free, by-hand picture step), before the 12 AI edit tools.
+      if (external.cut) ordered.cut = external.cut;
       for (const k of PICTURE_EDIT_FAMILY) if (all[k]) ordered[k] = all[k];
     }
     // R13: Film opens Assembly, where Sequence (now legacy) was.

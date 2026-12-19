@@ -156,13 +156,14 @@ describe('Light Room presets + lighting matrix (CB-10)', () => {
     const run = makeLightRoomRunner({ callNb3, toDataUrl, measure: async () => ({ w: 8, h: 8 }), renderGuide: async () => { throw new Error('no guide'); } });
     const inputs = [input(c, 'character')];
     const first = ctxFor({ id: 'lr', type: 'light-room', params }, [SRC], inputs);
-    await expect(run(first.ctx)).rejects.toThrow(/2 set-ups × 1 look = 2 relights — confirm the quote with Relight in the Light Room panel first\. Nothing was sent\./);
+    // R19 INTEGRATE (SPEND P-HUB): the refusal points at the toolbar (Run this card), no longer at the panel's own confirm.
+    await expect(run(first.ctx)).rejects.toThrow(/2 set-ups × 1 look = 2 relights — run it from the toolbar \(Run this card\) — it asks first\. Nothing was sent\./);
     expect(callNb3).not.toHaveBeenCalled();
     expect(toDataUrl).not.toHaveBeenCalled();
 
     // A different plan's approval does not count.
     approveLightMatrix('lr', lightMatrixPlan({ ...params, lightPresets: ['overcast'] }, inputs, true));
-    await expect(run(ctxFor({ id: 'lr', type: 'light-room', params }, [SRC], inputs).ctx)).rejects.toThrow(/confirm the quote/);
+    await expect(run(ctxFor({ id: 'lr', type: 'light-room', params }, [SRC], inputs).ctx)).rejects.toThrow(/it asks first/);
     expect(callNb3).not.toHaveBeenCalled();
 
     approveLightMatrix('lr', lightMatrixPlan(params, inputs, true));
@@ -179,7 +180,7 @@ describe('Light Room presets + lighting matrix (CB-10)', () => {
     expect(ok.versions[0].meta).toMatchObject({ mode: 'matrix', preset: 'overcast', look: 'look-b', board: 'lighting', character: 'c' });
 
     // Consumed once: the next run needs a new confirmation.
-    await expect(run(ctxFor({ id: 'lr', type: 'light-room', params }, [SRC], inputs).ctx)).rejects.toThrow(/confirm the quote/);
+    await expect(run(ctxFor({ id: 'lr', type: 'light-room', params }, [SRC], inputs).ctx)).rejects.toThrow(/it asks first/);
     expect(callNb3).toHaveBeenCalledTimes(2);
   });
 
@@ -187,7 +188,9 @@ describe('Light Room presets + lighting matrix (CB-10)', () => {
     const c = matrixChar();
     const lr = node('lr', 'light-room', [], { params: { lightPresets: ['overcast', 'rim'], matrixLooks: ['look-a', 'look-b'] } });
     const edges = [edge('c', 'lr', 'character', 'character', 'character'), edge('src', 'lr', 'image', 'image')];
-    expect(lightMatrixBlocker(lr, [c, lr], edges)).toMatch(/^Lighting matrix: 1 set-up × 2 looks = 2 relights · ≈ \$0\.\d\d — Relight it from the Light Room panel \(one confirm\)\.$/);
+    // R19 INTEGRATE (SPEND P1 / P-HUB): a >1 matrix is no longer "set up first" — the toolbar prices + confirms it
+    // (runAll approves it, r14-integration / r19-spend); only its real blockers remain.
+    expect(lightMatrixBlocker(lr, [c, lr], edges)).toBeUndefined();
     expect(lightMatrixBlocker({ ...lr, params: { lightPresets: ['overcast'] } }, [lr], edges.slice(1))).toBeUndefined();
     expect(lightMatrixBlocker({ ...lr, params: {} }, [lr], [])).toBeUndefined();
   });

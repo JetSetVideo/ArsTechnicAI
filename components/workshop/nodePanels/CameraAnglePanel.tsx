@@ -3,7 +3,8 @@
 // angle list (≤ 8, saved in node.params.angles), scene fields, render options, the prompt
 // for the selected angle, and the Generate button with its cost estimate.
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Loader2, Play, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Loader2, Square, X } from 'lucide-react';
+import { RunThisCardButton } from '../flow/RunTargetButton';
 import { registerNodePanel, type NodePanelProps } from './registry';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { activeVariantOf } from '../LayerSystem';
@@ -48,7 +49,6 @@ function NumField({ label, value, min, max, step, unit, onChange, id }: {
 
 export const CameraAnglePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const setParam = usePipelineStore((s) => s.setParam);
-  const runNode = usePipelineStore((s) => s.runNode);
   const edges = usePipelineStore((s) => s.edges);
   const nodes = usePipelineStore((s) => s.nodes);
   const p = node.params;
@@ -100,7 +100,6 @@ export const CameraAnglePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => 
     ? `rotateY(${Math.max(-70, Math.min(70, -wrapYaw(selected.yaw) * (Math.abs(wrapYaw(selected.yaw)) > 90 ? 0.25 : 0.75)))}deg) rotateX(${selected.pitch * 0.8}deg) rotateZ(${-selected.roll}deg) scale(${Math.max(0.45, Math.min(1.6, 1 / Math.sqrt(selected.distance)))})`
     : 'none';
 
-  const canRun = !!sourcePicture && shots.length > 0 && !isRunning;
 
   return (
     <div className={styles.panel} data-camera-panel>
@@ -250,12 +249,10 @@ export const CameraAnglePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => 
             <Square size={11} />
           </button>
         ) : (
-          <button type="button" className={styles.runBtn} data-camera-generate disabled={!canRun || !apiKey}
-            onClick={() => void runNode(node.id, apiKey)}
-            title={!sourcePicture ? 'Wire a picture into Image first' : 'Each angle is one Nano Banana 3 call (a new version of this node)'}>
-            <Play size={13} />
-            {shots.length === 0 ? 'Add an angle to generate' : `Generate ${shots.length} angle${shots.length === 1 ? '' : 's'} · ≈ ${formatUsd(usd)}`}
-          </button>
+          // R19 SPEND (P1): "Run this card" = the toolbar path (quote, Run-again confirm, approvedUsd) — never runNode.
+          shots.length === 0
+            ? <span className={styles.estimate} data-camera-generate-empty>Add an angle to make it</span>
+            : <RunThisCardButton nodeId={node.id} apiKey={apiKey} />
         )}
         {shots.length > 0 && (
           <div className={styles.estimate} data-camera-estimate>

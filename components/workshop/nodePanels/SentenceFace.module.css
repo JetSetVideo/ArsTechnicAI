@@ -1,0 +1,171 @@
+/* R19 lane FACE — the sentence face (12 picture-edit tools; reusable by Cut and later faces). Same surface + type scale
+   as the Generate/Resize faces: text ≥ 11 px at 100 %, colours ≥ 4.5:1 on rgb(19,17,33), targets ≥ 24 px tall. */
+
+.face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgb(19, 17, 33);
+  color: #e6e6f2;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  pointer-events: none;
+}
+
+.band {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px 6px 7px;
+  background: rgb(19, 17, 33);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  pointer-events: auto;
+  min-width: 0;
+}
+
+.sentence { margin: 0; display: block; min-width: 0; line-height: 28px; }
+.sentence > * { vertical-align: middle; }
+/* the versions badge sits in the top-right corner: room on line 1 only */
+.badgeRoom { float: right; width: 112px; height: 28px; margin: 0 0 0 4px; }
+.group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; }
+.lead { color: #c4c4d6; font-weight: 600; }
+
+.word {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: none;
+  border-bottom: 1px dotted rgba(230, 230, 242, 0.55);
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #f1f1fa;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.word:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.word:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.verb { color: #fff; font-weight: 700; font-size: 12px; }
+.wordDim { color: #b3b3c9; font-weight: 500; border-bottom-color: rgba(179, 179, 201, 0.5); }
+
+/* read-only model chip: the ModelChip look without the chevron/menu */
+.modelFixed { cursor: default; min-height: 28px; border-bottom-style: solid; border-bottom-color: rgba(230, 230, 242, 0.25); }
+.modelFixed:hover { background: transparent; }
+.modelFixed:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+.spin { color: #c4c4d6; animation: sfSpin 1s linear infinite; }
+@keyframes sfSpin { to { transform: rotate(360deg); } }
+
+.failed { margin: 0; display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+.failedText {
+  margin: 0;
+  color: #fcd0d0;
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fixes { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.fix,
+.detailsBtn {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fix { border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.07); color: #f1f1fa; }
+.fix:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.detailsBtn { border: none; background: transparent; color: #c4c4d6; text-decoration: underline dotted; }
+.detailsBtn:hover { color: #fff; }
+.fix:focus-visible,
+.detailsBtn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.details {
+  margin: 0;
+  max-height: 46px;
+  overflow: auto;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #0c0b16;
+  color: #d6d6e6;
+  font: 11px/1.3 Menlo, ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.stage { position: relative; width: 100%; height: 100%; min-height: 0; container-type: size; }
+/* a picture band under ~90 px: the caption would cover the whole picture — the dimmed look + alt text say "before" */
+@container (max-height: 90px) { .beforeTag { display: none; } }
+.picture { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* The card's `.nodePreview img { object-fit: cover }` (0,1,1) beats one class: prefix it. */
+.face .picture { object-fit: contain; }
+.face .before { opacity: 0.55; }
+.beforeTag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(12, 11, 22, 0.86);
+  color: #e6e6f2;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.cantShow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  color: #fcd0d0;
+  text-align: center;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 6px 10px;
+  border: 1px dashed rgba(230, 230, 242, 0.3);
+  border-radius: 6px;
+  background: transparent;
+  color: #c4c4d6;
+  font: inherit;
+  cursor: pointer;
+}
+.empty:hover { color: #fff; border-color: rgba(230, 230, 242, 0.55); }
+.empty:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+/* facts line: "Uses 1 of 4 pictures" in amber (was the Edit card note) */
+.factsWarn { color: #fcd34d !important; }

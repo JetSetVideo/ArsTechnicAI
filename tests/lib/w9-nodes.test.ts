@@ -80,7 +80,8 @@ describe('W9 family: catalog', () => {
   it('the family sits together in brief order right after Resize (Add-node menu + wheel order)', () => {
     const visual = nodesForStage('visual').map((d) => d.type);
     const at = visual.indexOf('nb3-edit');
-    expect(visual[at - 1]).toBe('image-expand');
+    // R19 P6: the hand Cut node (free, like Resize) sits between Resize and the 12 AI edit tools.
+    expect(visual.slice(at - 2, at)).toEqual(['image-expand', 'cut']);
     expect(visual.slice(at, at + 12)).toEqual([...PICTURE_EDIT_FAMILY]);
     expect(PIPELINE_NODE_DEFS['image-edit']).toBeTruthy(); // AI Edit stays the free-prompt node, outside the family
     expect(PICTURE_EDIT_FAMILY).not.toContain('image-edit');

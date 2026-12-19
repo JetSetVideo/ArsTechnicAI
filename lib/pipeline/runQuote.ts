@@ -15,11 +15,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
-import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import { buildPrompt, PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { generatePlan, runInputsFromGraph, runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
 import { GENERATE_MODEL_IDS, MODEL_OPTIONS, modelByApiId, modelIdOf, modelSwitchPatch, resizeModelSwitchPatch } from '@/lib/pipeline/generateModels';
 import { planFromGraph } from '@/lib/pipeline/planCache';
 import { confirmLimit, hashKey, madeKeys, pendingRun } from '@/lib/pipeline/runners/generate';
+import { madeState, type MadeState } from '@/lib/pipeline/madeLedger';
+import { nb3Items, type Nb3Item } from '@/lib/pipeline/runners/nb3';
 import { extendCall, resizeIsFree, resizeKeyIgnores, resizeModel, resizePlan, RESIZE_UNSENT_PARAMS } from '@/lib/expand/plan';
 import { folderCountsVersion, knownFolderCount, parseSourceLines } from '@/lib/expand/client';
 import { pictureKey } from '@/lib/pipeline/canvasPictures';
@@ -29,9 +31,11 @@ import { estimateUsd } from '@/lib/nb3/estimate';
 import { isModelUnavailableMessage } from '@/lib/pipeline/runState';
 import { normalizeImageSize } from '@/lib/pipeline/bananaModels';
 import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
-import { runnerOptions } from '@/lib/pipeline/runners';
+import { runnerFor, runnerOptions, type RunInput } from '@/lib/pipeline/runners';
 import { CHARACTER_SHEET_TYPE, sheetPlan, sheetWiresFromGraph } from '@/lib/pipeline/runners/characterSheet';
+import { LIGHT_CHARACTER_PORT, lightMatrixPlan, type LightMatrixPlan } from '@/lib/pipeline/runners/lightRoom';
 import { FILM_TYPE } from '@/lib/film/model';
+import { STYLE_DNA_TYPE, styleFromNode } from '@/lib/bible/style';
 import { filmLayoutOf, layoutKey } from '@/lib/film/layout';
 
 export const RUN_KEY_META = 'runKey';
@@ -41,6 +45,22 @@ export const RUN_KEY_META = 'runKey';
  * would have now is a RE-RUN of unchanged inputs: the quote marks it `again` and it always needs a confirm.
  */
 export const RAN_KEY_META = 'ranKey';
+/**
+ * R19 INTEGRATE (SPEND F1): the wired Style DNA a run read, stamped beside runKey/ranKey. A Style DNA has no version, so
+ * a DNA edit never moved the card's fingerprint. Load-safe rule: only stamps that CARRY `dnaKey` compare it — cards
+ * stamped before R19 keep their exact freshness (no silent re-key, no unasked re-run); their next run records it.
+ */
+export const DNA_KEY_META = 'dnaKey';
+/** What the directly wired Style DNA cards compile to (live params), or undefined when none is wired. */
+export function wiredStyleStamp(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): string | undefined {
+  const parts: string[] = [];
+  for (const e of edges) {
+    if (e.to !== node.id) continue;
+    const src = nodes.find((n) => n.id === e.from);
+    if (src?.type === STYLE_DNA_TYPE) parts.push(`${e.toPort}<${e.from}:${styleFromNode(src).key}`);
+  }
+  return parts.length ? hashKey(JSON.stringify(parts.sort())) : undefined;
+}
 
 /**
  * R15 FIX (ADV-03): params that only say WHERE/HOW the picture is saved (file name, Save to, folder, format). For a
@@ -123,15 +143,35 @@ export function isUpToDate(node: PipelineNode, nodes: PipelineNode[], edges: Pip
   // R13 FIX DF5 (ST-J-1): a Film is fresh while its cut is — group members are not wires, so compare the layout key
   // the runner / export stamped with the cut the Film would make now.
   if (node.type === FILM_TYPE) return typeof v?.meta?.filmKey === 'string' && v.meta.filmKey === layoutKey(filmLayoutOf(node, nodes, edges));
+  // R19 SPEND × LEDGER: a keyed NB3 tool is fresh by its items only — a Stop leaves no error, so its card stamp would
+  // otherwise read "up to date" with pictures still missing (resume must pay only those, not be skipped/refused).
+  if (isNb3PlannedType(node.type) && nb3Quote(node, nodes, edges).keyed) return nb3Quote(node, nodes, edges).upToDate;
   if (stampMatches(node, v?.meta?.[RUN_KEY_META], nodes, edges)) return true;
   // R18 N4: a Resize whose every picture × alternative is already on the card (item keys) is done too — changing a
   // setting and back, or a run that was stopped and resumed, pays nothing again.
-  return node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).upToDate;
+  if (node.type === RESIZE_TYPE) return resizeQuote(node, nodes, edges).upToDate;
+  // R19 P5 (LEDGER L2): a keyed NB3 tool whose every item (picture × call) is on the card is done (resume / Stop / changed back).
+  if (!isNb3PlannedType(node.type)) return false;
+  const nq = nb3Quote(node, nodes, edges);
+  return nq.keyed && nq.upToDate;
+}
+
+/** R19 P5: an NB3 tool's items against its card — memo per node object + graph identity (quote runs per store change). */
+const NB3_QUOTES = new WeakMap<PipelineNode, { nodes: PipelineNode[]; edges: PipelineEdge[]; q: MadeState<Nb3Item> & { keyed: boolean } }>();
+export function nb3Quote(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): MadeState<Nb3Item> & { keyed: boolean } {
+  const hit = NB3_QUOTES.get(node);
+  if (hit && hit.nodes === nodes && hit.edges === edges) return hit.q;
+  const q = { ...madeState(node, nb3Items(node, nodes, edges).items), keyed: node.variants.some((v) => typeof v.meta?.itemKey === 'string') };
+  NB3_QUOTES.set(node, { nodes, edges, q });
+  return q;
 }
 
 /** A stamp equals the card's fingerprint now (or the pre-R15-FIX one, which still hashed the save params). */
 function stampMatches(node: PipelineNode, key: unknown, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
   if (typeof key !== 'string') return false;
+  // R19 INTEGRATE (F1): a stamp that recorded its wired Style DNA is stale once that DNA compiles differently.
+  const dna = node.variants[0]?.meta?.[DNA_KEY_META];
+  if (typeof dna === 'string' && dna !== wiredStyleStamp(node, nodes, edges)) return false;
   if (key === nodeFingerprint(node, nodes, edges)) return true;
   // Stamps written before ADV-03 included the save params: accept them, or every done card re-runs (and re-pays) once.
   return Object.keys(node.params ?? {}).some((k) => isSaveOnlyParam(node, k))
@@ -146,6 +186,8 @@ export function ranUnchanged(node: PipelineNode, nodes: PipelineNode[], edges: P
   if (node.status === 'running' || node.type === 'generate' || node.type === FILM_TYPE) return false;
   // R18 N4: a Resize with item keys resumes — it pays only pictures not made yet (re-makes are MADE_GONE, asked).
   if (node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).keyed) return false;
+  // R19 P5: a keyed NB3 tool resumes too — it pays only the items not made (re-makes are MADE_GONE, asked).
+  if (isNb3PlannedType(node.type) && nb3Quote(node, nodes, edges).keyed) return false;
   const meta = node.variants[0]?.meta;
   return stampMatches(node, meta?.[RAN_KEY_META], nodes, edges) || stampMatches(node, meta?.[RUN_KEY_META], nodes, edges);
 }
@@ -172,6 +214,12 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
   const wired = edges.filter((e) => e.to === node.id).map((e) => nodes.find((n) => n.id === e.from)).filter(Boolean) as PipelineNode[];
   // R18 N4: Resize prices its real plan (mode, model, size, pictures) — the ONE Resize price (runner, toolbar, menu).
   if (node.type === RESIZE_TYPE) { const rq = resizeQuote(node, nodes, edges); return { usd: rq.usd, runs: rq.runs }; }
+  // R19 P5 (LEDGER L2): a keyed NB3 tool with items left = exactly those items (the runner sends nothing else). Up to
+  // date / a deliberate Run again falls through to the whole-batch price (the runner re-makes all).
+  if (isNb3PlannedType(node.type)) {
+    const nq = nb3Quote(node, nodes, edges);
+    if (nq.keyed && nq.pending.length) return { usd: nq.pending.reduce((sum, it) => sum + it.usd, 0), runs: nq.pending.length };
+  }
   const own = runnerOptions(node.type).estimate?.(node, nodes, edges);
   if (own) return { usd: own.usd * factor, runs: own.runs * factor };
   if (isAiWritingPrompt(node)) {
@@ -210,9 +258,97 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
     const call: PlanCall = exec === 'banana-text'
       ? { route: 'generate', kind: 'text', model: 'text', masked: false }
       : { route: 'generate', kind: 'image', model: 'nb2', imageSize: (normalizeImageSize(node.params.imageSize) as PlanCall['imageSize']) ?? '1K', masked: false };
-    return { usd: runUsd(call, 800, pics) * count * factor, runs: count * factor };
+    // R19 SPEND (audit M5): the real prompt length (the card's template + its wired words), not a fixed 800 chars.
+    return { usd: runUsd(call, genericPromptChars(node, nodes, edges, pics), pics) * count * factor, runs: count * factor };
   }
   return { usd: 0, runs: 0 };
+}
+
+/**
+ * R19 SPEND (M5): how long the prompt of a generic model card is — what the store's built-in branch sends: the
+ * catalog template filled with the card's params and the words wired into it (front versions), plus the short
+ * "1) … 2) …" line that names attached pictures. Never under 1 char (runUsd floors the tokens anyway).
+ */
+export function genericPromptChars(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], pictures = 0): number {
+  const def = PIPELINE_NODE_DEFS[node.type];
+  if (!def) return 800;
+  const upstream: Record<string, string> = {};
+  for (const e of edges) {
+    if (e.to !== node.id) continue;
+    const src = nodes.find((n) => n.id === e.from);
+    const text = src ? front(src)?.text ?? '' : '';
+    if (text) upstream[e.toPort] = upstream[e.toPort] ? `${upstream[e.toPort]}\n${text}` : text;
+  }
+  const refLine = def.execution === 'banana-image' ? Math.min(6, pictures) * 40 : 0;
+  return Math.max(1, buildPrompt(def, node.params ?? {}, upstream).length + refLine);
+}
+
+/** R19 SPEND (M5): the blocker of a Nano Banana 3 tool with no picture wired into Image (toolbar line 2 + dialog). */
+export const NO_PICTURE = 'Wire a picture into Image first — nothing is sent without one.';
+export const NO_PICTURE_SHORT = 'wire a picture';
+
+/**
+ * R19 SPEND (M5): a Nano Banana 3 tool (the 12 edit tools, Light Room, Camera Angle) with no picture to work on: no
+ * wire into Image, or only wires from cards that hold no picture and do not run first (`willRun`). A Layered SVG
+ * drawn from words only (`usePicture: false`) needs none.
+ */
+export function nb3MissingPicture(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], willRun?: ReadonlySet<string>): boolean {
+  if (PIPELINE_NODE_DEFS[node.type]?.execution !== 'nb3') return false;
+  if (node.type === 'nb3-svg' && node.params?.usePicture === false) return false;
+  return !edges.some((e) => {
+    if (e.to !== node.id || e.toPort !== 'image') return false;
+    if (willRun?.has(e.from)) return true;
+    const src = nodes.find((n) => n.id === e.from);
+    return !!src && (!!front(src)?.image || (!!src.outputAll && src.variants.some((v) => v.image)));
+  });
+}
+
+/** The Character + Light reference wires of a Light Room (what its matrix plan reads; no versions needed). */
+function lightInputs(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): RunInput[] {
+  const inputs: RunInput[] = [];
+  for (const e of edges) {
+    if (e.to !== node.id || (e.toPort !== LIGHT_CHARACTER_PORT && e.toPort !== 'reference')) continue;
+    const source = nodes.find((n) => n.id === e.from);
+    if (source) inputs.push({ edge: e, port: e.toPort, type: e.type, source, variants: [] });
+  }
+  return inputs;
+}
+
+/**
+ * R19 SPEND (P1): a Light Room's lighting matrix from the graph. The toolbar now runs a matrix (priced by the
+ * runner's estimate, confirmed above the limit like any card) and runAll approves exactly this plan for the runner.
+ */
+export function lightMatrixFromGraph(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): LightMatrixPlan {
+  return lightMatrixPlan(node.params, lightInputs(node, nodes, edges), edges.some((e) => e.to === node.id && e.toPort === 'image'));
+}
+
+/**
+ * The runner's "cannot run yet" reason, as the toolbar reads it. R19 SPEND: a Light Room matrix is no longer sent
+ * to the panel ("Relight it from the Light Room panel") — only its real blockers count; the toolbar prices + confirms it.
+ */
+function runnerBlocker(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], upstreamChanges: boolean): string | undefined {
+  if (node.type === 'light-room') {
+    const plan = lightMatrixFromGraph(node, nodes, edges);
+    if (plan.active) return plan.blockers[0];
+  }
+  return runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
+}
+
+/** R19 SPEND (P1, audit fix 8): the words a plan-only card shows instead of Run / Apply. */
+export const PLAN_ONLY = 'Plan only';
+export const PLAN_ONLY_TITLE = 'Plan only — this card writes a plan (text) for the cards after it; nothing is processed. The toolbar Run writes it.';
+
+/**
+ * R19 SPEND (P1, audit fix 8): a free card that only writes a "<title> spec/plan" text version (the store's built-in
+ * branch for manual / compose / local cards with no runner): Palette, Location, Animatic, Interpolate, Stabilize, Mix,
+ * Caption Style, Titles & Overlays, Format Profile, Transcode, Publish. No Run / Apply on its card or panel.
+ */
+export function isPlanOnly(node: Pick<PipelineNode, 'type' | 'params'>): boolean {
+  const def = PIPELINE_NODE_DEFS[node.type];
+  // R19 P6: the Cut card really cuts (server-side, free) — never "plan only", even before its runner module is loaded.
+  if (!def || def.legacy || isLegacyImportType(node.type) || node.type === FILM_TYPE || node.type === 'cut') return false;
+  if (!['manual', 'compose', 'local'].includes(def.execution)) return false;
+  return !runnerFor(node.type) && !isPaidNode(node);
 }
 
 export interface QuoteNode {
@@ -499,6 +635,11 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
           const rq = resizeQuote(node, nodes, edges);
           if (rq.again > 0) { q.again = true; q.why = MADE_GONE; q.againRuns = rq.again; }
         }
+        // R19 P5 (R16 K1 for NB3 tools): items made before and taken off the card are paid again — always asked.
+        else if (q.paid && !upstreamChanges && isNb3PlannedType(node.type)) {
+          const nq = nb3Quote(node, nodes, edges);
+          if (nq.again.length > 0) { q.again = true; q.why = MADE_GONE; q.againRuns = nq.again.length; }
+        }
         // R18: a Resize runner's blocker (nothing to resize, folder refused) applies in the free modes too.
         if (!q.paid && node.type === RESIZE_TYPE) {
           const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
@@ -511,8 +652,12 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
           if (q.again && q.why === RUN_AGAIN && !(est.usd > 0)) q.why = RUN_AGAIN_FREE;
           // A runner may say why the card cannot run yet (L3: an AI writing Prompt with nothing to work on).
           // R14: the runner decides whether an upstream change can lift its blocker (a lighting matrix never can).
-          const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
+          const setup = runnerBlocker(node, nodes, edges, upstreamChanges);
           if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
+          // R19 SPEND (M5): a Nano Banana 3 tool with no picture to work on is blocked, never priced as if it had one.
+          else if (nb3MissingPicture(node, nodes, edges, changes)) {
+            q.why = NO_PICTURE; q.blocker = NO_PICTURE; q.blockKind = 'setup'; q.short = NO_PICTURE_SHORT;
+          }
           // R18 FIX O1: a paid Resize over a Source folder not counted yet is blocked — never priced as 1 picture.
           else if (node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).counting) {
             q.why = COUNTING_FOLDER; q.blocker = COUNTING_FOLDER; q.blockKind = 'setup'; q.short = 'counting the folder…';
@@ -647,6 +792,29 @@ export function runButtonState(a: { nodeCount: number; anyRunning: boolean; quot
 /** An again quote that would run something and is not blocked. */
 export function canRunAgain(q: RunQuote | null | undefined): q is RunQuote {
   return !!q && q.againCount > 0 && q.blocked.length === 0;
+}
+
+/**
+ * R19 SPEND (P1) — what "Run this card" does for card `id`: the toolbar's own decision for the run target `[id]`
+ * (the card + its unmet upstream). `run` → the toolbar's runScope (asks first when the quote says so: over the
+ * limit, or a re-pay); an up-to-date card is a Run again (always asked when it costs anything); `blocked` → the
+ * toolbar's refusal / points at the card; `nothing` → the reason (free plan already written, nothing wired…).
+ */
+export type CardRunDecision =
+  | { kind: 'run'; quote: RunQuote; again: boolean }
+  | { kind: 'blocked'; quote: RunQuote }
+  | { kind: 'nothing'; reason: string };
+export function cardRunDecision(nodes: PipelineNode[], edges: PipelineEdge[], id: string, ctx: Omit<QuoteContext, 'only' | 'again' | 'first'> = {}): CardRunDecision {
+  const only = [id];
+  const quote = quoteRun(nodes, edges, { ...ctx, only });
+  const nothing = nothingToRunReason(quote, nodes, only);
+  if (nothing === UP_TO_DATE_REASON) {
+    const again = quoteRun(nodes, edges, { ...ctx, only, again: true });
+    if (canRunAgain(again)) return { kind: 'run', quote: again, again: true };
+  }
+  if (quote.blocked.length) return { kind: 'blocked', quote };
+  if (nothing) return { kind: 'nothing', reason: nothing };
+  return { kind: 'run', quote, again: false };
 }
 
 // ── R16 RUN (GN-3 short fix, A11Y-01/A11Y-04 run announcements) ─────────────────────────────────────────────────

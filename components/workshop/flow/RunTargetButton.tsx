@@ -23,6 +23,11 @@
 //   • A11Y-04: every run (toolbar or card) is announced in the canvas live region: started, finished, failed.
 //   • Generate's spend approval (approveGenerateRun / confirmAbove) is given by runAll from THIS quote after this
 //     confirm (stores/pipelineStore runAll) — the w10-safety source gate checks this file's confirm.
+// R19 SPEND (P1 — one spender): `runThisCard(id)` (exported below) is the ONLY way a panel / inspector runs a card:
+//   the same quote, Run-again confirm, refusal and `approvedUsd` as this button, for the run target [id] (the card +
+//   its unmet upstream). The mounted toolbar takes the request so its confirm shows here; `RunThisCardButton` is the
+//   shared "Run this card" button (label + the quote's price on line 2) for the Generic/NB3/Camera/Light Room/Dialogue
+//   panels. With no toolbar mounted (tests) runThisCard never runs anything that would need a confirm.
 // R16 FIX MONEY:
 //   • K1: a run that only re-makes pictures taken off the card (undo, delete) or re-runs a failed card reads "Run again"
 //     and always asks first (each card says why: "made before, taken off the card — paid again").
@@ -37,7 +42,7 @@ import { STAGES } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import {
-  blockedLine, isDeliberateConfirm, LAST_FAILED, MADE_GONE, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
+  blockedLine, cardRunDecision, isDeliberateConfirm, LAST_FAILED, MADE_GONE, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
   runEndLine, runStartLine, shortFix, UP_TO_DATE_REASON, type QuoteNode, type RunButtonState, type RunQuote, type RunResult,
 } from '@/lib/pipeline/runQuote';
 import { cardLabels, modelBlocked, modelFailureFix, modelFailureFor, modelFailuresVersion, requestModelFix, resizeFailure, subscribeModelFailures } from '@/lib/pipeline/runState';
@@ -75,7 +80,7 @@ const versionIds = (nodes: readonly PipelineNode[]) => new Map(nodes.map((n) => 
 /** What the refusal dialog shows: the blocked cards and the run that is still possible without them. */
 interface Refusal { blocked: QuoteNode[]; rest: string[]; restUsd: number }
 /** What the confirm is for: the quote, the scope it covers, whether it is a Run again, and when it opened. */
-interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; first?: boolean; openedAt: number; /** R18 FIX P-PARENT-1: the price the click showed when the run grew since. */ grewFrom?: number }
+interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; first?: boolean; openedAt: number; /** R18 FIX P-PARENT-1: the price the click showed when the run grew since. */ grewFrom?: number; /** R19 SPEND: asked by "Run this card" (one card + its upstream). */ card?: boolean }
 
 /** One confirm row's right side: "already done — paid again · 1 run · ≈ $0.07" / "already done — free". */
 function confirmLine(n: QuoteNode): string {
@@ -108,6 +113,85 @@ function repayLine(q: RunQuote): string {
 /** runAll options incl. R15 `again` (passed as a variable: the store's option type gains `again` via the hub). */
 type RunAllOpts = { approvedUsd?: number; only?: readonly string[]; again?: boolean; first?: boolean };
 const runAll = (apiKey: string, opts: RunAllOpts) => usePipelineStore.getState().runAll(apiKey, opts);
+
+// ── R19 SPEND (P1): "Run this card" — the one path from a panel / inspector to a spend ─────────────────────────
+/** What a "Run this card" press did: ran (no confirm needed), asked (the toolbar confirm is open / would be), blocked
+ *  (refused or pointed at the card), nothing (nothing to run — the reason is announced), busy (something runs). */
+export type RunThisCardOutcome = 'ran' | 'asked' | 'blocked' | 'nothing' | 'busy';
+type CardRunHandler = (id: string) => Promise<RunThisCardOutcome>;
+/** The mounted toolbar's handler (its confirm + refusal dialogs); null = no toolbar (tests, other pages). */
+let toolbarCardRun: CardRunHandler | null = null;
+const keyModelBlock = (apiKey: string) => (n: PipelineNode) => (modelBlocked(n, apiKey) ? 'model unavailable to your key' : undefined);
+
+/**
+ * Run ONE card the toolbar's way: quote [id] (+ unmet upstream), Run again when it is done and unchanged (always
+ * asked when it costs anything), ask above the project limit, refuse / point at a blocked card, and approve exactly
+ * the quoted price (`approvedUsd`). Panels and the inspector call this — never `runNode`.
+ */
+export async function runThisCard(id: string, apiKey = ''): Promise<RunThisCardOutcome> {
+  if (toolbarCardRun) return toolbarCardRun(id);
+  const st = usePipelineStore.getState();
+  if (st.isRunning || st.runningNodeIds.length > 0) return 'busy';
+  const project = useUserStore.getState().currentProject?.name;
+  const d = cardRunDecision(st.nodes, st.edges, id, { project, hasKey: !!apiKey, stageOrder, modelBlock: keyModelBlock(apiKey) });
+  if (d.kind !== 'run') return d.kind;
+  // No toolbar to show the confirm: anything that must be asked is not run.
+  if (d.quote.needsConfirm) return 'asked';
+  const r = await st.runAll(apiKey, { only: [id], ...(d.again ? { again: true } : {}), approvedUsd: d.quote.usd });
+  return r.status === 'ran' ? 'ran' : r.status === 'busy' ? 'busy' : 'asked';
+}
+
+/**
+ * R19 SPEND (P1): the shared "Run this card" button for panels and the inspector footer. Line 1 = what it does, line 2
+ * = the same quote the toolbar shows (price, "asks first", or why it cannot run). Never spends by itself: the press
+ * goes through runThisCard. `aria-disabled` (focusable) while something runs or when there is nothing to run.
+ */
+export function RunThisCardButton({ nodeId, apiKey, className }: { nodeId: string; apiKey: string; className?: string }) {
+  const nodes = usePipelineStore((s) => s.nodes);
+  const edges = usePipelineStore((s) => s.edges);
+  const anyRunning = usePipelineStore((s) => s.isRunning || s.runningNodeIds.length > 0);
+  const running = usePipelineStore((s) => s.runningNodeIds.includes(nodeId));
+  const project = useUserStore((s) => s.currentProject?.name);
+  const failures = useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  const folderCounts = useSyncExternalStore(subscribeFolderCounts, folderCountsVersion, folderCountsVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- folderCounts = count record version (read inside quoteKey)
+  const key = useMemo(() => quoteKey(nodes, edges), [nodes, edges, folderCounts]);
+  const d = useMemo(
+    () => cardRunDecision(nodes, edges, nodeId, { project, hasKey: !!apiKey, stageOrder, modelBlock: keyModelBlock(apiKey) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey (positions do not change the price); failures = model-failure version
+    [key, project, apiKey, nodeId, failures],
+  );
+  const title = nodes.find((n) => n.id === nodeId)?.title ?? 'this card';
+  const off = anyRunning || d.kind === 'nothing';
+  const main = running ? 'Running…' : d.kind === 'run' && d.again ? 'Run this card again' : 'Run this card';
+  const sub = anyRunning ? '' : d.kind === 'run'
+    ? [d.quote.runnable > 1 ? `${d.quote.runnable} cards` : '', d.quote.usd > 0 ? `≈ ${formatUsd(d.quote.usd)}` : 'free', d.quote.needsConfirm ? 'asks first' : ''].filter(Boolean).join(' · ')
+    : d.kind === 'blocked' ? shortFix(d.quote.blocked[0]) : d.reason;
+  const why = anyRunning ? 'A card is running — Run is off until it finishes'
+    : d.kind === 'run'
+      ? `Runs ${title}${d.quote.runnable > 1 ? ` and ${d.quote.runnable - 1} card${d.quote.runnable === 2 ? '' : 's'} it needs first` : ''} through the toolbar Run${d.quote.usd > 0 ? ` for ≈ ${formatUsd(d.quote.usd)}` : ' (free)'}${d.again ? ' — it is done and nothing changed, so it asks before paying again' : d.quote.needsConfirm ? ' — asks first' : ''}`
+      : d.kind === 'blocked' ? `${blockedLine(d.quote.blocked[0])} — press to open it. Nothing is sent.` : d.reason;
+  return (
+    <button
+      type="button"
+      className={className ?? `${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`}
+      aria-disabled={off || undefined}
+      aria-busy={running || undefined}
+      title={why}
+      aria-label={`${main}${sub ? ` · ${sub}` : ''} — ${why}`}
+      data-run-this-card={nodeId}
+      data-run-this-card-state={running ? 'running' : anyRunning ? 'busy' : d.kind === 'run' ? (d.again ? 'again' : d.quote.needsConfirm ? 'confirm' : 'ready') : d.kind}
+      data-run-usd={d.kind === 'run' ? d.quote.usd.toFixed(4) : undefined}
+      onClick={(e) => { e.stopPropagation(); if (!off) void runThisCard(nodeId, apiKey); }}
+    >
+      {running ? <Loader2 size={14} className={rp.spinner} /> : d.kind === 'blocked' ? <AlertTriangle size={14} /> : d.kind === 'run' && d.again ? <RotateCcw size={14} /> : <Play size={14} />}
+      <span className={rp.labels}>
+        <span className={rp.labelMain}>{main}</span>
+        {sub && <span className={rp.labelSub}>{sub}</span>}
+      </span>
+    </button>
+  );
+}
 
 export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: string; nodeCount: number; selectedIds: readonly string[] }) {
   const isRunning = usePipelineStore((s) => s.isRunning);
@@ -250,13 +334,36 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
 
   /** Dialogs close back onto the Run button (A3/A12). */
   const closeDialogs = () => { setAsk(null); setRefused(null); setTimeout(() => runRef.current?.focus(), 0); };
-  const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false, first = false) => {
-    if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, first, openedAt: Date.now() }); return; }
+  const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false, first = false, card = false) => {
+    if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, first, openedAt: Date.now(), ...(card ? { card } : {}) }); return; }
     announce(runStartLine(runTitles(q), q.usd));
     // R18 FIX P-PARENT-1 (breaker M7): the click approves the price it showed — a run that grew since then asks first.
     const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}), ...(first ? { first } : {}), approvedUsd: q.usd });
-    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, first, openedAt: Date.now(), ...(!r.quote.needsConfirm ? { grewFrom: q.usd } : {}) });
+    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, first, openedAt: Date.now(), ...(!r.quote.needsConfirm ? { grewFrom: q.usd } : {}), ...(card ? { card } : {}) });
   };
+  // R19 SPEND (P1): "Run this card" from a panel lands here (this toolbar owns the confirm + refusal dialogs).
+  const cardRunRef = useRef<CardRunHandler>(async () => 'busy');
+  cardRunRef.current = async (id: string): Promise<RunThisCardOutcome> => {
+    if (anyRunning || ask || refused) return 'busy';
+    const st = usePipelineStore.getState();
+    const d = cardRunDecision(st.nodes, st.edges, id, { project, hasKey: !!apiKey, stageOrder, modelBlock });
+    if (d.kind === 'nothing') { announce(`${labels.get(id) ?? 'This card'}: ${d.reason}`); return 'nothing'; }
+    if (d.kind === 'blocked') {
+      const bl = d.quote.blocked.map(named);
+      if (d.quote.runnable === 0 && bl.length === 1) { openBlocked(bl[0]); return 'blocked'; }
+      const rest = partialRunIds(d.quote, st.edges);
+      setRefused({ blocked: bl, rest, restUsd: partialRunUsd(d.quote, rest) });
+      return 'blocked';
+    }
+    const asks = d.quote.needsConfirm;
+    await runScope([id], d.quote, d.again, false, true);
+    return asks ? 'asked' : 'ran';
+  };
+  useEffect(() => {
+    const handler: CardRunHandler = (id) => cardRunRef.current(id);
+    toolbarCardRun = handler;
+    return () => { if (toolbarCardRun === handler) toolbarCardRun = null; };
+  }, []);
   /** R16 FIX K2: run ONE item of the selected Generate (confirm when the price or a re-pay asks for it). */
   const tryOne = async () => {
     if (off || ask || !tryQuote || !tryId) return;
@@ -437,12 +544,12 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
           </div>
           <div id="run-pipeline-confirm-note" className={rp.note}>
             {ask.again
-              ? `${ask.only ? 'These cards are' : 'Everything is'} done and nothing changed. Running again makes new versions and pays again: ${ask.quote.runs} paid run${ask.quote.runs === 1 ? '' : 's'}.`
+              ? `${ask.card && ask.quote.runnable === 1 ? 'This card is' : ask.only ? 'These cards are' : 'Everything is'} done and nothing changed. Running again makes new versions and pays again: ${ask.quote.runs} paid run${ask.quote.runs === 1 ? '' : 's'}.`
               : ask.grewFrom !== undefined
               ? `The price grew from ≈ ${formatUsd(ask.grewFrom)} to ≈ ${formatUsd(ask.quote.usd)} since you pressed Run — an input changed. Nothing was sent.`
               : ask.quote.againUsd > 0 && ask.quote.usd <= ask.quote.limit
               ? `${repayLine(ask.quote).replace(/^./, (c) => c.toUpperCase())}.${/taken off the card/.test(repayLine(ask.quote)) ? '' : ' Running makes new versions and pays again.'}`
-              : <>{ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your
+              : <>{ask.card ? (ask.quote.runnable === 1 ? 'This card' : 'This card with the cards it needs') : ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your
                 Generate cards).{ask.quote.paidSkipped ? ` ${ask.quote.paidSkipped} paid card${ask.quote.paidSkipped === 1 ? ' is' : 's are'} up to date and skipped.` : ''}</>}
           </div>
           <ul className={rp.list} data-run-confirm-list>

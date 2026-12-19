@@ -39,7 +39,6 @@ export const FRENCH_SEARCH_TERMS: Readonly<Record<string, readonly string[]>> = 
   detourer: ['nb3-cutout'],
   calques: ['nb3-layers'],
   animer: ['image-to-video'],
-  video: ['image-to-video'],
   voix: ['dialogue-tts'],
   musique: ['music-gen'],
   'sous-titres': ['subtitle-gen'],

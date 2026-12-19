@@ -1,27 +1,27 @@
 // Inspector panel for the Light Room node (U8 / D5) — OWNER: W7 lane `lightroom`; R14 lane CONSUMERS (lighting matrix).
 // Thumb of the wired picture with the rig drawn on it, rigs, lights list + selected-light fields,
 // existing light, gaffer notes, the lighting matrix (light presets × ages × looks of a wired Character, CB-10),
-// render options, the prompt that will be sent, and Relight (= the node run; a matrix above the user's limit asks once).
+// render options, the prompt that will be sent, and "Run this card" (R19 SPEND: the toolbar path — quote, confirm above the
+// limit or for a re-pay, approvedUsd; the toolbar approves the lighting matrix it quoted).
 // R14 FIX (BRK-13): only the confirm's own button spends, and only on a deliberate press (never the 2nd click of the
 // double-click that opened it); BRK-10: the limit is the project's (lowest Generate "Ask before spending more than").
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { PipelineNode } from '@/types/pipeline';
 import type { RunInput } from '@/lib/pipeline/runners';
 import { bibleOf } from '@/lib/bible';
 import {
-  LIGHT_CHARACTER_PORT, LIGHT_PRESETS, approveLightMatrix, lightMatrixPlan, presetPhrase, type LightMatrixPlan,
+  LIGHT_CHARACTER_PORT, LIGHT_PRESETS, lightMatrixPlan, presetPhrase, type LightMatrixPlan,
 } from '@/lib/pipeline/runners/lightRoom';
-import { Lamp, Maximize2, Play, Loader2, Copy, Square } from 'lucide-react';
+import { Lamp, Maximize2, Loader2, Copy, Square } from 'lucide-react';
 import { requestExpandStop } from '@/lib/expand/client';
 import { registerNodePanel, type NodePanelProps } from './registry';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { LIGHT_TYPES, LIGHT_TYPE_LABEL, MAX_LIGHTS, canAdd, readLights, type LightType } from '@/lib/lightroom/lights';
 import { RIGS, rigById, rigLights } from '@/lib/lightroom/rigs';
 import { buildRelightPrompt } from '@/lib/lightroom/prompt';
-import { estimateRelightUsd } from '@/lib/lightroom/estimate';
 import { lightRoomSettings } from '@/lib/lightroom/run';
 import { formatUsd } from '@/lib/usage/pricing';
-import { isDeliberateConfirm, projectLimit } from '@/lib/pipeline/runQuote';
+import { RunThisCardButton } from '../flow/RunTargetButton';
 import { useLightRoom, useWiredPicture } from '../lightroom/useLightRoom';
 import { useRigActions } from '../lightroom/useRigActions';
 import { LightOverlay } from '../lightroom/LightOverlay';
@@ -31,7 +31,6 @@ import { LightStage } from '../lightroom/LightStage';
 import wf from '../WorkshopFlow.module.css';
 import s from '../lightroom/LightRoom.module.css';
 import ep from './EditNodePanels.module.css';
-const matrixKey = (plan: LightMatrixPlan) => `${plan.formula}|${plan.cells.map((c) => c.label).join(',')}`;
 const toggled = <T,>(list: T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const numList = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter((x) => Number.isFinite(x)) : []);
@@ -110,17 +109,12 @@ const LightMatrix: React.FC<MatrixProps> = ({ node, plan, character, set }) => {
 };
 
 export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
-  const runNode = usePipelineStore((st) => st.runNode);
   const { lights, existing, commit, set } = useLightRoom(node);
   const picture = useWiredPicture(node.id, 'image');
   const reference = useWiredPicture(node.id, 'reference');
   const { inputs: matrixInputs, character } = useMatrixInputs(node.id);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [stageOpen, setStageOpen] = useState(false);
-  const limit = usePipelineStore((st) => projectLimit(st.nodes));
-  /** The quoted matrix waiting for its confirm + when it appeared (a press before it is armed is ignored). */
-  const [confirmAsk, setConfirmAsk] = useState<{ key: string; at: number } | null>(null);
-  const relightRef = useRef<HTMLButtonElement>(null);
   const selected = lights.find((l) => l.id === selectedId) ?? null;
   const actions = useRigActions(lights, commit, selected?.id ?? null, setSelectedId);
   const settings = lightRoomSettings(node.params);
@@ -131,28 +125,8 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
     lights, existing: settings.existing, notes: settings.notes, guide: settings.guide, reference: !!reference,
   }), [lights, settings.existing, settings.notes, settings.guide, reference]);
   const matrix = useMemo(() => lightMatrixPlan(node.params, matrixInputs, !!picture), [node.params, matrixInputs, picture]);
-  const usd = matrix.active ? matrix.usd
-    : estimateRelightUsd({ size: settings.size, thinking: settings.thinking, versions: settings.versions, guide: settings.guide, reference: !!reference });
   const blocked = matrix.active ? matrix.blockers[0] ?? null : !picture ? 'Wire a picture into Image' : !prompt.ok ? prompt.error : null;
-  const confirming = matrix.active && confirmAsk?.key === matrixKey(matrix);
   const savedRigs = node.variants.filter((v) => Array.isArray(v.meta?.lights));
-  const relightLabel = matrix.active ? `Relight ${matrix.runs} · ≈ ${formatUsd(usd)}` : `Relight · ≈ ${formatUsd(usd)}`;
-
-  const closeConfirm = () => { setConfirmAsk(null); setTimeout(() => relightRef.current?.focus(), 0); };
-
-  /** The matrix approval is what lets the runner spend (spend guard). */
-  const spend = () => {
-    if (matrix.active) approveLightMatrix(node.id, matrix);
-    setConfirmAsk(null);
-    void runNode(node.id, apiKey);
-  };
-
-  /** Relight: a matrix above the limit asks once and never spends from here — only the confirm's own button does. */
-  const relight = () => {
-    if (confirming) return;
-    if (matrix.active && matrix.usd > limit) { setConfirmAsk({ key: matrixKey(matrix), at: Date.now() }); return; }
-    spend();
-  };
 
   const applyRig = (id: string) => {
     const rig = rigById(id);
@@ -280,28 +254,14 @@ export const LightRoomPanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
         </button>
       ) : (
         <>
-          {confirming && (
-            <div role="group" aria-label="Confirm the lighting matrix" data-light-matrix-confirm className={ep.matrixConfirm}
-              onKeyDown={(ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closeConfirm(); } }}>
-              {`${matrix.formula} · ≈ ${formatUsd(matrix.usd)} on your Google key — above your ${formatUsd(limit)} limit. Nothing is sent until you confirm.`}
-              <span className={ep.matrixConfirmRow}>
-                <button type="button" className={`${wf.tbtn} ${wf.runBtn}`} data-light-matrix-go
-                  onClick={(ev) => { if (confirmAsk && isDeliberateConfirm(confirmAsk.at, Date.now(), ev.detail)) spend(); }}>
-                  {`Confirm · Relight ${matrix.runs}`}
-                </button>
-                <button type="button" className={wf.tbtn} data-light-matrix-cancel autoFocus onClick={closeConfirm}>Cancel</button>
-              </span>
-            </div>
-          )}
-          <button ref={relightRef} type="button" className={`${wf.tbtn} ${wf.runBtn} ${s.relight}`} data-relight
-            aria-disabled={confirming} disabled={!!blocked}
-            title={blocked ?? (matrix.active
-              ? `${matrix.runs} Banana 3 call${matrix.runs === 1 ? '' : 's'} · ${matrix.formula}`
-              : `${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''} · ${onCount} light${onCount === 1 ? '' : 's'}`)}
-            onClick={relight}>
-            <Play size={13} />
-            {blocked ?? relightLabel}
-          </button>
+          {/* R19 SPEND (P1 — one spender): Relight = "Run this card" (the toolbar path). A lighting matrix is priced and,
+              above the project limit, confirmed by the toolbar like every card; runAll approves exactly the quoted
+              matrix for the runner. No spend from this panel. */}
+          <span data-relight title={blocked ?? (matrix.active
+            ? `${matrix.runs} Banana 3 call${matrix.runs === 1 ? '' : 's'} · ${matrix.formula}`
+            : `${settings.versions} Banana 3 call${settings.versions > 1 ? 's' : ''} · ${onCount} light${onCount === 1 ? '' : 's'}`)}>
+            {blocked ? <span className={s.muted}>{blocked}</span> : <RunThisCardButton nodeId={node.id} apiKey={apiKey} />}
+          </span>
         </>
       )}
 

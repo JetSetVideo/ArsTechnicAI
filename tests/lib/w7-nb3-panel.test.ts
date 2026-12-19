@@ -8,7 +8,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 // Server rendering reads a zustand store's INITIAL snapshot, so the store is replaced by a plain selector hook.
-const state: { nodes: unknown[]; edges: unknown[]; setParam: () => void; runNode: () => void } = { nodes: [], edges: [], setParam: () => {}, runNode: () => {} };
+// R19: + isRunning / runningNodeIds (the panel's Run is SPEND's "Run this card", which reads them).
+const state: { nodes: unknown[]; edges: unknown[]; setParam: () => void; runNode: () => void; isRunning: boolean; runningNodeIds: string[] } = { nodes: [], edges: [], setParam: () => {}, runNode: () => {}, isRunning: false, runningNodeIds: [] };
 vi.mock('@/stores/pipelineStore', () => ({ usePipelineStore: (sel: (s: typeof state) => unknown) => sel(state) }));
 import { nodePanelFor } from '@/components/workshop/nodePanels/registry';
 import '@/components/workshop/nodePanels/Nb3NodePanels';
@@ -34,7 +35,11 @@ function render(node: PipelineNode, wired = true, apiKey = 'k'): string {
   return renderToStaticMarkup(React.createElement(entry.Panel, { node, apiKey }));
 }
 
-const runDisabled = (html: string) => /<button[^>]*disabled=""[^>]*data-nb3-run|<button[^>]*data-nb3-run[^>]*disabled=""/.test(html);
+// R19 KIT/SPEND (P1): the panel's Run is "Run this card" (the toolbar path), aria-disabled (focusable) with the reason.
+const runBtn = (html: string) => /<button[^>]*data-run-this-card=[^>]*>/.exec(html.slice(html.indexOf('data-nb3-run')))?.[0] ?? '';
+const runDisabled = (html: string) => /aria-disabled="true"/.test(runBtn(html));
+/** The panel without its Run button (line 2 of "Run this card" is the toolbar's quote — the only price allowed). */
+const withoutRun = (html: string) => html.replace(/<button[^>]*data-run-this-card=[\s\S]*?<\/button>/g, '');
 
 describe('NB3 node panels', () => {
   beforeEach(() => { state.nodes = []; state.edges = []; });
@@ -49,8 +54,10 @@ describe('NB3 node panels', () => {
     expect(html).toContain('Import Image');
     expect(html).toContain('data-nb3-param="layerCount"');
     expect(html).toContain('data-nb3-param="names"');
-    expect(html).toMatch(/data-nb3-estimate[^>]*>Estimate ≈ <b>\$/);
-    expect(html).toContain('Run Split Layers');
+    // R19: no price in the panel (R17 L1 — the toolbar quotes + confirms); one "Run this card".
+    expect(withoutRun(html)).not.toMatch(/≈|\$\d/);
+    expect(html).toContain('data-nb3-facts');
+    expect(html).toContain('Run this card');
     expect(runDisabled(html)).toBe(false);
   });
 
@@ -58,7 +65,8 @@ describe('NB3 node panels', () => {
     const html = render(nb3('upscale'), false);
     expect(html).toContain('Wire a picture into the Image input');
     expect(html).toContain('data-nb3-plan-error');
-    expect(runDisabled(html)).toBe(true);
+    // R19 SPEND: "Run this card" shows the toolbar's refusal (blocked: wire a picture); a press opens the card, nothing is sent.
+    expect(runBtn(html)).toContain('data-run-this-card-state="blocked"');
   });
 
   it('Masked Edit: paint button, saved mask overlay, stale mask blocks Run', () => {
@@ -93,7 +101,9 @@ describe('NB3 node panels', () => {
 
   it('no API key → Run disabled with a hint', () => {
     const html = render(nb3('upscale'), true, '');
-    expect(html).toContain('(needs API key)');
-    expect(runDisabled(html)).toBe(true);
+    // R19 SPEND: the key is the toolbar's (runThisCard runs through the mounted toolbar with ITS key and its checks);
+    // the panel has no own Run that could spend without it.
+    expect(html.match(/data-run-this-card=/g)?.length).toBe(1);
+    expect(html).not.toMatch(/data-nb3-run[^>]*>Run Upscale/);
   });
 });

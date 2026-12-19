@@ -21,7 +21,7 @@
   border-radius: 10px;
 }
 .faceLead { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.9); }
-.faceHint { font-size: 10.5px; color: rgba(255, 255, 255, 0.55); max-width: 240px; line-height: 1.35; }
+.faceHint { font-size: 11px; color: rgba(255, 255, 255, 0.62); max-width: 240px; line-height: 1.35; }
 .faceFile { background: rgb(24, 24, 30); }
 /* Over a picture: the strip sits at the TOP (the card's version scrubber owns the bottom edge). Only the strip takes
    the pointer, except while files are dragged (then the whole face is a drop target). */

@@ -246,14 +246,13 @@ registerRunner(CHARACTER_SHEET_TYPE, async (ctx) => {
     if (data) images.push(data);
   }
   const count = Math.max(1, Math.min(6, Number(node.params.variantCount ?? 1)));
-  const seedParam = Number(node.params.seed ?? -1);
   const from = [
     ...(wires.character ? [{ nodeId: wires.character.id, variantId: wires.character.variants[0]?.id ?? '', port: 'character' }] : []),
     ...plan.pictures.filter((x) => x.nodeId && x.variantId).map((x) => ({ nodeId: x.nodeId!, variantId: x.variantId!, port: x.role === 'face' ? 'ref' : 'style' })),
   ];
   for (let i = 0; i < count; i += 1) {
     if (ctx.stopped()) break;
-    const seed = seedParam >= 0 ? seedParam + i : Math.floor(Math.random() * 1e9);
+    const seed = undefined; // R19 P2: the route takes no seed — never label a version with one it did not use.
     const resp = await fetch('/api/pipeline/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

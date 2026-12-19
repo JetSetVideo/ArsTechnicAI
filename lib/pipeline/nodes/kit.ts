@@ -13,7 +13,6 @@ import type { ParamDef, ParamOption, PipelineNodeDef } from '@/types/pipeline';
 export interface NodeKit {
   /** `opts(['value', 'Label'], …)` → ParamOption[] */
   opts: (...values: [string, string][]) => ParamOption[];
-  seedParam: ParamDef;
   variantCountParam: ParamDef;
   ASPECT_RATIOS: ParamOption[];
   ART_STYLES: ParamOption[];
