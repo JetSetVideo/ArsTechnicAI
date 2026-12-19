@@ -17,7 +17,6 @@ import { untagCard } from './prompt/promptEdit';
 import styles from './WorkshopFlow.module.css';
 import { ExpandPlacementField, ExpandSourcesField } from './expand/ExpandFields';
 import expandStyles from './expand/ExpandFields.module.css';
-import { requestExpandStop } from '@/lib/expand/client';
 import { ImportPanel, isImportPictureNode } from './import/ImportPictures';
 import dynamic from 'next/dynamic';
 import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex, type InspectorTab } from './inspector/tabs';
@@ -254,6 +253,19 @@ const parseTags = (text: string) => text.split(',').map((t) => t.trim()).filter(
  * R16 K10 (ADV-03): the inspector title of every card but a Character (whose field edits its bible name). Live rename
  * as before, but the field shows the RAW text being typed — `displayTitle` trims, so a typed space vanished.
  */
+/** R18 N1: a version picture that cannot load shows a plain placeholder (with the reason on hover), never a broken image. */
+function VersionThumb({ src, label }: { src: string; label?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [src]);
+  if (failed) {
+    return (
+      <span className={styles.variantThumb} role="img" aria-label={`${label ?? 'Version'} — can't show it here`} title="Can't show it here — the file could not be loaded"
+        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#fbbf24', fontSize: '0.69rem', background: 'rgba(255,255,255,0.05)' }}>?</span>
+    );
+  }
+  return <img src={src} alt={label} className={styles.variantThumb} onError={() => setFailed(true)} />;
+}
+
 function NodeTitleInput({ node, className }: { node: PipelineNode; className?: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => { setDraft(null); }, [node.id]);
@@ -329,6 +341,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
   const tab = effectiveTab(tabs, storedTab);
   // W7: node types with their own panel (components/workshop/nodePanels).
   const customPanel = nodePanelFor(node.type);
+  const VersionsHead = customPanel?.versionsHead;
   const tabId = (id: string) => `insp-tab-${node.id}-${id}`;
   const panelId = (id: string) => `insp-panel-${node.id}-${id}`;
   const panelProps = (id: string) => ({ role: 'tabpanel' as const, id: panelId(id), 'aria-labelledby': tabId(id), tabIndex: -1 });
@@ -594,6 +607,8 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
 
       {tab === 'layers' && (
         <div className={styles.inspectorBody} {...panelProps('layers')}>
+          {/* R18 N7: a card type's own head of the Versions tab (Resize: "Last saved … · Show in Explorer"). */}
+          {VersionsHead && <VersionsHead node={node} />}
           {/* Unified Versions stack — for text nodes, versions ARE the layers; for image nodes, switch versions right above overlay layers */}
           <div className={styles.section}>
             <div className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -621,7 +636,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
                       className={`${styles.variantRow} ${active ? styles.variantActive : ''}`}
                       onClick={() => selectVariant(node.id, v.id)}
                     >
-                      {v.image && <img src={v.image} alt={v.label} className={styles.variantThumb} />}
+                      {v.image && <VersionThumb src={v.image} label={v.label} />}
                       <div className={styles.variantInfo}>
                         <div className={styles.variantLabel}>
                           <span>v{v.version ?? 1} · {v.label}</span>
@@ -804,17 +819,11 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
               : def.execution.startsWith('banana')
                 ? ' · powered by your Google Nano Banana 2 key'
                 : ''}
-          {def.execution === 'expand' ? ' · uses your Google key (Nano Banana Pro by default)' : ''}
         </div>
 
         {def.execution === 'expand' && node.error && !isRunning && (
           <div className={`${expandStyles.summary} ${node.status === 'error' ? expandStyles.summaryError : ''}`} role="status">
             {node.error}
-          </div>
-        )}
-        {def.execution === 'expand' && node.status === 'done' && !node.error && node.variants.length > 0 && (
-          <div className={expandStyles.summary} role="status">
-            Last saved: {String(node.variants[0]?.meta?.outputPath ?? node.variants[0]?.label)}
           </div>
         )}
 
@@ -922,21 +931,9 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
       </div>
       )}
 
-      {def.execution === 'expand' && isRunning && typeof node.progress === 'number' && (
-        <div className={expandStyles.progress} aria-hidden><span style={{ width: `${Math.round(node.progress * 100)}%` }} /></div>
-      )}
-      {def.execution === 'expand' ? (
-      <button
-        className={`${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`}
-        onClick={() => (isRunning ? requestExpandStop(node.id) : void runNode(node.id, apiKey))}
-        title={isRunning ? 'Finish the current picture, then stop' : 'Expand and save beside the originals'}
-      >
-        {isRunning ? <Loader2 size={14} className={styles.spin} /> : <Play size={14} />}
-        {isRunning
-          ? `Expanding${typeof node.progress === 'number' ? ` ${Math.round(node.progress * 100)}%` : '…'} — click to stop`
-          : 'Expand & save'}
-      </button>
-      ) : !importNode && !customPanel?.ownsRun && (
+      {/* R18 N6: no Expand-and-save button — the toolbar runs, prices and stops Resize (stopRun → requestExpandStop); the
+          Resize panel shows progress + its own Stop in its status line. */}
+      {def.execution !== 'expand' && !importNode && !customPanel?.ownsRun && (
       <button
         className={`${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`}
         disabled={isRunning}

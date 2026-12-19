@@ -31,13 +31,24 @@ export const SHAPE_RATIOS = [
   { value: '16:9', label: '16:9 — YouTube, TV' },
   { value: '21:9', label: '21:9 — Ultrawide' },
   { value: '2.39:1', label: '2.39:1 — Anamorphic cinema' },
+  // R18 N8: the four extra shapes Google documents for Nano Banana 3 / 2.1 / 2 (banners, tall strips).
+  { value: '4:1', label: '4:1 — Banner' },
+  { value: '1:4', label: '1:4 — Tall strip' },
+  { value: '8:1', label: '8:1 — Wide banner' },
+  { value: '1:8', label: '1:8 — Very tall strip' },
   { value: 'custom', label: 'Custom W:H' },
 ] as const;
 
+/**
+ * Stored `fit` values. R18 N2: four modes chosen explicitly — Extend (model) · Fit (cut = `crop`, keep all with bands =
+ * `fit`) · Zoom (`zoom`, crop in on a focus area) · Scale (`scale`, size only). Old values keep their meaning.
+ */
 export const FIT_MODES = [
   { value: 'extend', label: 'Extend — add new picture around (AI)' },
-  { value: 'crop', label: 'Crop — cut to the shape (free, no AI)' },
-  { value: 'fit', label: 'Fit — letterbox with a colour (free, no AI)' },
+  { value: 'crop', label: 'Fit — cut the edges to the shape (free, no AI)' },
+  { value: 'fit', label: 'Fit — keep it all, add bands (free, no AI)' },
+  { value: 'zoom', label: 'Zoom — crop in on a focus area (free, no AI)' },
+  { value: 'scale', label: 'Scale — size only, same shape (free, no AI)' },
 ] as const;
 
 export const OUTPUT_SIZES = [
@@ -63,7 +74,7 @@ export const ORIGINAL_PIXELS = [
   { value: 'keep', label: 'Keep exact — paste the enlarged original back' },
 ] as const;
 
-export type FitMode = 'extend' | 'crop' | 'fit';
+export type FitMode = 'extend' | 'crop' | 'fit' | 'zoom' | 'scale';
 export type OutputSizeId = 'source' | '1K' | '2K' | '4K' | '8K' | 'exact';
 export type AnchorId = 'tl' | 't' | 'tr' | 'l' | 'c' | 'r' | 'bl' | 'b' | 'br';
 
@@ -81,6 +92,12 @@ export interface ResizeSettings {
   outputSize: OutputSizeId;
   exact: Size;
   placement: Placement;
+  /** Zoom: ≥ 1 (1 = the largest crop of the shape, like Fit). */
+  zoom: number;
+  /** Zoom (and Fit cut with anchor Free): centre of the kept area in the source, 0–1. */
+  focus: { x: number; y: number };
+  /** Scale with Source pixels: percent of the source size (100 = same). */
+  scalePct: number;
   /** Legacy only. */
   size?: string;
   custom?: Partial<Size>;
@@ -106,6 +123,9 @@ export function resizeSettings(params: Record<string, unknown> | undefined): Res
     outputSize,
     exact: { w: num(p.exactWidth, 2048), h: num(p.exactHeight, 2048) },
     placement: normalizePlacement(p.placement ?? DEFAULT_PLACEMENT),
+    zoom: Math.max(1, Math.min(16, num(p.zoom, 2))),
+    focus: { x: Math.max(0, Math.min(1, num(p.focusX, 0.5))), y: Math.max(0, Math.min(1, num(p.focusY, 0.5))) },
+    scalePct: Math.max(1, Math.min(800, num(p.scalePct, 100))),
     size: typeof p.size === 'string' ? p.size : undefined,
     custom: { w: num(p.customWidth, 1920), h: num(p.customHeight, 1080) },
   };
@@ -130,7 +150,7 @@ export function shapeRatio(src: Size, s: ResizeSettings): number {
   if (hasExtend(s)) {
     return (src.w * (1 + (s.extend.left + s.extend.right) / 100)) / (src.h * (1 + (s.extend.top + s.extend.bottom) / 100));
   }
-  if (s.ratio === 'keep') return sr;
+  if (s.ratio === 'keep' || s.fit === 'scale') return sr; // Scale = size only, never another shape
   if (s.ratio === 'custom') return s.customRatio[0] / s.customRatio[1];
   const r = parseRatio(s.ratio);
   return Number.isFinite(r) ? r : sr;
@@ -148,9 +168,18 @@ function bound(w: number, h: number): Size {
 export function resizeCanvas(src: Size, s: ResizeSettings): Size {
   const sw = Math.max(1, src.w);
   const sh = Math.max(1, src.h);
-  if (s.outputSize === 'exact') return bound(s.exact.w, s.exact.h);
   const r = shapeRatio(src, s);
+  if (s.fit === 'scale') {
+    // Size only: the source shape at the asked size. Exact W × H = the largest same-shape size inside that box.
+    if (s.outputSize === 'exact') { const k = Math.min(s.exact.w / sw, s.exact.h / sh); return bound(sw * k, sh * k); }
+    if (s.outputSize === 'source') return bound(sw * s.scalePct / 100, sh * s.scalePct / 100);
+  }
+  if (s.outputSize === 'exact') return bound(s.exact.w, s.exact.h);
   if (s.outputSize === 'source') {
+    if (s.fit === 'zoom') { // the kept area at its own pixels
+      const cw = sw / sh > r ? sh * r : sw;
+      return bound(cw / s.zoom, cw / r / s.zoom);
+    }
     if (hasExtend(s)) return bound(sw * (1 + (s.extend.left + s.extend.right) / 100), sh * (1 + (s.extend.top + s.extend.bottom) / 100));
     if (s.fit === 'crop') return sw / sh > r ? bound(sh * r, sh) : bound(sw, sw / r);
     return sw / sh < r ? bound(sh * r, sh) : bound(sw, sw / r); // grow the shorter side (old Expand behaviour)
@@ -202,7 +231,7 @@ export function extendScale(src: Size, canvas: Size, s: ResizeSettings): number 
   return Math.min(fs, Math.max(1, room));
 }
 
-export function resizeLayout(src: Size, s: ResizeSettings, resolution?: unknown): ResizeLayout {
+export function resizeLayout(src: Size, s: ResizeSettings, resolution?: unknown, model?: string): ResizeLayout {
   const sw = Math.max(1, src.w);
   const sh = Math.max(1, src.h);
   if (s.legacy) {
@@ -221,11 +250,23 @@ export function resizeLayout(src: Size, s: ResizeSettings, resolution?: unknown)
   const canvas = resizeCanvas({ w: sw, h: sh }, s);
   let scale: number;
   if (s.fit === 'crop') scale = Math.max(canvas.w / sw, canvas.h / sh);
+  else if (s.fit === 'zoom') scale = Math.max(canvas.w / sw, canvas.h / sh) * s.zoom;
+  else if (s.fit === 'scale') scale = Math.max(canvas.w / sw, canvas.h / sh);
   else if (s.fit === 'fit') scale = fitScale(canvas, { w: sw, h: sh });
   else scale = extendScale({ w: sw, h: sh }, canvas, s);
   let anchor: AnchorId | 'free';
   let rect: Rect;
-  if (s.fit === 'extend' && s.anchor === 'free') {
+  if (s.fit === 'zoom' || s.fit === 'scale' || (s.fit === 'crop' && s.anchor === 'free')) {
+    // Free modes that keep part of the picture: the focus point (source 0–1) goes to the frame centre, clamped so the
+    // picture always covers the whole frame (never an empty band). Scale covers exactly (same shape).
+    const w = Math.max(canvas.w, Math.round(sw * scale));
+    const h = Math.max(canvas.h, Math.round(sh * scale));
+    const f = s.fit === 'scale' ? { x: 0.5, y: 0.5 } : s.focus;
+    const x = Math.round(Math.min(0, Math.max(canvas.w - w, canvas.w / 2 - f.x * w)));
+    const y = Math.round(Math.min(0, Math.max(canvas.h - h, canvas.h / 2 - f.y * h)));
+    rect = { x, y, w, h };
+    anchor = s.fit === 'scale' ? 'c' : 'free';
+  } else if (s.fit === 'extend' && s.anchor === 'free') {
     scale *= s.placement.scale;
     const w = Math.max(1, Math.round(sw * scale));
     const h = Math.max(1, Math.round(sh * scale));
@@ -246,7 +287,7 @@ export function resizeLayout(src: Size, s: ResizeSettings, resolution?: unknown)
     }
   }
   const cov = coverage(canvas, rect);
-  const mf = modelFrame(canvas);
+  const mf = modelFrame(canvas, model);
   const tier: ImageSizeTier = s.outputSize === '1K' || s.outputSize === '2K' || s.outputSize === '4K'
     ? s.outputSize
     : s.outputSize === '8K' ? '4K' : autoImageSize(mf.frame);
@@ -292,8 +333,15 @@ export function planLine(src: Size, s: ResizeSettings, layout: ResizeLayout): st
   const size = s.legacy ? 'legacy size' : s.outputSize === 'source' ? 'source pixels' : s.outputSize === 'exact' ? 'exact' : s.outputSize;
   const shape = s.legacy ? '' : `, ${s.ratio === 'keep' ? 'original shape' : s.ratio === 'custom' ? `${s.customRatio[0]}:${s.customRatio[1]}` : s.ratio}`;
   const k = Math.round(layout.enlarge * 10) / 10;
-  const verb = k > 1.05 ? `enlarged ${k}×` : k < 0.95 ? `shrunk to ${Math.round(layout.enlarge * 100)} %` : 'at its own size';
-  const model = layout.needsModel ? ` · model frame ${layout.frameRatio} · ${layout.tier}` : ' · no AI call';
+  let verb = k > 1.05 ? `enlarged ${k}×` : k < 0.95 ? `shrunk to ${Math.round(layout.enlarge * 100)} %` : 'at its own size';
+  if (layout.fit === 'crop' || layout.fit === 'zoom') {
+    // R18: what Fit/Zoom throws away, in plain words.
+    const kept = (Math.min(layout.canvas.w, layout.rect.w) * Math.min(layout.canvas.h, layout.rect.h)) / Math.max(1, layout.rect.w * layout.rect.h);
+    const cut = Math.round((1 - kept) * 100);
+    verb = `${layout.fit === 'zoom' ? `zoom ×${Math.round(s.zoom * 10) / 10} — ` : ''}${cut > 0 ? `cut ${cut} %` : 'nothing cut'} · ${verb}`;
+  }
+  if (k > 1.5 && !layout.needsModel) verb += ' — soft';
+  const model = layout.needsModel ? ` · model frame ${layout.frameRatio} · ${layout.tier}` : layout.fit === 'extend' ? ' · no AI call' : ' · free — no model';
   return `${layout.canvas.w} × ${layout.canvas.h} px (${size}${shape}) · your picture ${src.w} × ${src.h} → ${verb}${model}`;
 }
 

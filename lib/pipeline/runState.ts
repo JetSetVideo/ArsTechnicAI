@@ -21,8 +21,9 @@ import { BANANA_TEXT_MODEL_NAMES, BANANA_TEXT_MODELS, textModelOf } from '@/lib/
 import { familyOf, MODEL_FAMILIES, type ModelFamily } from '@/lib/usage/providers';
 import type { ModelFailure } from './modelError';
 import { keyModelsFor, servedFirst } from '@/lib/ai/keyModels';
+import { resizeModel } from '@/lib/expand/plan';
 import {
-  MODEL_OPTIONS, isGenerateModel, modelSwitchPatch,
+  MODEL_OPTIONS, isGenerateModel, modelByApiId, modelSwitchPatch,
   type GenerateModelId, type ModelOptionSet,
 } from '@/lib/pipeline/generateModels';
 import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
@@ -170,6 +171,15 @@ export function cardModel(node: Pick<PipelineNode, 'type' | 'params'>): CardMode
     const id = node.params.model.trim();
     const known = GENERATE_MODELS[id as GenerateModel];
     return known ? cardModelFor(known.apiModel, known.label) : cardModelFor(id);
+  }
+  // R18 N3 (RS-4): a Resize names the model its Extend really sends (PLAN `resizeModel`: stored, missing = Pro, the
+  // pre-R18 default) — never NB2 for every Resize (that made answeredBy print a false "fallback"). Fit / Zoom / Scale
+  // call no model.
+  if (node.type === 'image-expand') {
+    const api = resizeModel(node.params);
+    if (!api) return undefined;
+    const m = modelByApiId(api);
+    return m ? cardModelFor(m.apiModel, m.label) : cardModelFor(api.replace(/^models\//, ''));
   }
   if (exec === 'nb3') return cardModelFor(GENERATE_MODELS.nb3.apiModel);
   if (exec === 'banana-text') return cardModelFor(TEXT_MODEL.apiModel);

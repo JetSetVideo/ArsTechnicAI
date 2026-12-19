@@ -8,11 +8,13 @@ export const InspectorPreview: React.FC<{
   onOpen: () => void;
   children?: React.ReactNode;
 }> = ({ variant, onOpen, children }) => {
-  if (!variant.image) return null;
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => { setFailed(false); }, [variant.image]);
+  if (!variant.image || failed) return null; // R18 N1: the Versions head already says why it cannot be shown
   return (
     <button type="button" className={css.preview} onClick={onOpen} title="Open full layer editor" aria-label={`Open ${variant.label} in the full layer editor`} data-inspector-preview>
       <span className={css.previewFrame}>
-        <img src={variant.image} alt="" />
+        <img src={variant.image} alt="" onError={() => setFailed(true)} />
         {children}
       </span>
     </button>

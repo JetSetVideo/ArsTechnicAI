@@ -12,17 +12,30 @@
 //     `data-canvas-overlay` + stopped pointer/key/wheel events keep the canvas (drag, pan, Delete, zoom) out of it.
 //   • Keyboard: Enter/Space/↓ open on the current row; ↑/↓/Home/End move; Enter/Space pick; Esc/Tab close (focus back).
 // Pure rules live in lib/pipeline/runState.ts (`modelMenuRows`, `modelSwitch`, `modelMenuNote`).
+//
+// R18 lane MODEL (N3 / RS-4): the same chip on the Resize card (`image-expand`). Only Extend uses a model; in Fit /
+// Zoom / Scale every row is off with "<Mode> needs no model". Rows = the Generate picture models (all of them edit
+// pictures = can Extend), served first, the card's per-model memory (outputSize / originalPixels), menu price = the
+// toolbar's price for one picture (`modelMenuPrices` when it prices Resize, else `nodeRunEstimate` per picture).
+// Pure Resize rules: lib/pipeline/generateModels.ts (`resizeMenuRows`, `resizeModelSwitch`, `resizeMenuNote`).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Check } from 'lucide-react';
-import type { PipelineNode } from '@/types/pipeline';
+import type { PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useSettingsStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
 import { useKeyModels } from '@/lib/ai/keyModels';
-import { modelMenuPrices } from '@/lib/pipeline/runQuote';
+import { modelMenuPrices, nodeRunEstimate } from '@/lib/pipeline/runQuote';
+import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
+import * as resizePlan from '@/lib/expand/plan';
+import * as expandPrompt from '@/lib/expand/prompt';
+import {
+  GENERATE_MODEL_IDS, MODEL_OPTIONS, resizeMenuNote, resizeMenuRows, resizeModeOf, resizeModelOf, resizeModelSwitch,
+  resizeModelSwitchPatch, type ResizeMode,
+} from '@/lib/pipeline/generateModels';
 import { useUserStore } from '@/stores/userStore';
 import {
   cardModel, modelFailureFor, modelFailuresVersion, modelMenuNote, modelMenuRows, modelParamOf, modelSwitch,
@@ -51,6 +64,42 @@ const EDGE = 8;
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
+const RESIZE_NODE = 'image-expand';
+/**
+ * What an unset Resize `model` runs: PLAN's LEGACY_EXPAND_MODEL (Pro, the pre-R18 default — `resizeModel()` sends it),
+ * else the node def default. New cards store their model explicitly, so this only names very old cards right.
+ */
+const resizeUnset = (): unknown => (expandPrompt as unknown as { LEGACY_EXPAND_MODEL?: string }).LEGACY_EXPAND_MODEL
+  ?? PIPELINE_NODE_DEFS[RESIZE_NODE]?.params.find((p) => p.id === 'model')?.default;
+/** The card's Resize mode: the PLAN lane's `resizeMode(params)` (legacy cards = Extend), else the stored params. */
+function resizeMode(params: Record<string, unknown> | undefined): ResizeMode {
+  const modeOf = (resizePlan as unknown as { resizeMode?: (p: Record<string, unknown>) => unknown }).resizeMode;
+  let explicit: unknown;
+  try { explicit = typeof modeOf === 'function' ? modeOf(params ?? {}) : undefined; } catch { explicit = undefined; }
+  return resizeModeOf(params, explicit);
+}
+
+/**
+ * Menu prices for a Resize card = the toolbar's price of ONE picture with this card's settings after switching to
+ * each model. Uses runQuote's `modelMenuPrices` when it prices Resize (PRICE lane), else `nodeRunEstimate` / runs —
+ * the same function the toolbar sums, so the two never disagree.
+ */
+export function resizeMenuPrices(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { project?: string } = {}): Record<string, number | null> {
+  const own = modelMenuPrices(node, nodes, edges, opts);
+  if (Object.keys(own).length) return own;
+  const out: Record<string, number | null> = {};
+  const unset = resizeUnset();
+  const current = resizeModelOf(node.params, unset);
+  for (const id of GENERATE_MODEL_IDS) {
+    const params = id === current ? node.params : { ...node.params, ...resizeModelSwitchPatch(node.params ?? {}, id, unset).patch };
+    try {
+      const e = nodeRunEstimate({ ...node, params } as PipelineNode, nodes, edges);
+      out[MODEL_OPTIONS[id].apiModel] = e.runs > 0 ? e.usd / e.runs : 0;
+    } catch { out[MODEL_OPTIONS[id].apiModel] = null; }
+  }
+  return out;
+}
+
 function useWorkshopKey(apiKey?: string): string {
   const fromSettings = useSettingsStore((st) => st.settings?.aiProvider?.apiKeys?.GOOGLE_IMAGEN || st.settings?.aiProvider?.apiKey || '');
   return apiKey ?? fromSettings;
@@ -77,22 +126,34 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
   const chipRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const model = cardModel(node);
-  const textMode = (node.params?.mode ?? 'image') === 'text';
+  const isResize = node.type === RESIZE_NODE;
+  const resizeId = isResize ? resizeModelOf(node.params, resizeUnset()) : undefined;
+  const mode: ResizeMode | undefined = isResize ? resizeMode(node.params) : undefined;
+  const model = isResize ? undefined : cardModel(node);
+  const textMode = !isResize && (node.params?.mode ?? 'image') === 'text';
   const param = modelParamOf(node);
-  const name = model?.short ?? 'Choose a model';
-  const cardTitle = node.title || 'Generate';
+  const name = resizeId ? MODEL_OPTIONS[resizeId].short : model?.short ?? 'Choose a model';
+  const cardTitle = node.title || (isResize ? 'Resize' : 'Generate');
 
   const rows: ModelMenuRow[] = useMemo(
     () => {
       if (!open) return [];
       // R17 FIX M4 (money P3): the menu price = the toolbar's 1-picture price with THIS card's settings (once per open).
       const st = usePipelineStore.getState();
+      if (isResize) {
+        const fresh = st.nodes.find((n) => n.id === node.id) ?? node;
+        const project = useUserStore.getState().currentProject?.name || undefined;
+        const prices = resizeMenuPrices(fresh, st.nodes, st.edges, { project });
+        // Generate's rows for the same model (key notes, served-first order, price labels), rewritten for Extend.
+        const asGenerate = { id: node.id, type: 'generate', params: { model: resizeId } } as Pick<PipelineNode, 'id' | 'type' | 'params'>;
+        const base = modelMenuRows(asGenerate, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key, prices });
+        return resizeMenuRows(base, fresh.params, { unset: resizeUnset(), mode });
+      }
       const prices = node.type === 'generate' ? modelMenuPrices(st.nodes.find((n) => n.id === node.id) ?? node, st.nodes, st.edges, { project: useUserStore.getState().currentProject?.name || undefined }) : undefined;
       return modelMenuRows(node, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key, ...(prices ? { prices } : {}) });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [open, node.params, node.type, node.id, km, key],
+    [open, node.params, node.type, node.id, km, key, mode, resizeId],
   );
 
   const close = useCallback((refocus: boolean) => {
@@ -139,7 +200,9 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
     const store = usePipelineStore.getState();
     const fresh = store.nodes.find((n) => n.id === node.id);
     if (!fresh) { close(false); return; }
-    const change = modelSwitch(fresh, row.id);
+    const change = isResize
+      ? resizeModelSwitch(fresh, row.id, { unset: resizeUnset(), mode: resizeMode(fresh.params) })
+      : modelSwitch(fresh, row.id);
     if (!change) { close(true); return; }
     // ONE write (model + snapped options) = one undo step; `model` drives no ports so no wire is touched.
     store.retypeNode(node.id, change.patch);
@@ -181,7 +244,11 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
   };
 
   const hook = fieldHook ?? placement === 'panel';
-  const chipLabel = `Model: ${name} — choose another model for ${cardTitle}${textMode ? '' : ' (prices per picture inside)'}`;
+  const chipLabel = isResize
+    ? mode === 'extend'
+      ? `Model: ${name} — choose the model ${cardTitle} uses to Extend (prices per picture inside)`
+      : `Model: ${name} — only Extend uses a model; ${mode === 'fit' ? 'Fit' : mode === 'zoom' ? 'Zoom' : 'Scale'} is free`
+    : `Model: ${name} — choose another model for ${cardTitle}${textMode ? '' : ' (prices per picture inside)'}`;
 
   return (
     <>
@@ -190,6 +257,8 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
         type="button"
         className={`${placement === 'card' ? s.chipCard : s.chipPanel} ${open ? s.chipOpen : ''} ${className ?? ''}`}
         data-gen-model-chip={placement}
+        data-model-chip-for={node.type}
+        {...(isResize ? { 'data-resize-mode': mode } : {})}
         {...(hook ? { 'data-gen-param': param } : {})}
         aria-haspopup="menu"
         aria-expanded={!!open}
@@ -221,7 +290,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
           onWheel={stop}
           onContextMenu={stop}
         >
-          <div className={s.note} data-gen-model-note>{modelMenuNote(km, textMode)}</div>
+          <div className={s.note} data-gen-model-note>{isResize ? resizeMenuNote(mode ?? 'extend', modelMenuNote(km, false)) : modelMenuNote(km, textMode)}</div>
           {rows.map((r) => (
             <button
               key={r.apiModel}

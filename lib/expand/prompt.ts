@@ -18,7 +18,12 @@ export const EXPAND_MODELS = [
   { value: 'gemini-2.5-flash-image', label: 'Nano Banana (Gemini 2.5 Flash Image) — legacy' },
 ] as const;
 
-export const DEFAULT_EXPAND_MODEL = EXPAND_MODELS[0].value;
+/**
+ * R18 N3: new Extend cards use Nano Banana 3 (hard mask keeps the original pixels exact; 1/3 the Pro price). Cards made
+ * before R18 stored their model (Pro by default) and keep it; a card with NO stored model ran on Pro, so it stays Pro.
+ */
+export const DEFAULT_EXPAND_MODEL = 'gemini-nano-banana-3';
+export const LEGACY_EXPAND_MODEL = 'gemini-3-pro-image';
 
 /** The sentence that makes the model continue a cropped subject (W7 D2 / P-photo-2). `{FRAMING}` is filled from `framing`. */
 export const SUBJECT_SENTENCE = 'The original is a crop of a larger photograph. Anything its edges cut through — a person\u2019s neck, shoulders, chest, arms, hands, clothing, hair, or an object — must continue naturally into the new area as the same subject: same identity, same clothing (cut, fabric, colour, pattern, collar, tie, buttons), same pose and body proportions implied by the head and shoulders, lit by the same light. {FRAMING} Only after the subject is complete, continue the background behind it exactly as it looks around the original (same tone, gradient, texture and blur).';

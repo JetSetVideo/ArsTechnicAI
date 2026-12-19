@@ -1,0 +1,182 @@
+/* R18 lane FACE — Resize card face. Same surface + type scale as the Generate face (GenerateCardFace.module.css):
+   text ≥ 11 px at 100 %, colours ≥ 4.5:1 on rgb(19,17,33), targets ≥ 24 px tall. */
+
+.face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgb(19, 17, 33);
+  color: #e6e6f2;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  pointer-events: none;
+}
+
+.band {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* the versions badge always sits in the top-right corner of a Resize card (SPEC N5): keep the words clear of it */
+  padding: 5px 104px 6px 7px;
+  background: rgb(19, 17, 33);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  pointer-events: auto;
+  min-width: 0;
+}
+
+.sentence {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  min-width: 0;
+}
+
+.lead { color: #c4c4d6; font-weight: 600; }
+
+.word {
+  min-height: 24px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: none;
+  border-bottom: 1px dotted rgba(230, 230, 242, 0.55);
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #f1f1fa;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.word:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.word:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.wordDim { color: #b3b3c9; font-weight: 500; border-bottom-color: rgba(179, 179, 201, 0.5); }
+
+.chip { max-width: 100%; min-width: 0; }
+
+/* Fit / Zoom / Scale: the plain words where the model chip would be (no price, ever). */
+.free { color: #b3b3c9; font-weight: 500; white-space: nowrap; }
+
+.spin { color: #c4c4d6; animation: rcfSpin 1s linear infinite; }
+@keyframes rcfSpin { to { transform: rotate(360deg); } }
+
+.failed { margin: 0; display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+.failedText {
+  margin: 0;
+  color: #fcd0d0;
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fixes { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.fix,
+.detailsBtn {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fix { border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.07); color: #f1f1fa; }
+.fix:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.detailsBtn { border: none; background: transparent; color: #c4c4d6; text-decoration: underline dotted; }
+.detailsBtn:hover { color: #fff; }
+.fix:focus-visible,
+.detailsBtn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.details {
+  margin: 0;
+  max-height: 46px;
+  overflow: auto;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #0c0b16;
+  color: #d6d6e6;
+  font: 11px/1.3 Menlo, ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.picture { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* The card's `.nodePreview img { object-fit: cover }` (0,1,1) beats one class: prefix it. */
+.face .picture { object-fit: contain; }
+
+/* Before a run: the wired picture with the planned frame (SVG, contain-fitted by its viewBox). */
+.planned { position: relative; width: 100%; height: 100%; min-height: 0; }
+.planSvg { position: absolute; inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); display: block; }
+.planNote {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(12, 11, 22, 0.86);
+  color: #e6e6f2;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* A result that does not load (SPEC N1): a visible state, never a broken image. */
+.cantShow {
+  align-self: stretch;
+  justify-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 4px;
+  padding: 6px 10px;
+  color: #fcd0d0;
+  text-align: center;
+  border: 1px dashed rgba(252, 208, 208, 0.45);
+  border-radius: 6px;
+  min-height: 0;
+  overflow: hidden;
+}
+.cantShowText { font-weight: 600; overflow-wrap: anywhere; }
+.cantShowFile { color: #d6d6e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cantShowNote { color: #d6d6e6; font-weight: 500; overflow-wrap: anywhere; }
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 6px 10px;
+  border: 1px dashed rgba(230, 230, 242, 0.3);
+  border-radius: 6px;
+  background: transparent;
+  color: #c4c4d6;
+  font: inherit;
+  cursor: pointer;
+}
+.empty:hover { color: #fff; border-color: rgba(230, 230, 242, 0.55); }
+.empty:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }

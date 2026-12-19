@@ -276,6 +276,17 @@ export const MODEL_RATIOS: [number, number][] = [
   [1, 1], [2, 3], [3, 2], [3, 4], [4, 3], [4, 5], [5, 4], [9, 16], [16, 9], [21, 9],
 ];
 
+/**
+ * R18 N8: Google's 14 documented ratios for Nano Banana 3 / 2.1 / 2 / Lite (adds 1:4 4:1 1:8 8:1). Nano Banana Pro
+ * and Nano Banana (2.5) keep the 10 above. A call without a model keeps the 10 (old requests stay byte-identical).
+ */
+export const MODEL_RATIOS_14: [number, number][] = [...MODEL_RATIOS, [1, 4], [4, 1], [1, 8], [8, 1]];
+const TEN_RATIO_MODELS = new Set(['gemini-3-pro-image', 'gemini-3-pro-image-preview', 'gemini-2.5-flash-image', 'gemini-2.5-flash-image-preview']);
+export function modelRatiosFor(model?: string): [number, number][] {
+  if (!model || TEN_RATIO_MODELS.has(model)) return MODEL_RATIOS;
+  return MODEL_RATIOS_14;
+}
+
 export interface ModelFrame {
   ratio: string;
   frame: Size;
@@ -284,12 +295,12 @@ export interface ModelFrame {
 }
 
 /** Closest MODEL_RATIOS enclosing frame for `canvas`, with centered offset. */
-export function modelFrame(canvas: Size): ModelFrame {
+export function modelFrame(canvas: Size, model?: string): ModelFrame {
   const cw = typeof canvas?.w === 'number' && Number.isFinite(canvas.w) && canvas.w > 0 ? canvas.w : 1;
   const ch = typeof canvas?.h === 'number' && Number.isFinite(canvas.h) && canvas.h > 0 ? canvas.h : 1;
   let best: ModelFrame | null = null;
   let bestArea = Infinity;
-  for (const [a, b] of MODEL_RATIOS) {
+  for (const [a, b] of modelRatiosFor(model)) {
     const r = a / b;
     const frame = cw / ch < r
       ? { w: Math.ceil(ch * r), h: ch }

@@ -34,8 +34,17 @@ export const resizeNodeDefs: NodeDefBuilder = (kit) => ({
         visibleWhen: { param: 'ratio', in: ['custom'] } },
       { id: 'customRatioH', label: 'Ratio height', widget: 'number', section: 'Shape', default: 4, min: 1, max: 100, step: 0.01,
         visibleWhen: { param: 'ratio', in: ['custom'] } },
-      { id: 'fit', label: 'Fit', widget: 'select', section: 'Shape', default: 'extend', options: pick(FIT_MODES),
-        help: 'Only Extend calls the model. Crop and Fit are free.' },
+      // R18 N2: the mode is chosen explicitly; new cards start on Fit (free). Old cards keep their stored value.
+      { id: 'fit', label: 'Mode', widget: 'select', section: 'Shape', default: 'crop', options: pick(FIT_MODES),
+        help: 'Only Extend calls a model. Fit, Zoom and Scale are free and run on this computer.' },
+      { id: 'zoom', label: 'Zoom', widget: 'number', section: 'Shape', default: 2, min: 1, max: 16, step: 0.1,
+        visibleWhen: { param: 'fit', in: ['zoom'] }, help: '×1 = the largest crop of the shape; ×2 keeps half the width.' },
+      { id: 'focusX', label: 'Focus across (0–1)', widget: 'number', section: 'Shape', default: 0.5, min: 0, max: 1, step: 0.01,
+        visibleWhen: { param: 'fit', in: ['zoom'] } },
+      { id: 'focusY', label: 'Focus down (0–1)', widget: 'number', section: 'Shape', default: 0.5, min: 0, max: 1, step: 0.01,
+        visibleWhen: { param: 'fit', in: ['zoom'] } },
+      { id: 'scalePct', label: 'Scale (%)', widget: 'number', section: 'Output size', default: 100, min: 1, max: 800, step: 1,
+        visibleWhen: { param: 'fit', in: ['scale'] }, help: 'Used with Source pixels: 50 % halves each side.' },
       { id: 'anchor', label: 'Original sits at', widget: 'select', section: 'Shape', default: 'auto', options: pick(ANCHORS),
         help: 'Auto = top centre for a portrait with new space below (head → body), centre otherwise.' },
       { id: 'extendTop', label: 'Add above (%)', widget: 'number', section: 'Shape', default: 0, min: 0, max: 400, step: 5, visibleWhen: { param: 'ratio', in: ['keep'] } },
@@ -47,7 +56,7 @@ export const resizeNodeDefs: NodeDefBuilder = (kit) => ({
         help: 'Drag to move (sets “Original sits at” to Free), drag a corner to resize; arrows nudge, ⇧ ×10.' },
       // 3. Output size
       { id: 'outputSize', label: 'Output size', widget: 'select', section: 'Output size', default: '2K', options: pick(OUTPUT_SIZES),
-        help: 'Long edge of the result. Your picture is enlarged into it, never shrunk to make room.' },
+        help: 'Long edge of the result. Extend can also shrink your picture inside the frame (drag a corner).' },
       { id: 'exactWidth', label: 'Width (px)', widget: 'number', section: 'Output size', default: 2048, min: 64, max: 8192, step: 1,
         visibleWhen: { param: 'outputSize', in: ['exact'] } },
       { id: 'exactHeight', label: 'Height (px)', widget: 'number', section: 'Output size', default: 2048, min: 64, max: 8192, step: 1,
@@ -70,11 +79,9 @@ export const resizeNodeDefs: NodeDefBuilder = (kit) => ({
       { id: 'negative', label: 'Avoid', widget: 'text', section: 'Content', placeholder: 'text, frames, extra limbs…', promptable: true },
       // 5. Model
       { id: 'model', label: 'Model', widget: 'select', section: 'Model', default: DEFAULT_EXPAND_MODEL,
-        options: EXPAND_MODELS.map((m) => ({ value: m.value, label: m.label })),
-        help: 'Falls back to the next model if your key cannot use this one.' },
-      { id: 'temperature', label: 'Creativity', widget: 'slider', section: 'Model', default: 1, min: 0, max: 2, step: 0.1,
-        help: 'Lower stays closer to what the edges suggest.' },
-      { ...kit.seedParam, section: 'Model' },
+        options: EXPAND_MODELS.map((m) => ({ value: m.value, label: m.label })), visibleWhen: { param: 'fit', in: ['extend'] } },
+      // R18 N3: Creativity (temperature) and Seed are no longer offered or sent (do-not-add list). Old cards keep the
+      // stored values untouched; run keys ignore them (lib/expand/plan.ts RESIZE_UNSENT_PARAMS).
       { ...kit.variantCountParam, section: 'Model', label: 'Alternatives per picture', max: 4,
         help: 'Each alternative is saved as its own file ({n} in the name).' },
       { id: 'feather', label: 'Seam blend (px)', widget: 'slider', section: 'Model', default: 24, min: 0, max: 128, step: 4 },

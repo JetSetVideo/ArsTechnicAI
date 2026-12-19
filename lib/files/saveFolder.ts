@@ -43,6 +43,20 @@ const HOME_DOT_BLOCKED = [
 /** Sub-folders of a blocked dot-folder that stay open (home-relative, lower case, trailing slash). */
 const HOME_DOT_ALLOWED = ['.hermes/cache/scratch/'];
 
+/**
+ * R18 N1: home-relative, lower case, trailing slash ("library/cloudstorage/onedrive-x/pics/"). True for a cloud-sync
+ * provider folder or anything below it: `~/Library/CloudStorage/<provider>/…` (OneDrive, Dropbox, Google Drive, Box…)
+ * and iCloud Drive `~/Library/Mobile Documents/com~apple~CloudDocs/…`. Never the CloudStorage root itself, never a
+ * dot-entry on the way (.Trash, .tmp…), never another Mobile Documents container (app data).
+ */
+export function isCloudFolder(homeRest: string): boolean {
+  const rest = homeRest.endsWith('/') ? homeRest : `${homeRest}/`;
+  const m = /^library\/cloudstorage\/([^/]+)\/(.*)$/.exec(rest) ?? /^library\/mobile documents\/(com~apple~clouddocs)\/(.*)$/.exec(rest);
+  if (!m) return false;
+  const segs = [m[1], ...m[2].split('/').filter(Boolean)];
+  return segs.every((s) => !s.startsWith('.'));
+}
+
 /** True when `abs` is `root` or inside it (case-insensitive: the Mac disk is). */
 function isInside(abs: string, root: string): boolean {
   const a = `${normalise(abs).toLowerCase().replace(/\/+$/, '')}/`;
@@ -104,6 +118,10 @@ export function isBlockedFolder(abs: string, home?: string, appRoots: readonly s
   // Home folders (as "~", or a literal /Users/<x>, /home/<x>): Library and the dot-folders that hold keys,
   // shell and tool config (.ssh, .config…). Other dot-folders (app caches, scratch dirs) stay allowed.
   const homeRest = /^\/~home\/(.*)$/.exec(lower)?.[1] ?? /^\/(?:volumes\/[^/]+\/)?(?:users|home)\/[^/]+\/(.*)$/.exec(lower)?.[1];
+  // R18 N1: cloud-sync folders are the user's own folders (OneDrive, Dropbox, Google Drive, iCloud Drive) even though
+  // macOS keeps them under ~/Library. Only a provider folder and below; the CloudStorage root, dot-entries and every
+  // other ~/Library folder stay blocked.
+  if (homeRest !== undefined && isCloudFolder(homeRest)) return false;
   if (homeRest !== undefined && (/^library\//.test(homeRest)
     || (HOME_DOT_BLOCKED.some((d) => homeRest.startsWith(`${d}/`)) && !HOME_DOT_ALLOWED.some((a) => homeRest.startsWith(a))))) return true;
   return false;

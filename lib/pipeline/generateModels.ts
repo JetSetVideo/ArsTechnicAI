@@ -520,3 +520,158 @@ export function modelSwitchPatch(params: Record<string, unknown>, to: GenerateMo
   patch[PER_MODEL_PARAM] = memory;
   return { patch, notices, restored: false };
 }
+
+// ── R18 lane MODEL (N3 / RS-4) — the model chip on the Resize card: Extend only ────────────────────────────────────
+//
+// Extend = an image EDIT with a bigger frame (docs/r18-resize/IDEAS.md §1, GOOGLE-OPTIONS §2): every model in
+// MODEL_OPTIONS edits pictures, so every one can Extend; only Nano Banana 3 keeps the original pixel-exact (hard
+// mask), the others paste the original back and blend the seam. Fit / Zoom / Scale run locally (sharp) — no model.
+//
+// Storage: a Resize card keeps the Google API id in `params.model` (lib/expand/prompt.ts EXPAND_MODELS values), so old
+// cards keep their stored model and their run keys; this table reads both spellings (API id or Generate id).
+// Per-model memory reuses `__perModel` (out of every key) for `outputSize` / `originalPixels` only.
+
+export type ResizeMode = 'extend' | 'fit' | 'zoom' | 'scale';
+export const RESIZE_MODE_WORDS: Record<ResizeMode, string> = { extend: 'Extend', fit: 'Fit', zoom: 'Zoom', scale: 'Scale' };
+/** Menu order for Resize: Google's recommendation first (= NEW_CARD_ORDER — NB3 is also the only pixel-exact one). */
+export const RESIZE_MODEL_ORDER: readonly GenerateModelId[] = NEW_CARD_ORDER;
+/** N3: the model of a NEW Extend (hard mask keeps the original pixels exact; cheapest per 2K Extend [PR]). */
+export const RESIZE_DEFAULT_MODEL: GenerateModelId = 'nb3';
+/** The 4 strip shapes only some models take (Pro / NB 2.5 have 10 shapes). */
+const STRIPS = STRIP_RATIOS as readonly string[];
+
+/**
+ * The card's mode. `explicit` = the PLAN lane's `resizeMode(params)` (lib/expand/plan.ts; it also knows legacy cards =
+ * Extend) — pass it when you have it; without it: `params.mode`, else `fit` (extend/zoom/scale as stored, crop/fit → Fit).
+ */
+export function resizeModeOf(params: Record<string, unknown> | undefined, explicit?: unknown): ResizeMode {
+  const ok = (v: unknown): v is ResizeMode => v === 'extend' || v === 'fit' || v === 'zoom' || v === 'scale';
+  if (ok(explicit)) return explicit;
+  if (ok(params?.mode)) return params!.mode as ResizeMode;
+  const fit = params?.fit ?? 'extend';
+  if (ok(fit)) return fit;  // R18 PLAN stores zoom / scale in `fit` (lib/expand/plan.ts modePatch)
+  return 'fit';             // crop (cut) / fit (bands) = Fit
+}
+
+/**
+ * Stored Resize model → Generate model id. API id ('gemini-3-pro-image'), `models/` prefix or a Generate id ('nb3')
+ * all read; unset → `unset` (the caller passes the node def's default, so an old card names what it really runs).
+ */
+export function resizeModelOf(params: Record<string, unknown> | undefined, unset: unknown = RESIZE_DEFAULT_MODEL): GenerateModelId {
+  const read = (v: unknown): GenerateModelId | undefined =>
+    isGenerateModel(v) ? v : typeof v === 'string' && v.trim() ? modelByApiId(v.trim())?.id : undefined;
+  return read(params?.model) ?? read(unset) ?? RESIZE_DEFAULT_MODEL;
+}
+
+/** The value a Resize card stores for a model (its API id — what EXPAND_MODELS stored, what the server sends). */
+export const resizeModelValue = (id: GenerateModelId): string => MODEL_OPTIONS[id].apiModel;
+
+/** One plain line: how this model extends ("keeps your picture pixel-exact" vs paste-back). */
+export function resizeExtendWords(id: GenerateModelId): string {
+  return MODEL_OPTIONS[id].hardMask
+    ? 'adds the new area · keeps your picture pixel-exact (mask)'
+    : 'adds the new area · your picture is pasted back and the seam blended';
+}
+
+/**
+ * Why model `id` cannot be picked on this Resize card (plain sentence), or undefined.
+ *   • free modes: "Fit needs no model" (every row) — nothing is sent;
+ *   • a 1K-only model (Lite, NB 2.5) under a 2K/4K/8K output (never snapped: the output size is the user's);
+ *   • a strip shape (1:4 4:1 1:8 8:1) on a model with 10 shapes.
+ */
+export function resizeModelBlock(params: Record<string, unknown> | undefined, id: GenerateModelId, mode: ResizeMode = resizeModeOf(params)): string | undefined {
+  if (mode !== 'extend') return `${RESIZE_MODE_WORDS[mode]} needs no model — it runs on this computer, free.`;
+  const m = MODEL_OPTIONS[id];
+  const size = typeof params?.outputSize === 'string' ? params.outputSize : '';
+  if (m.sizes.length === 1 && (size === '2K' || size === '4K' || size === '8K')) {
+    return `Makes ${m.sizes[0]} pictures only — set Output size to 1K to use it.`;
+  }
+  const ratio = typeof params?.ratio === 'string' ? params.ratio : '';
+  if (STRIPS.includes(ratio) && !(m.ratios as readonly string[]).includes(ratio)) {
+    return `Has no ${ratio} shape — choose another shape to use it.`;
+  }
+  return undefined;
+}
+
+/** The Resize options a model switch remembers per model (never the frame, words or save settings). */
+export const RESIZE_PER_MODEL_FIELDS = ['outputSize', 'originalPixels'] as const;
+type ResizeField = typeof RESIZE_PER_MODEL_FIELDS[number];
+const RESIZE_FIELD_NAMES: Record<ResizeField, string> = { outputSize: 'Output size', originalPixels: 'Original pixels' };
+
+/**
+ * N3: switch a Resize card's model to `to`. ONE patch: `model` (API id) + the card's own `outputSize`/`originalPixels`
+ * for `to` when it was there before (round trip A → B → A restores them, each announced) + `__perModel`. Nothing is
+ * snapped (blocked rows cannot be picked). `unset` = the node def default (what an unset card runs). Pure.
+ */
+export function resizeModelSwitchPatch(params: Record<string, unknown>, to: GenerateModelId, unset?: unknown): ModelSwitchPatch {
+  const from = resizeModelOf(params, unset);
+  const stored = params[PER_MODEL_PARAM] && typeof params[PER_MODEL_PARAM] === 'object' ? params[PER_MODEL_PARAM] as Record<string, Record<string, unknown>> : {};
+  const own: Record<string, unknown> = {};
+  for (const f of RESIZE_PER_MODEL_FIELDS) if (params[f] !== undefined) own[f] = params[f];
+  const patch: Record<string, unknown> = { model: resizeModelValue(to), [PER_MODEL_PARAM]: { ...stored, [from]: own } };
+  const notices: string[] = [];
+  const back = from !== to ? stored[to] : undefined;
+  if (back) {
+    for (const f of RESIZE_PER_MODEL_FIELDS) {
+      if (back[f] === params[f]) continue;
+      patch[f] = back[f];
+      notices.push(`${RESIZE_FIELD_NAMES[f]} back to ${back[f] === undefined ? 'the default' : String(back[f])} (${MODEL_OPTIONS[to].short}'s own setting on this card)`);
+    }
+  }
+  return { patch, notices, restored: !!back };
+}
+
+/** History label + patch for the chip (one `retypeNode` write). null = same model / unknown id / blocked. */
+export function resizeModelSwitch(
+  node: { title?: string; params?: Record<string, unknown> }, to: string, opts: { unset?: unknown; mode?: unknown } = {},
+): { patch: Record<string, unknown>; notices: string[]; label: string; short: string } | null {
+  const params = node.params ?? {};
+  const id = isGenerateModel(to) ? to : modelByApiId(to)?.id;
+  if (!id) return null;
+  if (resizeModelOf(params, opts.unset) === id && params.model !== undefined) return null;
+  if (resizeModelBlock(params, id, resizeModeOf(params, opts.mode))) return null;
+  const { patch, notices } = resizeModelSwitchPatch(params, id, opts.unset);
+  const short = MODEL_OPTIONS[id].short;
+  return { patch, notices, label: `Switched ${node.title || 'Resize'} to ${short}`, short };
+}
+
+/** The structural part of a model-menu row this lane rewrites (runState.ts `ModelMenuRow` fits it). */
+export interface ResizeMenuRowLike {
+  apiModel: string; id?: string; current: boolean; enabled: boolean; reason?: string; does: string; special: string[];
+}
+
+/**
+ * Turn Generate's model-menu rows (key notes, served-first order, prices — built for the SAME model ids) into the
+ * Resize menu: only rows Resize can send (in MODEL_OPTIONS), the card's model checked, Extend words, and each block
+ * reason (free mode / 1K-only / no strip shape). A key refusal reason is kept. Pure; order kept.
+ */
+export function resizeMenuRows<R extends ResizeMenuRowLike>(rows: readonly R[], params: Record<string, unknown> | undefined, opts: { unset?: unknown; mode?: unknown } = {}): R[] {
+  const mode = resizeModeOf(params, opts.mode);
+  const current = MODEL_OPTIONS[resizeModelOf(params, opts.unset)].apiModel;
+  return rows.filter((r) => !!modelByApiId(r.apiModel)).map((r) => {
+    const id = modelByApiId(r.apiModel)!.id;
+    const isCurrent = r.apiModel === current;
+    const block = resizeModelBlock(params, id, mode);
+    const keyReason = r.enabled || r.current ? undefined : r.reason;
+    const reason = block ?? keyReason;
+    const m = MODEL_OPTIONS[id];
+    // ("pixel-exact" is already in `does` — never twice on one row)
+    const special = [
+      ...(m.status === 'recommended' ? ['Google recommends it'] : m.status === 'legacy' ? ['legacy'] : m.status === 'previous' ? ['previous generation'] : []),
+    ];
+    const { reason: _drop, ...rest } = r; void _drop;
+    return {
+      ...rest, id, current: isCurrent,
+      // In a free mode even the checked row is off (it is what Extend WOULD use); else the current row always picks.
+      enabled: mode === 'extend' ? isCurrent || !reason : false,
+      ...(reason ? { reason } : {}),
+      does: resizeExtendWords(id), special,
+    } as R;
+  });
+}
+
+/** One line over the Resize menu. */
+export function resizeMenuNote(mode: ResizeMode, keyNote: string): string {
+  if (mode !== 'extend') return `${RESIZE_MODE_WORDS[mode]} needs no model — nothing is sent, it costs $0. Only Extend uses a model.`;
+  return `Only Extend uses a model. ${keyNote}`;
+}

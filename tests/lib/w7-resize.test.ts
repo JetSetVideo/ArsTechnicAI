@@ -177,11 +177,12 @@ describe('Resize runner (replaces the store branch)', () => {
     expect(def.title).toBe('Resize');
     expect(def.tags).toEqual(expect.arrayContaining(['expand', 'outpaint', 'uncrop']));
     const d = defaultParams(def);
-    expect(d).toMatchObject({ outputSize: '2K', fit: 'extend', fillMode: 'subject', framing: 'auto', saveTo: 'library', nameTemplate: RESIZE_NAME_TEMPLATE, quality: 92 });
+    // R18 N2: new cards start on Fit (free, stored 'crop'); old cards keep their stored 'extend' (r18-plan.test.ts).
+    expect(d).toMatchObject({ outputSize: '2K', fit: 'crop', fillMode: 'subject', framing: 'auto', saveTo: 'library', nameTemplate: RESIZE_NAME_TEMPLATE, quality: 92 });
   });
 
   it('sends the wired picture with its path, {v} counts up, versions carry lineage', async () => {
-    const node = { id: 'n1', type: 'image-expand', title: 'Resize', params: { ...defaultParams(PIPELINE_NODE_DEFS['image-expand']), saveTo: 'same', variantCount: 2 }, variants: [{ id: 'old' }] } as unknown as PipelineNode;
+    const node = { id: 'n1', type: 'image-expand', title: 'Resize', params: { ...defaultParams(PIPELINE_NODE_DEFS['image-expand']), fit: 'extend', saveTo: 'same', variantCount: 2 }, variants: [{ id: 'old' }] } as unknown as PipelineNode;
     const run = vi.fn(async (body: { v?: number; source: { originPath?: string } }) => ({
       outputPath: `${dir}/x_v${body.v}.png`, fileName: `x_v${body.v}.png`, folder: dir, canvas: { w: 1536, h: 2048 }, rect: { x: 0, y: 0, w: 1, h: 1 },
       source: { name: 'x', width: 156, height: 210 }, frame: { ratio: '3:4', width: 1536, height: 2048 }, imageSize: '2K', generated: true, thumb: 'data:image/jpeg;base64,AA', bytes: 1, ms: 1,

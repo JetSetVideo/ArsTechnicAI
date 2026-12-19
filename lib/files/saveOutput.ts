@@ -35,6 +35,8 @@ export function appRoots(): string[] {
 
 /** Server folder guard: the old expand blocklist + ~/Library, /private, dot-folders, the app (lib/files/saveFolder.ts). */
 const offLimits = (folder: string): boolean => isSystemPath(folder) || isBlockedFolder(folder, os.homedir(), appRoots());
+/** R18 N1: the same typed-path guard for Resize (lib/expand/server.ts) — one rule for every save. */
+export const isOffLimitsFolder = offLimits;
 
 // ── R16 SEC-04/05: real paths, not typed paths ───────────────────────────────
 // The typed path is only half the story: `/Volumes/Macintosh HD` links to `/`, a folder can be a symlink into
@@ -414,13 +416,143 @@ export async function savedPictureFile(raw: unknown): Promise<{ abs: string; typ
   const real = await assertRealFolder(path.dirname(abs)).then((dir) => path.join(dir, path.basename(abs)));
   await loadSaved();
   const realFile = (await fs.realpath(abs).catch(() => real));
-  if (!SAVED.has(realFile) && !SAVED.has(macAlias(realFile))) throw new SaveOutputError('Only pictures this app saved can be shown', 404);
+  // R18 N1: a Resize result saved before R18 was never recorded; it is adopted when a project draft's Resize version
+  // points at it (same rules as POST /api/pipeline/register-saved: allowed folder, real file, picture bytes).
+  if (!SAVED.has(realFile) && !SAVED.has(macAlias(realFile)) && !(await adoptDraftPicture(abs))) {
+    throw new SaveOutputError('Only pictures this app saved can be shown', 404);
+  }
   const fh = await fs.open(abs, 'r');
   let head: Buffer;
   try { head = Buffer.alloc(16); await fh.read(head, 0, 16, 0); } finally { await fh.close(); }
   const type = pictureTypeOfBytes(head);
   if (!type) throw new SaveOutputError('Only saved pictures can be shown');
   return { abs: realFile, type, size: lst.size };
+}
+
+// ── R18 N1: register Resize results saved before R18 ─────────────────────────────────────────────────────────────
+// Before R18 `/api/expand/run` wrote its own file and never recorded it, so the card's preview (GET ?file=) refused the
+// user's own Resize result. A file is adopted into the ledger only when ALL of these hold:
+//   • a project draft in the app's data folder has an `image-expand` (Resize) version whose `meta.outputPath` is that
+//     file AND whose card picture is the preview URL for that same path (what the Resize runner wrote);
+//   • the folder is allowed (typed AND real path: no system / agent / app folder — cloud-sync folders are allowed);
+//   • it is a plain file (no link) that starts with PNG / JPEG / WebP bytes.
+// Owner only: the GET preview and POST /api/pipeline/register-saved both check the machine owner first.
+const DRAFT_FILE = /^pipeline-.+-draft\.json$/;
+const MAX_DRAFT_BYTES = 256 * 1024 * 1024;
+const PREVIEW_PREFIX = '/api/pipeline/save-output?';
+
+function draftsDir(): string | null {
+  if (process.env.ARS_DATA_DIR) return process.env.ARS_DATA_DIR;
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
+  return path.join(process.cwd(), '.ars-data');
+}
+
+let draftIndex: { stamp: string; paths: string[] } | null = null;
+/** Test hook. */
+export function forgetDraftIndex(): void { draftIndex = null; }
+
+/** The file a version's card picture previews (`/api/pipeline/save-output?file=<path>`), or null. */
+function previewedFile(image: unknown): string | null {
+  if (typeof image !== 'string' || !image.startsWith(PREVIEW_PREFIX)) return null;
+  try { return new URLSearchParams(image.slice(PREVIEW_PREFIX.length)).get('file'); } catch { return null; }
+}
+
+/** Every picture a Resize version in a project draft says it saved (absolute paths, de-duplicated, read-only). */
+export async function draftResizePaths(): Promise<string[]> {
+  const dir = draftsDir();
+  if (!dir) return [];
+  const names = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => DRAFT_FILE.test(n)).sort();
+  const stats = await Promise.all(names.map((n) => fs.stat(path.join(dir, n)).catch(() => null)));
+  const stamp = names.map((n, i) => `${n}:${stats[i]?.mtimeMs ?? 0}:${stats[i]?.size ?? 0}`).join('|');
+  if (draftIndex && draftIndex.stamp === stamp) return draftIndex.paths;
+  const found = new Set<string>();
+  for (let i = 0; i < names.length; i += 1) {
+    const st = stats[i];
+    if (!st || !st.isFile() || st.size > MAX_DRAFT_BYTES) continue;
+    let draft: { nodes?: unknown };
+    try { draft = JSON.parse(await fs.readFile(path.join(dir, names[i]), 'utf8')); } catch { continue; }
+    const nodes = Array.isArray(draft?.nodes) ? draft.nodes : [];
+    for (const node of nodes as Array<{ type?: unknown; variants?: unknown }>) {
+      if (node?.type !== 'image-expand' || !Array.isArray(node.variants)) continue;
+      for (const v of node.variants as Array<{ image?: unknown; meta?: Record<string, unknown> }>) {
+        const out = v?.meta?.outputPath;
+        if (typeof out !== 'string' || !path.isAbsolute(out) || out.includes('\0')) continue;
+        if (previewedFile(v.image) !== out) continue;
+        found.add(path.normalize(out));
+      }
+    }
+  }
+  draftIndex = { stamp, paths: [...found] };
+  return draftIndex.paths;
+}
+
+/** null when `abs` may join the ledger (allowed folder, real file, picture bytes), else the plain reason. */
+async function adoptRefusal(abs: string): Promise<string | null> {
+  if (!PREVIEW_TYPES[path.extname(abs).toLowerCase()]) return 'not a PNG, JPEG or WebP picture';
+  if (offLimits(path.dirname(abs))) return 'it is in a system folder';
+  const lst = await fs.lstat(abs).catch(() => null);
+  if (!lst) return 'the file is not there any more';
+  if (lst.isSymbolicLink() || !lst.isFile()) return 'not a plain picture file';
+  try { await assertRealFolder(path.dirname(abs)); } catch { return 'it is in a system folder'; }
+  const fh = await fs.open(abs, 'r').catch(() => null);
+  if (!fh) return 'this app cannot read the file';
+  const head = Buffer.alloc(16);
+  try { await fh.read(head, 0, 16, 0); } finally { await fh.close(); }
+  if (!pictureTypeOfBytes(head)) return 'not a PNG, JPEG or WebP picture';
+  return null;
+}
+
+/** On-demand adoption for the preview: true when `abs` is a Resize result named by a draft and passes every check. */
+export async function adoptDraftPicture(abs: string): Promise<boolean> {
+  const want = path.normalize(abs);
+  const listed = await draftResizePaths();
+  if (!listed.includes(want)) return false;
+  if (await adoptRefusal(want)) return false;
+  await rememberSavedFile(want);
+  return true;
+}
+
+export interface RegisterSavedResult {
+  /** Files that joined the ledger now. */
+  registered: string[];
+  /** Already in the ledger. */
+  known: number;
+  /** Named by a draft but refused, with the plain reason. */
+  skipped: { path: string; reason: string }[];
+}
+
+/** POST /api/pipeline/register-saved: register every Resize result the drafts name (idempotent). */
+export async function registerDraftPictures(): Promise<RegisterSavedResult> {
+  await loadSaved();
+  const out: RegisterSavedResult = { registered: [], known: 0, skipped: [] };
+  for (const p of await draftResizePaths()) {
+    const reason = await adoptRefusal(p);
+    if (reason) { out.skipped.push({ path: p, reason }); continue; }
+    const real = (await fs.realpath(p).catch(() => null)) ?? p;
+    if (SAVED.has(real) || SAVED.has(macAlias(real))) { out.known += 1; continue; }
+    await rememberSavedFile(p);
+    out.registered.push(p);
+  }
+  return out;
+}
+
+/**
+ * The card's "Can't show it here — <reason>" words for a saved-picture URL that failed to load (never throws).
+ * Same checks as the GET preview (adoption included), so ok:true means the preview now serves it.
+ */
+export async function savedPictureState(raw: unknown): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    await savedPictureFile(raw);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const reason = /not there any more/i.test(msg) ? 'the file is not there any more (moved, renamed or deleted)'
+      : /system folders/i.test(msg) ? 'it is in a system folder'
+        : /this app saved/i.test(msg) ? 'this app did not save it'
+          : /only saved pictures|full path|invalid path|required/i.test(msg) ? 'not a PNG, JPEG or WebP picture file'
+            : 'this app cannot read the file';
+    return { ok: false, reason };
+  }
 }
 
 /**

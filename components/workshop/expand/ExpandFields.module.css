@@ -92,3 +92,48 @@
 .summaryError { border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
 .progress { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin: 0 12px 6px; }
 .progress > span { display: block; height: 100%; background: var(--stage-color, #a855f7); transition: width 0.25s; }
+
+/* ── R18 lane PANEL (N6): the Resize frame editor ───────────────────────────────────────────────────────────── */
+/* Text ≥ 11 px at 100 % (quality bar). */
+.counter, .fileName, .pct, .facts, .noPic, .cropNote, .status, .hint, .warn, .summary, .outName { font-size: 0.69rem; }
+.stageClip { position: absolute; inset: 0; overflow: hidden; border-radius: 3px; background: #0d0d16; }
+/* The frame's new area (Extend): hatched under the picture. */
+.newArea {
+  position: absolute; pointer-events: none;
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.10) 0 6px, rgba(255, 255, 255, 0.03) 6px 12px),
+    color-mix(in srgb, var(--stage-color, #a855f7) 16%, #121220);
+}
+/* The frame: everything outside it is dimmed (cut, or outside the result). */
+.frameLine {
+  position: absolute; pointer-events: none; border-radius: 2px;
+  outline: 2px solid #fff; outline-offset: 0;
+  box-shadow: 0 0 0 9999px rgba(8, 8, 14, 0.62);
+}
+.frameExtend { outline-style: dashed; outline-color: color-mix(in srgb, var(--stage-color, #a855f7) 70%, #fff); }
+/* What the mouse drags (picture in Extend / bands, frame in Fit cut / Zoom). */
+.grab {
+  position: absolute; cursor: grab; border-radius: 2px;
+  outline: 1.5px solid color-mix(in srgb, var(--stage-color, #a855f7) 85%, #fff);
+}
+.grabFrame { outline: none; }
+.grab:focus-visible { outline: 2px solid #00d4aa; box-shadow: 0 0 0 4px rgba(0, 212, 170, 0.35); }
+.grab.dragging { cursor: grabbing; }
+.grab .handle { width: 12px; height: 12px; }
+/* Source | Result switch over the stage. */
+.seg { display: inline-flex; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; overflow: hidden; }
+.segBtn { min-height: 24px; padding: 2px 10px; font-size: 0.69rem; color: #c9c9dc; background: rgb(28, 28, 34); border: 0; cursor: pointer; }
+.segBtn + .segBtn { border-left: 1px solid rgba(255, 255, 255, 0.12); }
+.segOn { background: var(--stage-color, #00d4aa); color: #0a0a0b; font-weight: 600; }
+.segBtn:focus-visible { outline: 2px solid #00d4aa; outline-offset: -2px; }
+.resultPic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 3px; }
+/* N1: a picture that cannot load says why (never a broken image). */
+.cantShow {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  font-size: 0.69rem; line-height: 1.45; color: #fbbf24; padding: 10px; margin: 6px 0;
+  border: 1px dashed rgba(251, 191, 36, 0.45); border-radius: 6px; overflow-wrap: anywhere;
+}
+/* Mode chips (Extend · Fit · Zoom · Scale). */
+.modeWord { font-size: 0.69rem; font-weight: 500; opacity: 0.85; }
+/* Editor buttons (Portrait, Auto position, Whole picture, Show in Explorer): the shared .layerAddBtn is 9.6 px. */
+.editorBtn { font-size: 0.69rem; min-height: 24px; }

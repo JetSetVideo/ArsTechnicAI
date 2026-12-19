@@ -17,9 +17,12 @@
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { generatePlan, runInputsFromGraph, runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
-import { GENERATE_MODEL_IDS, MODEL_OPTIONS, modelIdOf, modelSwitchPatch } from '@/lib/pipeline/generateModels';
+import { GENERATE_MODEL_IDS, MODEL_OPTIONS, modelByApiId, modelIdOf, modelSwitchPatch, resizeModelSwitchPatch } from '@/lib/pipeline/generateModels';
 import { planFromGraph } from '@/lib/pipeline/planCache';
-import { confirmLimit, hashKey, pendingRun } from '@/lib/pipeline/runners/generate';
+import { confirmLimit, hashKey, madeKeys, pendingRun } from '@/lib/pipeline/runners/generate';
+import { resizeIsFree, resizeModel, resizePlan, RESIZE_UNSENT_PARAMS } from '@/lib/expand/plan';
+import { parseSourceLines } from '@/lib/expand/client';
+import { LEGACY_EXPAND_MODEL } from '@/lib/expand/prompt';
 import { estimatePlanUsd, isNb3PlannedType, MASK_PARAMS, planNb3Node } from '@/lib/nb3/nodeOps';
 import { estimateUsd } from '@/lib/nb3/estimate';
 import { isModelUnavailableMessage } from '@/lib/pipeline/runState';
@@ -46,7 +49,7 @@ export const RAN_KEY_META = 'ranKey';
  */
 const SAVE_ONLY_IDS = new Set(['nameTemplate', 'saveTo', 'folder', 'subfolder', 'format']);
 export function isSaveOnlyParam(node: Pick<PipelineNode, 'type'> & { params?: Record<string, unknown> }, key: string): boolean {
-  if (!isPaidNode(node)) return false;
+  if (!isPaidKind(node)) return false;
   const def = PIPELINE_NODE_DEFS[node.type]?.params?.find((p) => p.id === key);
   if (def) return def.section === 'Save';
   return SAVE_ONLY_IDS.has(key);
@@ -76,6 +79,17 @@ export function cardRuns(node: Pick<PipelineNode, 'type' | 'params'>): boolean {
 }
 
 export function isPaidNode(node: Pick<PipelineNode, 'type'> & { params?: Record<string, unknown> }): boolean {
+  // R18 N4: a Resize in Fit / Zoom / Scale runs locally (sharp) — free, never a model call, never a spend confirm.
+  if (node.type === RESIZE_TYPE && resizeIsFree(node.params)) return false;
+  return isPaidKind(node);
+}
+
+/**
+ * Paid by its execution (every Resize counts, whatever its mode). Only the fingerprint uses it: a Resize's Save
+ * params stayed out of its run key when every Resize was "paid" — keeping that for free modes keeps every existing
+ * card's stamp (R18 N4: freshness of existing cards unchanged).
+ */
+function isPaidKind(node: Pick<PipelineNode, 'type'> & { params?: Record<string, unknown> }): boolean {
   return PAID_EXECUTIONS.has(PIPELINE_NODE_DEFS[node.type]?.execution ?? '') || isAiWritingPrompt({ type: node.type, params: node.params ?? {} });
 }
 
@@ -108,7 +122,10 @@ export function isUpToDate(node: PipelineNode, nodes: PipelineNode[], edges: Pip
   // R13 FIX DF5 (ST-J-1): a Film is fresh while its cut is — group members are not wires, so compare the layout key
   // the runner / export stamped with the cut the Film would make now.
   if (node.type === FILM_TYPE) return typeof v?.meta?.filmKey === 'string' && v.meta.filmKey === layoutKey(filmLayoutOf(node, nodes, edges));
-  return stampMatches(node, v?.meta?.[RUN_KEY_META], nodes, edges);
+  if (stampMatches(node, v?.meta?.[RUN_KEY_META], nodes, edges)) return true;
+  // R18 N4: a Resize whose every picture × alternative is already on the card (item keys) is done too — changing a
+  // setting and back, or a run that was stopped and resumed, pays nothing again.
+  return node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).upToDate;
 }
 
 /** A stamp equals the card's fingerprint now (or the pre-R15-FIX one, which still hashed the save params). */
@@ -126,6 +143,8 @@ function stampMatches(node: PipelineNode, key: unknown, nodes: PipelineNode[], e
  */
 export function ranUnchanged(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
   if (node.status === 'running' || node.type === 'generate' || node.type === FILM_TYPE) return false;
+  // R18 N4: a Resize with item keys resumes — it pays only pictures not made yet (re-makes are MADE_GONE, asked).
+  if (node.type === RESIZE_TYPE && resizeQuote(node, nodes, edges).keyed) return false;
   const meta = node.variants[0]?.meta;
   return stampMatches(node, meta?.[RAN_KEY_META], nodes, edges) || stampMatches(node, meta?.[RUN_KEY_META], nodes, edges);
 }
@@ -150,6 +169,8 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
   const exec = def?.execution;
   const factor = batchFactor(node, nodes, edges);
   const wired = edges.filter((e) => e.to === node.id).map((e) => nodes.find((n) => n.id === e.from)).filter(Boolean) as PipelineNode[];
+  // R18 N4: Resize prices its real plan (mode, model, size, pictures) — the ONE Resize price (runner, toolbar, menu).
+  if (node.type === RESIZE_TYPE) { const rq = resizeQuote(node, nodes, edges); return { usd: rq.usd, runs: rq.runs }; }
   const own = runnerOptions(node.type).estimate?.(node, nodes, edges);
   if (own) return { usd: own.usd * factor, runs: own.runs * factor };
   if (isAiWritingPrompt(node)) {
@@ -174,14 +195,6 @@ export function nodeRunEstimate(node: PipelineNode, nodes: PipelineNode[], edges
     // Light Room / Camera Angle: one Nano Banana 3 edit per output.
     const outs = clampCount(node.params.variantCount ?? node.params.outputs ?? 1, 6);
     return { usd: estimateUsd('edit', '2K', outs, 'medium', false) * factor, runs: outs * factor };
-  }
-  if (exec === 'expand') {
-    const lines = String(node.params.sources ?? '').split('\n').filter((l) => l.trim()).length;
-    const pictures = wired.find((n) => PIPELINE_NODE_DEFS[n.type]?.execution === 'import')?.variants.filter((v) => v.image).length ?? (wired.length ? 1 : 0);
-    const jobs = Math.max(1, lines || pictures);
-    const per = clampCount(node.params.variantCount, 4);
-    const call: PlanCall = { route: 'generate', kind: 'image', model: 'nb2', imageSize: '2K', masked: false };
-    return { usd: runUsd(call, 400, 1) * jobs * per, runs: jobs * per };
   }
   if (node.type === CHARACTER_SHEET_TYPE) {
     // R14 (SHEET P1): price the references the sheet really sends (up to the model cap), not one wired picture.
@@ -480,6 +493,16 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         // R15 FIX ADV-01: a paid card that already ran on exactly these inputs (its last run left a warning, a refused
         // save, a Stop…) is a re-pay — counted as "again", so it is ALWAYS confirmed, never sent silently.
         else if (q.paid && !upstreamChanges && ranUnchanged(node, nodes, edges)) { q.again = true; q.why = RAN_BEFORE; }
+        // R18 N4 (R16 K1 for Resize): pictures made before and taken off the card are paid again — always asked.
+        else if (q.paid && !upstreamChanges && node.type === RESIZE_TYPE) {
+          const rq = resizeQuote(node, nodes, edges);
+          if (rq.again > 0) { q.again = true; q.why = MADE_GONE; q.againRuns = rq.again; }
+        }
+        // R18: a Resize runner's blocker (nothing to resize, folder refused) applies in the free modes too.
+        if (!q.paid && node.type === RESIZE_TYPE) {
+          const setup = runnerOptions(node.type).blocker?.(node, nodes, edges, { upstreamChanges });
+          if (setup) { q.why = setup; q.blocker = setup; q.blockKind = 'setup'; }
+        }
         if (q.paid) {
           const est = nodeRunEstimate(node, nodes, edges);
           q.usd = est.usd; q.runs = est.runs;
@@ -710,6 +733,7 @@ export function runEndLine(results: readonly RunResult[], stopped = false): stri
 export function modelMenuPrices(
   node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { project?: string } = {},
 ): Record<string, number | null> {
+  if (node.type === RESIZE_TYPE) return resizeMenuPrices(node, nodes, edges);
   if (node.type !== 'generate' || node.params?.mode === 'text') return {};
   const out: Record<string, number | null> = {};
   const current = modelIdOf(node.params);
@@ -721,6 +745,199 @@ export function modelMenuPrices(
     const params = { ...node.params, ...modelSwitchPatch(node.params ?? {}, id).patch };
     const plan = generatePlan({ ...node, params }, inputs, { project: opts.project, graph: { nodes, edges } });
     out[MODEL_OPTIONS[id].apiModel] = plan.items[0]?.usd ?? null;
+  }
+  return out;
+}
+
+// ── R18 lane PRICE (N4) — Resize: the price of its real plan + a per-item made ledger ─────────────────────────────
+//
+// One pure answer for the toolbar, runAll's approval (runNode re-prices with nodeRunEstimate), the model menu and the
+// runner (`resizeQuote(node, nodes, edges).send` = what a Run makes; PLAN's runner skips the rest):
+//   • items = pictures (wired Import: every pictured version · a wired card: its front version · Source lines: one per
+//     line) × alternatives (`variantCount`, n = 1…4);
+//   • Fit / Zoom / Scale (PLAN `resizeIsFree`) = $0, 0 model calls; Extend = the card's model (PLAN `resizeModel`:
+//     stored, missing = Pro) at the output tier of `resizePlan` for that picture's size — an Extend the picture already
+//     covers calls no model ($0). Unknown size → priced as a model call at the largest tier the settings allow;
+//   • item key = what that item SENDS (picture id, n, every param except Save / spend limit / `__*` / temperature /
+//     seed / alternatives count / source list); a key on a kept version (`meta.itemKey`, or in the `meta.doneItems` a
+//     version carries — 24-cap safe) = made: a Run sends only the rest, none left = up to date (0 calls); a key in
+//     the card's ledger (`params.__made`) whose version is gone = paid again, always asked (MADE_GONE).
+// Source lines (folders) are listed by the server: per line, never per file → no per-item freshness for them (the
+// run stamp decides, as before R18).
+
+export const RESIZE_TYPE = 'image-expand';
+/** ≈ the Extend prompt the server writes (subject sentence + framing + fill) before the user's words. */
+const RESIZE_PROMPT_CHARS = 1200;
+/** Never in a Resize item key: how many alternatives (each has its own n), the source list (the picture id is), the model (resolved below), the knobs R18 stopped sending. */
+const RESIZE_KEY_SKIP = new Set(['confirmAbove', 'variantCount', 'sources', 'recursive', 'model', ...RESIZE_UNSENT_PARAMS]);
+
+type ResizeTier = '1K' | '2K' | '4K';
+
+export interface ResizeItem {
+  key: string;
+  /** `<node id>:<version id>` of the picture, `path:<line>` for a Source line, `<node id>:next` = wired, no picture yet. */
+  job: string;
+  /** Alternative 1…4. */
+  n: number;
+  /** The picture's size is known (version meta) — else priced as a model call at the largest tier. */
+  known: boolean;
+  needsModel: boolean;
+  model: string | null;
+  tier: ResizeTier | null;
+  usd: number;
+}
+
+export interface ResizeQuote {
+  items: ResizeItem[];
+  /** Items not on the card yet. */
+  pending: ResizeItem[];
+  /** What a Run makes: `pending`, or every item when none is pending (a deliberate Run again re-makes the lot). */
+  send: ResizeItem[];
+  /** Item keys usable (every item is a known wired picture — no Source line, no picture still to come). */
+  perItem: boolean;
+  /** Some version on the card carries an item key (made by an R18 runner). */
+  keyed: boolean;
+  upToDate: boolean;
+  /** Of `send`, made before and taken off the card (in the ledger, not on the card) — paid again, asked first. */
+  again: number;
+  againUsd: number;
+  /** Price and model calls of `send`. */
+  usd: number;
+  runs: number;
+  free: boolean;
+  /** Prompt length priced per Extend call (the server's words + the card's + the wired prompt). */
+  promptChars: number;
+}
+
+const sizeOf = (v: NodeVariant | undefined): { w: number; h: number } | undefined => {
+  const w = Number(v?.meta?.width); const h = Number(v?.meta?.height);
+  return w > 0 && h > 0 ? { w, h } : undefined;
+};
+
+/** The pictures a Resize run reads, in the runner's order (runners/resize.ts `wiredJobs`). */
+export function resizeJobRefs(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): { id: string; size?: { w: number; h: number }; path?: boolean }[] {
+  const lines = parseSourceLines(node.params?.sources);
+  if (lines.length) return lines.map((l) => ({ id: `path:${l}`, path: true }));
+  const edge = edges.find((e) => e.to === node.id && e.toPort === 'image');
+  const src = edge ? nodes.find((n) => n.id === edge.from) : undefined;
+  if (!src) return [];
+  // The store hands every pictured version of a wired Import (or an "all versions" card) over `allPictures`.
+  if (PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || src.outputAll || src.type === 'image-import' || src.type === 'moodboard-import') {
+    const pics = src.variants.filter((v) => v.image);
+    if (pics.length) return pics.map((v) => ({ id: `${src.id}:${v.id}`, size: sizeOf(v) }));
+  }
+  const v = front(src);
+  // Wired but no picture yet (it runs first): one picture of unknown size — never under-quote.
+  return v?.image ? [{ id: `${src.id}:${v.id}`, size: sizeOf(v) }] : [{ id: `${src.id}:next` }];
+}
+
+/** Largest tier these settings can ask for (unknown picture size). */
+function worstTier(params: Record<string, unknown> | undefined): ResizeTier {
+  const o = params?.outputSize;
+  if (o === '1K' || o === '2K' || o === '4K') return o;
+  if (o === undefined || o === null) {
+    const r = params?.resolution;
+    if (r === '1K' || r === '2K' || r === '4K') return r;
+  }
+  return '4K';
+}
+
+/**
+ * The call one Extend picture makes. Nano Banana 3 = a hard-mask edit (result ≤ 2K; masked outputs bill at 2K;
+ * thinking = the edit op's default, medium — lib/nb3/ops.ts). Other models = one generateContent picture edit at the
+ * tier. An id the table does not know is priced as Nano Banana Pro (the dearest): never under-quote.
+ */
+export function resizeCallOf(model: string, tier: ResizeTier): PlanCall {
+  const m = modelByApiId(model) ?? MODEL_OPTIONS.pro;
+  if (m.hardMask) return { route: 'nb3', kind: 'edit', model: m.apiModel, imageSize: '2K', masked: true, thinking: 'medium' };
+  return { route: 'generate', kind: 'image-edit', model: m.apiModel, imageSize: tier, masked: false };
+}
+
+/** One picture's plan + price with these params (`model` overrides the card's, for the menu). */
+export function resizeItemPrice(
+  params: Record<string, unknown> | undefined, size: { w: number; h: number } | undefined, promptChars = RESIZE_PROMPT_CHARS, model?: string,
+): { needsModel: boolean; model: string | null; tier: ResizeTier | null; usd: number } {
+  if (resizeIsFree(params)) return { needsModel: false, model: null, tier: null, usd: 0 };
+  const m = model ?? resizeModel(params) ?? LEGACY_EXPAND_MODEL;
+  let tier = worstTier(params);
+  if (size) {
+    const plan = resizePlan(size, params, { model: m });
+    if (!plan.needsModel) return { needsModel: false, model: null, tier: null, usd: 0 };
+    tier = plan.layout.tier;
+  }
+  return { needsModel: true, model: m, tier, usd: runUsd(resizeCallOf(m, tier), promptChars, 1) };
+}
+
+const RESIZE_QUOTES = new WeakMap<PipelineNode, { nodes: PipelineNode[]; edges: PipelineEdge[]; q: ResizeQuote }>();
+
+export function resizeQuote(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): ResizeQuote {
+  const hit = RESIZE_QUOTES.get(node);
+  if (hit && hit.nodes === nodes && hit.edges === edges) return hit.q;
+  const params = node.params ?? {};
+  const jobs = resizeJobRefs(node, nodes, edges);
+  // A free mode makes the same pixels every time: one file per picture (PLAN runner), whatever Alternatives says.
+  const per = resizeIsFree(params) ? 1 : clampCount(params.variantCount, 4);
+  const wiredPrompt = edges.filter((e) => e.to === node.id && e.toPort === 'prompt')
+    .map((e) => nodes.find((n) => n.id === e.from)).map((n) => (n ? front(n)?.text ?? '' : '')).join('\n');
+  const chars = RESIZE_PROMPT_CHARS + String(params.prompt ?? '').length + wiredPrompt.length;
+  const free = resizeIsFree(params);
+  const sent = JSON.stringify([
+    Object.keys(params).sort()
+      .filter((k) => !k.startsWith('__') && !RESIZE_KEY_SKIP.has(k) && !isSaveOnlyParam(node, k) && params[k] !== undefined)
+      .map((k) => [k, params[k]]),
+    resizeModel(params), wiredPrompt,
+  ]);
+  const items: ResizeItem[] = [];
+  const priced = new Map<string, ReturnType<typeof resizeItemPrice>>();
+  for (const job of jobs) {
+    const sizeKey = job.size ? `${job.size.w}x${job.size.h}` : '?';
+    let p = priced.get(sizeKey);
+    if (!p) { p = resizeItemPrice(params, job.size, chars); priced.set(sizeKey, p); }
+    for (let n = 1; n <= per; n += 1) {
+      items.push({ key: hashKey(JSON.stringify([job.id, n, sent])), job: job.id, n, known: !!job.size, ...p });
+    }
+  }
+  const on = new Set<string>();
+  for (const v of node.variants ?? []) {
+    if (typeof v.meta?.itemKey === 'string') on.add(v.meta.itemKey);
+    const done = v.meta?.doneItems;
+    if (Array.isArray(done)) for (const d of done) if (typeof d === 'string') on.add(d);
+  }
+  const perItem = jobs.length > 0 && jobs.every((j) => !j.path && !j.id.endsWith(':next'));
+  const pending = perItem ? items.filter((it) => !on.has(it.key)) : items;
+  const send = pending.length ? pending : items;
+  const ledger = perItem && pending.length ? new Set(madeKeys(node)) : new Set<string>();
+  const again = ledger.size ? pending.filter((it) => ledger.has(it.key)) : [];
+  const q: ResizeQuote = {
+    items, pending, send, perItem, keyed: on.size > 0,
+    upToDate: perItem && items.length > 0 && pending.length === 0,
+    again: again.length, againUsd: again.reduce((s, it) => s + it.usd, 0),
+    usd: send.reduce((s, it) => s + it.usd, 0), runs: send.filter((it) => it.needsModel).length, free,
+    promptChars: chars,
+  };
+  RESIZE_QUOTES.set(node, { nodes, edges, q });
+  return q;
+}
+
+/**
+ * R17 FIX M4 for Resize: the menu's "≈ $x per picture" = the toolbar's price of the card's FIRST picture after switching
+ * to each model (MODEL's `resizeModelSwitchPatch`: per-model memory restored). Free modes: $0 for every row (nothing
+ * is sent). Keyed by API model id.
+ */
+export function resizeMenuPrices(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): Record<string, number | null> {
+  const params = node.params ?? {};
+  const first = resizeJobRefs(node, nodes, edges)[0];
+  const runsOn = typeof params.model === 'string' && params.model.trim() ? params.model : LEGACY_EXPAND_MODEL;
+  const out: Record<string, number | null> = {};
+  const q = resizeQuote(node, nodes, edges);
+  for (const id of GENERATE_MODEL_IDS) {
+    const api = MODEL_OPTIONS[id].apiModel;
+    if (resizeIsFree(params)) { out[api] = 0; continue; }
+    const current = modelByApiId(runsOn)?.id === id;
+    // The current model: the toolbar's own first item (same function, same numbers).
+    if (current && q.items[0]) { out[api] = q.items[0].usd; continue; }
+    const switched = current ? params : { ...params, ...resizeModelSwitchPatch(params, id, runsOn).patch };
+    out[api] = resizeItemPrice(switched, first?.size, q.promptChars, api).usd;
   }
   return out;
 }

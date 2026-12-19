@@ -29,7 +29,7 @@ import { applyGroup, applyUngroup, createLayer, compositeVariant, layerDirective
 import { useLogStore } from '@/stores/logStore';
 import { freeSpot } from '@/lib/pipeline/placement';
 import { clearExpandStop, consumeExpandStop, expandParamsFrom, listExpandSources, parseSourceLines, requestExpandStop, runExpandOne } from '@/lib/expand/client';
-import { newGenerateModel } from '@/lib/ai/keyModels';
+import { newGenerateModel, newResizeModel } from '@/lib/ai/keyModels';
 import { nodeSize } from '@/lib/pipeline/nodeSizing';
 import { callNb3, type Nb3Request } from '@/lib/nb3/client';
 import { runnerFor, runnerOptions, type RunInput, type UpstreamPicture } from '@/lib/pipeline/runners';
@@ -799,7 +799,7 @@ function carryMade(nodes: PipelineNode[]): PipelineNode[] {
   let changed = false;
   const out = nodes.map((n) => {
     const cur = now.get(n.id);
-    if (n.type !== 'generate' || !cur || cur.params?.[MADE_PARAM] === n.params?.[MADE_PARAM]) return n;
+    if ((n.type !== 'generate' && n.type !== 'image-expand') || !cur || cur.params?.[MADE_PARAM] === n.params?.[MADE_PARAM]) return n;
     const keys = madeKeys(cur);
     if (!keys.length) return n;
     const params = withMade(n, keys);
@@ -1040,6 +1040,8 @@ export const usePipelineStore = create<PipelineState>()(
         const params = defaultParams(def);
         // R16 H2: a NEW Generate asks for the cheapest model the workshop key serves (free probe + run memory); unknown → nb2.
         if (type === 'generate') params.model = newGenerateModel();
+        // R18 N3: a NEW Resize asks for Nano Banana 3 unless the key is known not to serve it (used only in Extend).
+        if (type === 'image-expand') params.model = newResizeModel();
         const node: PipelineNode = {
           id: uuidv4(),
           type,
@@ -1320,7 +1322,8 @@ export const usePipelineStore = create<PipelineState>()(
           version: variant.version ?? nextVersion,
         };
         // R16 FIX K1: a Generate item made = its key in the card's ledger (outside versions: undo/delete/cap never lose it).
-        const made = node?.type === 'generate' && typeof v.meta?.itemKey === 'string' ? [v.meta.itemKey] : null;
+        // R18 N4: Resize keeps the same ledger (adding a picture to a done batch pays for that picture only).
+        const made = (node?.type === 'generate' || node?.type === 'image-expand') && typeof v.meta?.itemKey === 'string' ? [v.meta.itemKey] : null;
         const addTo = (n: PipelineNode): PipelineNode => (n.id === nodeId
           ? { ...n, ...(made ? { params: withMade(n, made) } : {}), variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
           : n);
@@ -1872,7 +1875,7 @@ export const usePipelineStore = create<PipelineState>()(
         const fitParams = paramsToFit(type, newPortId, sourceSide === 'out' ? 'in' : 'out', sourcePort.type);
         if (!fitParams) return null;
         // R16 H2: same default-from-the-key for a Generate spawned off a wire (fitParams never sets a model).
-        const startParams = { ...defaultParams(def), ...(type === 'generate' ? { model: newGenerateModel() } : {}), ...fitParams };
+        const startParams = { ...defaultParams(def), ...(type === 'generate' ? { model: newGenerateModel() } : type === 'image-expand' ? { model: newResizeModel() } : {}), ...fitParams };
         const newPort = findPort({ type, params: startParams }, newPortId, sourceSide === 'out' ? 'in' : 'out');
         if (!newPort) return null;
 
@@ -2777,7 +2780,12 @@ export const usePipelineStore = create<PipelineState>()(
         }
       },
 
-      stopRun: () => set({ isRunning: false }),
+      // R18 N6: toolbar Stop also stops a running Resize/Generate batch after its current picture (the runner polls
+      // consumeExpandStop). The inspector's own "Expand & save" button (the old per-card Stop) is gone.
+      stopRun: () => {
+        for (const id of get().runningNodeIds) requestExpandStop(id);
+        set({ isRunning: false });
+      },
 
       clearRetiredModelErrors: () => {
         const nodes = get().nodes.map(normalizeLoadedNode);

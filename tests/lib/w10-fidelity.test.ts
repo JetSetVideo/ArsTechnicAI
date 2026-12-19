@@ -389,7 +389,8 @@ describe('8 · the project folder lists every saved Generate output', () => {
 describe('9 · Import and Generate cards show the whole picture', () => {
   it('the card applies object-fit: contain for import + generate', async () => {
     const src = await fs.readFile(path.join(process.cwd(), 'components/workshop/PipelineNodeCard.tsx'), 'utf8');
-    expect(src).toMatch(/WHOLE_PICTURE_TYPES = new Set\(\['import', 'generate'\]\)/);
+    // R18 FACE (N5): the Resize result is drawn whole too (its face picture drives the R17 picture fit).
+    expect(src).toMatch(/WHOLE_PICTURE_TYPES = new Set\(\['import', 'generate', 'image-expand'\]\)/);
     expect(src).toMatch(/style=\{WHOLE_PICTURE_TYPES\.has\(node\.type\) \? \{ objectFit: 'contain' \}/);
   });
 });

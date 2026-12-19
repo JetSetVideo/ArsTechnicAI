@@ -27,6 +27,10 @@ export interface NodePanelEntry {
   /** R15 (CR-1): false = the card shows NO Run button and no price chip (the toolbar Run selection / pipeline runs it,
    *  priced + confirmed there). The card keeps its status (needs setup / failed model) via its subtitle. */
   cardRun?: false;
+  /** R18 N7: drawn at the TOP of the Versions tab (e.g. Resize "Last saved … · Show in Explorer"). */
+  versionsHead?: React.ComponentType<{ node: PipelineNode }>;
+  /** R18 N5: replaces the card header's subtitle (unfolded cards), e.g. Resize's facts line. */
+  Subtitle?: React.ComponentType<{ node: PipelineNode; className?: string }>;
 }
 
 const PANELS = new Map<string, NodePanelEntry>();

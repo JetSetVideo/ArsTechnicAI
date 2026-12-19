@@ -25,6 +25,13 @@ import { resizeLayout, resizeSettings, wantsRedetail, type FitMode } from './res
 import { assertReadableImagePath, cleanSubfolder, cleanUserPath, ExpandPathError, isSystemPath } from './paths';
 import type { ModelCaller } from './gemini';
 import { generatedDir } from '@/lib/storage/generatedFiles';
+import { cleanProjectId, makeOwnerRecord, ownerSidecarName } from '@/lib/storage/reconcileRules';
+// R18 N1: Resize saves through the SAME guards as save-output (typed folder, real path, agent/app folders, write
+// permission, exclusive write) and records every file it writes outside the library so the card preview serves it.
+import {
+  assertRealFolder, assertWritableFolder, isOffLimitsFolder, rememberSavedFile, SaveOutputError,
+  writeExclusive as writeExclusiveSaved,
+} from '@/lib/files/saveOutput';
 import { alignmentHelps, channelStats, colourTransfer, findAlignment } from './align';
 
 export const UPLOAD_LONG_EDGE = 2048;
@@ -76,7 +83,10 @@ export interface ExpandRequest {
   keepOriginal?: boolean;
   feather?: number;
   nameTemplate?: string;
-  saveTo?: 'same' | 'subfolder' | 'library' | 'folder';
+  /** 'project' = 'library' (Generate's word for the same place; stored values are never rewritten). */
+  saveTo?: 'same' | 'subfolder' | 'library' | 'project' | 'folder';
+  /** Owner project of a library save (`x-ars-project`): the file gets its owner sidecar like save-output's. */
+  projectId?: string;
   subfolder?: string;
   format?: OutputFormat;
   /** Alternative number for this source (fills {n}). */
@@ -107,6 +117,8 @@ export interface ExpandPlan {
 
 export interface ExpandResult extends ExpandPlan {
   model?: string;
+  /** R18 N3: the asked model did not answer and a cheaper one did (gemini.ts). */
+  fellBackFrom?: string;
   generated: boolean;
   /** Browser URL for library saves. */
   url?: string;
@@ -182,19 +194,59 @@ async function loadSource(src: ExpandRequest['source']): Promise<LoadedSource> {
   return { buffer: oriented.data, width: oriented.info.width, height: oriented.info.height, name, ext, absPath, originDir };
 }
 
+/** True when `dir` is the project library (public/generated) or inside it. */
+function inLibrary(dir: string): boolean {
+  const lib = path.resolve(generatedDir());
+  const d = path.resolve(dir);
+  return d === lib || d.startsWith(`${lib}${path.sep}`);
+}
+
+/**
+ * Where a Resize result goes (typed path). R18 N1: the same folder rules as save-output (lib/files/saveOutput.ts
+ * `resolveOutputFolder`): never a system folder, ~/Library (cloud-sync folders excepted), an agent dot-folder or the
+ * app checkout / data folder; a picture that lives in the library saves into the library by the library's rules.
+ */
 export function outputFolder(req: ExpandRequest, source: Pick<LoadedSource, 'absPath' | 'originDir'>): string {
   const saveTo = req.saveTo ?? 'same';
   if (saveTo === 'folder') {
     if (typeof req.folder !== 'string' || !req.folder.trim()) throw new ExpandError('Choose a folder to save to');
     const abs = cleanUserPath(req.folder);
-    if (isSystemPath(abs)) throw new ExpandError('System folders are off limits', 400);
+    if (isOffLimitsFolder(abs)) throw new ExpandError('System folders are off limits', 400);
     return abs;
   }
   const from = source.absPath ? path.dirname(source.absPath) : source.originDir;
-  if (saveTo === 'library' || !from) return generatedDir();
-  const dir = from;
-  if (saveTo === 'subfolder') return path.join(dir, cleanSubfolder(req.subfolder));
+  if (saveTo === 'library' || saveTo === 'project' || !from || inLibrary(from)) return generatedDir();
+  const dir = saveTo === 'subfolder' ? path.join(from, cleanSubfolder(req.subfolder)) : from;
+  if (isOffLimitsFolder(dir)) throw new ExpandError('System folders are off limits', 400);
   return dir;
+}
+
+/**
+ * R16 SEC-04/07 for Resize: the REAL folder must pass the same rules and be writable — checked while planning, so a
+ * refused folder costs nothing (the model is called only after the plan). Library saves use the library's own rules.
+ */
+async function assertSaveTarget(folder: string): Promise<void> {
+  if (path.resolve(folder) === path.resolve(generatedDir())) return;
+  try {
+    await assertRealFolder(folder);
+    await assertWritableFolder(folder);
+  } catch (err) {
+    if (err instanceof SaveOutputError) throw new ExpandError(err.message, err.status);
+    throw err;
+  }
+}
+
+/** POST /api/expand/run `{ checkOnly: true, … }`: the folder this Resize would save into, nothing read or written. */
+export async function checkExpandTarget(req: Pick<ExpandRequest, 'saveTo' | 'folder' | 'subfolder' | 'source'>): Promise<{ folder: string; library: boolean }> {
+  let absPath: string | undefined;
+  if (typeof req.source?.path === 'string' && req.source.path.trim()) absPath = assertReadableImagePath(req.source.path);
+  let originDir: string | undefined;
+  if (!absPath && typeof req.source?.originPath === 'string' && req.source.originPath.trim()) {
+    try { const o = cleanUserPath(req.source.originPath); if (!isSystemPath(o)) originDir = path.dirname(o); } catch { /* none */ }
+  }
+  const folder = outputFolder(req as ExpandRequest, { absPath, originDir });
+  await assertSaveTarget(folder);
+  return { folder, library: folder === generatedDir() };
 }
 
 /** public/generated only accepts plain ASCII names (sync + static serving). */
@@ -211,10 +263,10 @@ export async function planExpand(req: ExpandRequest, source: LoadedSource): Prom
   const src = { w: source.width, h: source.height };
   const preset = sizePreset(req.size);
   const settings = resizeSettings(req as unknown as Record<string, unknown>);
-  const layout = resizeLayout(src, settings, req.resolution);
+  const layout = resizeLayout(src, settings, req.resolution, req.model); // R18 N8: the model's own ratios
   const { canvas, rect } = layout;
   const cov = layout.coverage;
-  const mf = modelFrame(canvas);
+  const mf = modelFrame(canvas, req.model);
   const imageSize = layout.tier;
   const keepOriginal = settings.legacy ? req.keepOriginal !== false : !wantsRedetail(req.originalPixels, layout.enlarge);
   const prompt = buildExpandPrompt({
@@ -225,6 +277,7 @@ export async function planExpand(req: ExpandRequest, source: LoadedSource): Prom
     redetail: !keepOriginal,
   });
   const folder = outputFolder(req, source);
+  await assertSaveTarget(folder);
   const library = folder === generatedDir();
   let stem = renderName(req.nameTemplate, {
     name: source.name, w: canvas.w, h: canvas.h, preset: settings.legacy ? preset.id : settings.ratio, model: req.model, n: req.n,
@@ -273,22 +326,26 @@ async function encode(img: sharp.Sharp, ext: string, quality = 95): Promise<Buff
   return img.png({ compressionLevel: 6 }).toBuffer();
 }
 
-async function writeExclusive(folder: string, fileName: string, data: Buffer): Promise<string> {
-  if (isSystemPath(folder)) throw new ExpandError('System folders are off limits', 400);
-  await fs.mkdir(folder, { recursive: true });
-  const ext = path.extname(fileName);
-  const stem = path.basename(fileName, ext);
-  for (let i = 0; i < 50; i += 1) {
-    const name = i === 0 ? fileName : `${stem}_${i + 1}${ext}`;
-    const target = path.join(folder, name);
-    try {
-      await fs.writeFile(target, data, { flag: 'wx' });
-      return name;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
+/**
+ * R18 N1: one writer for every save — save-output's exclusive write (same off-limits rule, `_2`, `_3`… never
+ * replaces a file), then the file is recorded (outside the library) so GET save-output?file= serves it, or gets its
+ * owner sidecar (library, like save-output). Returns the name written.
+ */
+async function writeExclusive(folder: string, fileName: string, data: Buffer, projectId?: string): Promise<string> {
+  let name: string;
+  try {
+    name = await writeExclusiveSaved(folder, fileName, data);
+  } catch (err) {
+    if (err instanceof SaveOutputError) throw new ExpandError(err.message, err.status);
+    throw err;
   }
-  throw new ExpandError('Could not find a free file name', 409);
+  const library = path.resolve(folder) === path.resolve(generatedDir());
+  if (!library) await rememberSavedFile(path.join(folder, name));
+  const owner = library ? cleanProjectId(projectId) : null;
+  if (owner) {
+    await fs.writeFile(path.join(folder, ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
+  }
+  return name;
 }
 
 const ALIGN_SIZE = 192;
@@ -391,12 +448,13 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   const keepOriginal = plan.keepOriginal;
   let base: Buffer;
   let model: string | undefined;
+  let fellBackFrom: string | undefined;
   let correction: ExpandResult['correction'];
 
   if (plan.needsModel) {
     if (!deps.apiKey) throw new ExpandError('Google API key required — add it in Settings → AI Provider.', 400);
     // 1. The frame the model sees: grey everywhere new, the original where it sits.
-    const { frame, offset } = modelFrame(canvas);
+    const { frame, offset } = modelFrame(canvas, req.model);
     const u = Math.min(1, UPLOAD_LONG_EDGE / Math.max(frame.w, frame.h));
     const fw = Math.max(1, Math.round(frame.w * u));
     const fh = Math.max(1, Math.round(frame.h * u));
@@ -437,6 +495,7 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
       seed: req.seed,
     });
     model = result.model;
+    fellBackFrom = (result as { fellBackFrom?: string }).fellBackFrom;
 
     // 3. Back to full size, lined up with the original, cut to the canvas, colour-matched.
     const fitted = await fitModelOutput(result.image, source.buffer, canvas, rect, visible, frame, offset);
@@ -474,7 +533,7 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
   const flat = await out.png({ compressionLevel: 1 }).toBuffer();
   const ext = path.extname(plan.fileName).slice(1);
   const encoded = await encode(sharp(flat), ext, Number(req.quality ?? 95));
-  const fileName = await writeExclusive(plan.folder, plan.fileName, encoded);
+  const fileName = await writeExclusive(plan.folder, plan.fileName, encoded, req.projectId);
   const outputPath = path.join(plan.folder, fileName);
   const thumbBuf = await sharp(flat).resize(640, 640, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
   const library = plan.folder === generatedDir();
@@ -484,6 +543,7 @@ export async function runExpand(req: ExpandRequest, deps: ExpandDeps): Promise<E
     fileName,
     outputPath,
     model,
+    ...(fellBackFrom ? { fellBackFrom } : {}),
     correction,
     generated: plan.needsModel,
     url: library ? `/generated/${encodeURIComponent(fileName)}` : undefined,

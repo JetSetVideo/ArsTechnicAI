@@ -4,6 +4,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { Placement } from './geometry';
+import { resizeIsFree, resizeModel } from './plan';
+import { apiErrorFrom } from '@/lib/pipeline/modelError';
 
 export interface ListedPicture {
   path: string;
@@ -31,6 +33,8 @@ export interface RunResponse {
   frame: { ratio: string; width: number; height: number };
   imageSize: string;
   model?: string;
+  /** R18 N3: a real fallback happened (the asked model did not answer, a cheaper one did). */
+  fellBackFrom?: string;
   generated: boolean;
   url?: string;
   thumb: string;
@@ -80,7 +84,6 @@ export interface ExpandParams {
   artStyle?: string;
   model?: string;
   resolution?: string;
-  temperature?: number;
   keepOriginal?: boolean;
   feather?: number;
   nameTemplate?: string;
@@ -107,9 +110,17 @@ export interface ExpandParams {
   quality?: number;
   folder?: string;
   node?: string;
+  // R18 N2: Zoom focus + Scale percent (free modes).
+  zoom?: number;
+  focusX?: number;
+  focusY?: number;
+  scalePct?: number;
 }
 
-/** Node params → the request fields the server understands. */
+/**
+ * Node params → the request fields the server understands. R18 N3: Creativity (temperature) and Seed are never
+ * sent; the model is sent only for Extend (a card without a stored model ran on Pro and stays on it).
+ */
 export function expandParamsFrom(params: Record<string, unknown>, upstreamPrompt?: string): ExpandParams {
   const str = (k: string) => (typeof params[k] === 'string' ? (params[k] as string) : undefined);
   const num = (k: string) => (typeof params[k] === 'number' && Number.isFinite(params[k]) ? (params[k] as number) : undefined);
@@ -124,9 +135,8 @@ export function expandParamsFrom(params: Record<string, unknown>, upstreamPrompt
     fillMode: str('fillMode'),
     lighting: str('lighting'),
     artStyle: str('artStyle'),
-    model: str('model'),
+    model: resizeIsFree(params) ? undefined : (resizeModel(params) ?? undefined),
     resolution: str('resolution'),
-    temperature: num('temperature'),
     keepOriginal: params.keepOriginal !== false,
     feather: num('feather'),
     nameTemplate: str('nameTemplate'),
@@ -151,20 +161,46 @@ export function expandParamsFrom(params: Record<string, unknown>, upstreamPrompt
     subjectNote: str('subjectNote'),
     quality: num('quality'),
     folder: str('folder'),
+    zoom: num('zoom'),
+    focusX: num('focusX'),
+    focusY: num('focusY'),
+    scalePct: num('scalePct'),
   };
 }
 
 export async function runExpandOne(
-  body: ExpandParams & { source: { path?: string; dataUrl?: string; name?: string; originPath?: string }; seed?: number; n?: number; v?: number; dryRun?: boolean; apiKey: string },
+  body: ExpandParams & { source: { path?: string; dataUrl?: string; name?: string; originPath?: string }; seed?: number; n?: number; v?: number; dryRun?: boolean; apiKey: string; projectId?: string },
   signal?: AbortSignal,
 ): Promise<RunResponse> {
   const resp = await fetch('/api/expand/run', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // R18 N1: the project travels like save-output's (library saves get their owner sidecar).
+    headers: { 'Content-Type': 'application/json', ...(typeof body.projectId === 'string' && body.projectId ? { 'x-ars-project': encodeURIComponent(body.projectId) } : {}) },
     body: JSON.stringify(body),
     signal,
   });
-  return jsonOrError<RunResponse>(resp);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    // R18 N3: structured model failures (502 model-unavailable + tried) become ModelUnavailableError (card "Fix model");
+    // a billed answer without a picture (422 no-picture) is marked so the runner stops the batch.
+    const err = apiErrorFrom('/api/expand/run', resp.status, data, typeof body.model === 'string' ? body.model : undefined);
+    const d = data as { code?: unknown; billed?: unknown };
+    if (d.code === 'no-picture' || d.billed === true) Object.assign(err, { code: 'no-picture', billed: d.billed === true });
+    throw err;
+  }
+  return data as RunResponse;
+}
+
+/** R18 N1: the save checks only (`checkOnly`) — no picture read, no model, nothing written. Throws the refusal sentence. */
+export async function checkExpandTarget(
+  body: { saveTo?: string; folder?: string; subfolder?: string; source: { path?: string; originPath?: string }; projectId?: string },
+): Promise<{ ok: true; folder?: string; library?: boolean }> {
+  const resp = await fetch('/api/expand/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, checkOnly: true }),
+  });
+  return jsonOrError<{ ok: true; folder?: string; library?: boolean }>(resp);
 }
 
 // ── Stop requests (one flag per node) ─────────────────────────────────────────

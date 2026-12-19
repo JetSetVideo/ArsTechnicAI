@@ -250,6 +250,15 @@ export function setActiveKey(apiKey: string | undefined): void { activeKey = api
  */
 export function newGenerateModel(): GenerateModelId { return keyModelsFor(activeKey).defaultModel; }
 
+/**
+ * R18 N3: the `model` param (Google API id, as Resize stores it) for a NEW Resize card's Extend. Same rule as
+ * Generate (NEW_CARD_ORDER: Nano Banana 3 first — the only pixel-exact Extend — unless the key is known not to serve
+ * it); unknown key → Nano Banana 3. Existing cards are never re-modelled. Sync, never fetches.
+ */
+export function newResizeModel(apiKey: string | undefined = activeKey): string {
+  return MODEL_OPTIONS[keyModelsFor(apiKey).defaultModel].apiModel;
+}
+
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 const snapshotCache = new Map<string, { v: number; value: KeyModels }>();
 
