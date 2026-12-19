@@ -45,7 +45,8 @@ import { approveDialogueRun, DIALOGUE_TYPE } from '@/lib/pipeline/runners/dialog
 import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
-import { approvalCovers, DNA_KEY_META, isAiWritingPrompt, isPaidNode, isUpToDate, lightMatrixFromGraph, nodeFingerprint, nodeRunEstimate, projectLimit, quoteRun, ranUnchanged, RAN_KEY_META, RUN_KEY_META, wiredStyleStamp, type RunQuote } from '@/lib/pipeline/runQuote';
+import { acquireRunLock, announceSaved, carryOwnNewVersions, onDraftSaved, otherTabRun, RUNNING_ELSEWHERE, setAdopting, withRevPrefix } from '@/lib/pipeline/tabLock';
+import { approvalCovers, DNA_FREE_META, DNA_KEY_META, DNA_REFS_META, dnaFreeFingerprint, isAiWritingPrompt, isPaidNode, isUpToDate, lightMatrixFromGraph, nodeFingerprint, nodeRunEstimate, projectLimit, quoteRun, ranUnchanged, RAN_KEY_META, RUN_KEY_META, wiredStyleRefsStamp, wiredStyleStamp, type RunQuote } from '@/lib/pipeline/runQuote';
 import { cardEditLabel, distinctCardTitle, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, madeKeys, MADE_PARAM, pendingRun, withMade, type RunScope } from '@/lib/pipeline/runners/generate';
 import { keepsMadeLedger, madeOfVersion } from '@/lib/pipeline/madeLedger';
@@ -70,6 +71,8 @@ import { installBibleSync } from '@/lib/pipeline/bibleSync';
 import { installCharacterNames } from '@/components/workshop/cast/characterNames';
 import { autoRatioOnWire } from '@/components/workshop/nodePanels/resizeFaceModel';
 import { withCharacterVersion } from '@/lib/pipeline/characterRefs';
+import { CUT_VARIANT_CAP } from '@/lib/cut/types';
+import { carriedVariants, withDroppedPieces } from '@/lib/cut/pieceList';
 
 export { nodeSize };
 /** 'retouch' and 'nb3' are old ids (merged into 'edit' in W9); still accepted and opened as Edit. */
@@ -434,7 +437,7 @@ export const IMPORT_VARIANT_CAP = 300;
 function variantCap(node: PipelineNode): number {
   // R14: a Light Room matrix keeps every relight of one Relight (MATRIX_MAX_RUNS in runners/lightRoom.ts).
   // R19 P6: a Cut card keeps every piece of its latest run (CUT_VARIANT_CAP = 256, lib/cut/types.ts); older runs drop first.
-  if (node.type === 'cut') return 256;
+  if (node.type === 'cut') return CUT_VARIANT_CAP;
   return PIPELINE_NODE_DEFS[node.type]?.execution === 'import' ? IMPORT_VARIANT_CAP : node.type === 'light-room' ? LIGHT_ROOM_VARIANT_CAP : 24;
 }
 
@@ -445,7 +448,8 @@ function activeVariant(node: PipelineNode): NodeVariant | undefined {
 /** The upstream version a run reads: the batch pick when there is one, else the front version. */
 function pickFrom(node: PipelineNode, pick?: Record<string, string>): NodeVariant | undefined {
   const id = pick?.[node.id];
-  return (id && node.variants.find((v) => v.id === id)) || activeVariant(node);
+  // R19 FIX integrate (P-CUT-1): a batch pick may name a Cut piece kept in the card's piece list.
+  return (id && (node.variants.find((v) => v.id === id) ?? carriedVariants(node).find((v) => v.id === id))) || activeVariant(node);
 }
 
 /** Executions that make one new version from one input picture — these run once per picture in a batch. */
@@ -612,24 +616,203 @@ function buildPersistPayload(s: PipelineState) {
   };
 }
 
-/** Writes localStorage + disk from ONE serialized payload (not two). */
-function persistNow(projectId: string, projectName: string, payload: ReturnType<typeof buildPersistPayload>) {
-  if (typeof window === 'undefined') return;
-  const serialized = JSON.stringify(payload);
-  try {
-    localStorage.setItem(pipelineStorageKey(projectId), serialized);
-  } catch {
-    // Quota errors are non-fatal — the disk save below still runs.
+// ── R19 FIX SPEND (Q2, BRK-06): draft revisions — two tabs never lose a paid version ──────────────────────────────
+// Every draft carries `rev`; this tab remembers the revision it loaded / last saved (`draftRev`, undefined = unknown,
+// an older cache). A save sends it; the server refuses one based on an older revision (409) and this tab then ADOPTS
+// the newer draft (never writes over versions it has not seen). Another tab's save is announced over the tab channel
+// and adopted at once. Versions this tab made since its last load / save (`knownVersionIds`) are carried over, so a
+// paid picture is never dropped either way. Saves of one tab are chained (one in flight, the latest payload next).
+let draftRev: number | undefined;
+let draftRevProject: string | null = null;
+let knownVersionIds = new Set<string>();
+let saveInFlight: Promise<void> | null = null;
+let saveQueued: { projectId: string; projectName: string; payload: ReturnType<typeof buildPersistPayload> } | null = null;
+/** True while a reload of the newer draft is being applied (its own store writes are not edits to save). */
+let adoptingDraft = false;
+
+const versionIdsOf = (nodes: readonly PipelineNode[]) => new Set(nodes.flatMap((n) => n.variants.map((v) => v.id)));
+/** What this tab last loaded / adopted / saved (serialized, no rev): a save of exactly that is skipped — a tab that only
+ *  opened the project never bumps the revision (no needless "updated from another tab" / refused save). */
+let lastPersisted: { projectId: string; plain: string } | null = null;
+function noteDraftRev(projectId: string, rev: number | undefined, nodes: readonly PipelineNode[]) {
+  draftRevProject = projectId;
+  draftRev = rev;
+  knownVersionIds = versionIdsOf(nodes);
+}
+/** Remember the loaded graph as "already on disk" (after the load's set, when the store holds it). */
+function noteLoadedPayload(projectId: string) {
+  try { lastPersisted = { projectId, plain: JSON.stringify(buildPersistPayload(usePipelineStore.getState())) }; } catch { lastPersisted = null; }
+}
+/** Tests / walks: the draft revision this tab is based on. */
+export const currentDraftRev = (): number | undefined => draftRev;
+
+/** Writes localStorage + disk from ONE serialized payload (not two). Resolves when the disk save answered. */
+function persistNow(projectId: string, projectName: string, payload: ReturnType<typeof buildPersistPayload>): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (saveInFlight) {
+    // One save at a time: the next one must carry the revision this one gets back.
+    saveQueued = { projectId, projectName, payload };
+    return saveInFlight;
   }
-  fetch('/api/workspace/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectId, projectName, pipeline: payload }),
-  }).catch(() => {});
+  const plain = JSON.stringify(payload);
+  if (lastPersisted && lastPersisted.projectId === projectId && lastPersisted.plain === plain) return Promise.resolve();
+  const run = (async () => {
+    const base = draftRevProject === projectId ? draftRev : undefined;
+    // `rev` FIRST (pages/api/workspace/save.ts reads it from the head; withRevPrefix updates the cache cheaply).
+    const body = base === undefined ? payload : { rev: base, ...payload };
+    const serialized = base === undefined ? plain : (plain === '{}' ? `{"rev":${base}}` : `{"rev":${base},${plain.slice(1)}`);
+    try {
+      localStorage.setItem(pipelineStorageKey(projectId), serialized);
+    } catch {
+      // Quota errors are non-fatal — the disk save below still runs.
+    }
+    try {
+      const res = await fetch('/api/workspace/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, projectName, pipeline: body }),
+      });
+      const data = await res.json().catch(() => ({})) as { pipelineRev?: number; code?: string; rev?: number };
+      if (res.status === 409 && data.code === 'stale-draft') {
+        saveQueued = null;
+        // A change of this tab's VIEW only (pan / zoom / folded stages) is no lost edit: adopt quietly, keep the view.
+        await adoptNewerDraft(projectId, viewOnlyChange(projectId, payload) ? 'other-tab' : 'refused');
+        return;
+      }
+      if (res.ok && typeof data.pipelineRev === 'number' && usePipelineStore.getState().currentProjectId === projectId) {
+        noteDraftRev(projectId, data.pipelineRev, payload.nodes);
+        lastPersisted = { projectId, plain };
+        try {
+          if (base !== undefined) localStorage.setItem(pipelineStorageKey(projectId), withRevPrefix(serialized, data.pipelineRev));
+          else localStorage.setItem(pipelineStorageKey(projectId), JSON.stringify({ rev: data.pipelineRev, ...payload }));
+        } catch { /* quota */ }
+        announceSaved(projectId, data.pipelineRev);
+      }
+    } catch {
+      // Offline / server down: the cache above holds it; the next save retries.
+    }
+  })();
+  saveInFlight = run.finally(() => {
+    saveInFlight = null;
+    const q = saveQueued;
+    saveQueued = null;
+    if (q && usePipelineStore.getState().currentProjectId === q.projectId) void persistNow(q.projectId, q.projectName, buildPersistPayload(usePipelineStore.getState()));
+  });
+  return saveInFlight;
+}
+
+const VIEW_KEYS = ['viewport', 'openStages', 'collapsedStages'] as const;
+const withoutView = (o: Record<string, unknown>) => { const c = { ...o }; for (const k of VIEW_KEYS) delete c[k]; return JSON.stringify(c); };
+/** The refused payload differs from what this tab last had on disk only by its view. */
+function viewOnlyChange(projectId: string, payload: ReturnType<typeof buildPersistPayload>): boolean {
+  if (!lastPersisted || lastPersisted.projectId !== projectId) return false;
+  try { return withoutView(JSON.parse(lastPersisted.plain)) === withoutView(payload as unknown as Record<string, unknown>); } catch { return false; }
+}
+
+/**
+ * R19 FIX SPEND (Q2): the draft on disk is newer than this tab's (another tab / window saved it). Load it, put back the
+ * versions this tab made since its last save, start a fresh history (undo into the old graph would bring the stale
+ * state back) and say why. `refused` = this tab's own save was refused (its last change is not kept).
+ */
+async function adoptNewerDraft(projectId: string, why: 'refused' | 'other-tab' | 'opened'): Promise<void> {
+  if (typeof window === 'undefined') return;
+  setAdopting(projectId, true);
+  try { await adoptNewerDraftNow(projectId, why); } finally { setAdopting(projectId, false); }
+}
+async function adoptNewerDraftNow(projectId: string, why: 'refused' | 'other-tab' | 'opened'): Promise<void> {
+  let p: { rev?: number; nodes?: PipelineNode[]; edges?: PipelineEdge[]; scenes?: SceneRef[]; viewport?: PipelineViewport; collapsedStages?: PipelineStageId[]; openStages?: PipelineStageId[]; paramTemplates?: unknown[]; lastCookedNodeId?: string | null } | undefined;
+  try {
+    const res = await fetch(`/api/workspace/load?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    p = (await res.json())?.pipeline;
+  } catch { return; }
+  const st = usePipelineStore.getState();
+  if (!p || st.currentProjectId !== projectId) return;
+  const graph = loadedGraph(p.nodes ?? [], p.edges, p.scenes);
+  const carry = carryOwnNewVersions(graph.nodes, st.nodes, knownVersionIds);
+  adoptingDraft = true;
+  try {
+    usePipelineStore.setState({
+      nodes: carry.nodes.map((n) => {
+        // A card running in THIS tab keeps its live state (its versions are carried; its status stays running).
+        const live = st.runningNodeIds.includes(n.id) ? st.nodes.find((x) => x.id === n.id) : undefined;
+        return live ? { ...n, status: live.status, progress: live.progress } : n;
+      }),
+      edges: graph.edges, scenes: graph.scenes,
+      collapsedStages: p.collapsedStages ?? st.collapsedStages,
+      openStages: p.openStages ?? st.openStages,
+      paramTemplates: (p.paramTemplates as PipelineState['paramTemplates']) ?? st.paramTemplates,
+      lastCookedNodeId: p.lastCookedNodeId ?? null,
+    });
+  } finally {
+    adoptingDraft = false;
+  }
+  resetUndo();
+  noteDraftRev(projectId, typeof p.rev === 'number' ? p.rev : 0, graph.nodes);
+  const before = versionIdsOf(st.nodes);
+  const after = versionIdsOf(carry.nodes);
+  const versionsMoved = before.size !== after.size || [...after].some((id) => !before.has(id));
+  if (_pipelinePersistTimer) { clearTimeout(_pipelinePersistTimer); _pipelinePersistTimer = null; }
+  try {
+    localStorage.setItem(pipelineStorageKey(projectId), JSON.stringify({ rev: draftRev, ...buildPersistPayload({ ...usePipelineStore.getState(), nodes: graph.nodes } as PipelineState) }));
+  } catch { /* quota */ }
+  // Versions made here that the newer draft lacks: save them on top of it (now based on its revision).
+  // Saved NOW (not after the 2 s debounce): the other tabs must see them before their Run comes back on.
+  if (carry.carried > 0) void persistNow(projectId, usePipelineStore.getState().currentProjectName, buildPersistPayload(usePipelineStore.getState()));
+  else noteLoadedPayload(projectId);
+  const toast = useToastStore.getState();
+  // Refused, but nothing of this tab is lost (its new versions were carried, the rest was the same): say it plainly.
+  if (why === 'refused') {
+    try {
+      const mine = withoutView(buildPersistPayload(st) as unknown as Record<string, unknown>);
+      const now = withoutView(buildPersistPayload(usePipelineStore.getState()) as unknown as Record<string, unknown>);
+      if (mine === now) why = 'other-tab';
+    } catch { /* keep the warning */ }
+  }
+  if (why === 'refused') {
+    toast.addToast({ type: 'warning', duration: 9000, title: 'Not saved — this project changed in another tab',
+      message: `Another tab or window saved this project after this one opened it. The newer version is shown${carry.carried ? ` (with the ${carry.carried} version${carry.carried === 1 ? '' : 's'} made here)` : ''}; your last edit here was not kept, so nothing it had not seen was overwritten.` });
+  } else if (why === 'other-tab') {
+    // Only when it brought something new (a run's versions) — layout-only saves of the other tab adopt silently.
+    if (!versionsMoved) return;
+    toast.info('Updated from another tab', `This project was saved in another tab — its newer version is shown here${carry.carried ? `, with the ${carry.carried} version${carry.carried === 1 ? '' : 's'} made here` : ''}, so nothing is paid twice.`);
+  } else {
+    toast.info('Opened the newer version', 'Another tab or window saved this project after this browser cached it — the saved version is shown.');
+  }
+}
+
+/** R19 FIX SPEND (Q2): save now (run end), resolved when the disk answered — the run lock is released after it. */
+export function flushPipelineSave(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  const s = usePipelineStore.getState();
+  if (s.isLoadingProject || !s.hasLoadedProject || !s.currentProjectId) return Promise.resolve();
+  if (_pipelinePersistTimer) { clearTimeout(_pipelinePersistTimer); _pipelinePersistTimer = null; }
+  const done = (async () => {
+    await persistNow(s.currentProjectId!, s.currentProjectName, buildPersistPayload(s));
+    // A save queued behind the one in flight runs next: wait for the chain to settle.
+    for (let i = 0; i < 5 && saveInFlight; i += 1) await saveInFlight;
+  })();
+  // Never hold another tab's Run hostage to a hung request.
+  return Promise.race([done, new Promise<void>((r) => setTimeout(r, 5000))]);
+}
+
+/** Release a run lock only after this tab's result reached the disk (the other tab then adopts it, then may run). */
+function releaseAfterSave(release: (() => void) | null): void {
+  if (!release) return;
+  void flushPipelineSave().finally(release);
+}
+
+/** Another tab runs on this project: refuse (nothing sent) with a toast. Returns true when refused. */
+function refusedElsewhere(projectId: string | null): boolean {
+  const other = otherTabRun(projectId);
+  if (!other) return false;
+  useToastStore.getState().addToast({ type: 'warning', duration: 6000, title: `Not run — ${RUNNING_ELSEWHERE.toLowerCase()}`,
+    message: 'This project is running in another tab. Run is off here until it finishes and this tab shows its result, so nothing is paid twice. Nothing was sent.' });
+  return true;
 }
 
 function schedulePipelinePersist() {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || adoptingDraft) return;
   if (_pipelinePersistTimer) clearTimeout(_pipelinePersistTimer);
   _pipelinePersistTimer = setTimeout(() => {
     _pipelinePersistTimer = null;
@@ -957,6 +1140,15 @@ export const usePipelineStore = create<PipelineState>()(
                 // The other launch may have saved the picture to disk.
                 if (localNodes.length > 0) {
                   const graph = loadedGraph(localNodes, data.edges, data.scenes);
+                  // R19 FIX SPEND (Q2): the cache's revision; another tab / window may have saved a newer draft since.
+                  const cacheRev = typeof data.rev === 'number' ? data.rev : undefined;
+                  noteDraftRev(projectId, cacheRev, graph.nodes);
+                  void fetch(`/api/workspace/load?projectId=${encodeURIComponent(projectId)}&rev=1`, { cache: 'no-store' })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((d: { rev?: number } | null) => {
+                      if (typeof d?.rev === 'number' && d.rev > (cacheRev ?? 0) && get().currentProjectId === projectId) void adoptNewerDraft(projectId, 'opened');
+                    })
+                    .catch(() => {});
                   set({
                     nodes: graph.nodes, edges: graph.edges,
                     viewport: data.viewport ?? EMPTY_VIEWPORT,
@@ -967,6 +1159,7 @@ export const usePipelineStore = create<PipelineState>()(
                     isLoadingProject: false,
                     hasLoadedProject: true,
                   });
+                  noteLoadedPayload(projectId);
                   return;
                 }
               } catch {
@@ -974,12 +1167,15 @@ export const usePipelineStore = create<PipelineState>()(
               }
             }
           }
+          // A project with no draft yet starts at revision 0 (its first save makes it 1).
+          noteDraftRev(projectId, 0, []);
           const res = await fetch(`/api/workspace/load?projectId=${encodeURIComponent(projectId)}`);
           if (res.ok) {
             const data = await res.json();
             const p = data?.pipeline;
             if (p && get().currentProjectId === projectId) {
               const graph = loadedGraph(p.nodes ?? [], p.edges, p.scenes);
+              noteDraftRev(projectId, typeof p.rev === 'number' ? p.rev : 0, graph.nodes);
               set({
                 nodes: graph.nodes, edges: graph.edges,
                 viewport: p.viewport ?? EMPTY_VIEWPORT,
@@ -989,6 +1185,7 @@ export const usePipelineStore = create<PipelineState>()(
                 lastCookedNodeId: p.lastCookedNodeId ?? null,
                 hasLoadedProject: true,
               });
+              noteLoadedPayload(projectId);
             }
           }
         } catch {
@@ -1373,9 +1570,15 @@ export const usePipelineStore = create<PipelineState>()(
         // R18 N4: Resize keeps the same ledger (adding a picture to a done batch pays for that picture only).
         // R19 P5: every keyed card type (Generate, Resize, the NB3 tools — madeLedger `keepsMadeLedger`).
         const made = madeOfVersion(node?.type, v);
-        const addTo = (n: PipelineNode): PipelineNode => (n.id === nodeId
-          ? { ...n, ...(made ? { params: withMade(n, made) } : {}), variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
-          : n);
+        const addTo = (n: PipelineNode): PipelineNode => {
+          if (n.id !== nodeId) return n;
+          const all = [v, ...n.variants];
+          const cap = variantCap(n);
+          // R19 FIX integrate (P-CUT-1, BRK-11): pieces the cap pushes off a Cut card join its piece list — the Pieces
+          // port still hands on every saved piece (carriedVariants).
+          const pieceList = n.type === 'cut' && all.length > cap ? withDroppedPieces(n.pieceList, all.slice(cap)) : n.pieceList;
+          return { ...n, ...(made ? { params: withMade(n, made) } : {}), variants: all.slice(0, cap), ...(pieceList ? { pieceList } : {}), activeVariantId: v.id };
+        };
         // R16 STAB-03: a version from a running Generate batch joins that batch's ONE undo step.
         const run = typeof v.meta?.batchRun === 'string' ? v.meta.batchRun : undefined;
         if (run && node && get().runningNodeIds.includes(nodeId)) {
@@ -2355,12 +2558,20 @@ export const usePipelineStore = create<PipelineState>()(
             return;
           }
           SPEND_REFUSALS.delete(id);
+          // R19 FIX SPEND (Q2): never while another tab runs this project (re-entrant inside runAll's own lock).
+          const pid = get().currentProjectId;
+          if (refusedElsewhere(pid)) return;
+          const lock = acquireRunLock(pid, get().nodes.find((n) => n.id === id)?.title ?? 'a card');
+          if (!lock) return;
           ACTIVE_RUNS.add(id);
           const startState = get();
           const startNode = startState.nodes.find((n) => n.id === id);
           const runKey = startNode ? nodeFingerprint(startNode, startState.nodes, startState.edges) : undefined;
           // R19 INTEGRATE (F1): the wired Style DNA this run reads (stamped with runKey; undefined = none wired).
           const dnaKey = startNode ? wiredStyleStamp(startNode, startState.nodes, startState.edges) : undefined;
+          // R19 FIX SPEND (Q3, BRK-08): …and the DNA's reference pictures it sends (compared only when recorded).
+          const dnaRefs = startNode ? wiredStyleRefsStamp(startNode, startState.nodes, startState.edges) : undefined;
+          const dnaFree = startNode ? dnaFreeFingerprint(startNode, startState.nodes, startState.edges) : undefined;
           const frontBefore = startNode?.variants[0]?.id;
           RUN_OUTCOME.delete(id);
           try {
@@ -2383,9 +2594,10 @@ export const usePipelineStore = create<PipelineState>()(
               const stamp = isAiWritingPrompt(after) ? nodeFingerprint(after, get().nodes, get().edges) : runKey;
               set((st) => ({ nodes: st.nodes.map((n) => (n.id !== id ? n : {
                 ...n,
-                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), ...(clean ? { [RUN_KEY_META]: stamp } : {}), [RAN_KEY_META]: stamp, [DNA_KEY_META]: dnaKey } }, ...n.variants.slice(1)],
+                variants: [{ ...n.variants[0], meta: { ...(n.variants[0].meta ?? {}), ...(clean ? { [RUN_KEY_META]: stamp } : {}), [RAN_KEY_META]: stamp, [DNA_KEY_META]: dnaKey, ...(dnaRefs !== undefined ? { [DNA_REFS_META]: dnaRefs } : {}), ...(dnaFree !== undefined && !isAiWritingPrompt(after) ? { [DNA_FREE_META]: dnaFree } : {}) } }, ...n.variants.slice(1)],
               })) }));
             }
+            releaseAfterSave(lock);
           }
           return;
         }
@@ -2414,9 +2626,9 @@ export const usePipelineStore = create<PipelineState>()(
           const batchSrc = state.edges
             .filter((e) => e.to === id)
             .map((e) => state.nodes.find((n) => n.id === e.from))
-            .find((n): n is PipelineNode => !!n && !!n.outputAll && n.variants.filter((v) => v.image).length > 1);
+            .find((n): n is PipelineNode => !!n && !!n.outputAll && carriedVariants(n).filter((v) => v.image).length > 1);
           if (batchSrc) {
-            const shots = batchSrc.variants.filter((v) => v.image);
+            const shots = carriedVariants(batchSrc).filter((v) => v.image);
             const errors: string[] = [];
             clearExpandStop(id);
             for (let i = 0; i < shots.length; i++) {
@@ -2462,7 +2674,7 @@ export const usePipelineStore = create<PipelineState>()(
                 type: findPort(src, e.fromPort, 'out')?.type ?? e.type,
                 source: src,
                 variant: v,
-                variants: carriesAll && !pick?.[src.id] ? src.variants : v ? [v] : [],
+                variants: carriesAll && !pick?.[src.id] ? carriedVariants(src) : v ? [v] : [],
               });
               const wired = wireText(src, v, state.nodes, state.edges);
               if (wired) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + wired;
@@ -2486,7 +2698,7 @@ export const usePipelineStore = create<PipelineState>()(
             for (const e of state.edges.filter((edge) => edge.to === id)) {
               const src = state.nodes.find((n) => n.id === e.from);
               if (!src || (PIPELINE_NODE_DEFS[src.type]?.execution !== 'import' && !src.outputAll)) continue;
-              for (const v of src.variants) {
+              for (const v of carriedVariants(src)) {
                 if (!v.image) continue;
                 allPictures.push({
                   src: v.image, nodeId: src.id, variantId: v.id, port: e.toPort, title: v.label || src.title,
@@ -2806,6 +3018,12 @@ export const usePipelineStore = create<PipelineState>()(
         if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         // R18 FIX MONEY (P-PARENT-1): the click approved what the toolbar showed — a run that grew since then asks first.
         if (opts.approvedUsd !== undefined && quote.usd > 0 && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
+        // R19 FIX SPEND (Q2, BRK-06): one tab runs a project at a time (cross-tab lease); the lock is released only
+        // after this run's versions are saved, so the other tab adopts them before it can quote / run again.
+        const pid = get().currentProjectId;
+        if (refusedElsewhere(pid)) return { status: 'busy' };
+        const lock = acquireRunLock(pid, 'Run pipeline');
+        if (!lock) return { status: 'busy' };
         set({ isRunning: true });
         // R15 FIX BRK-01: cards refused because their price grew past the approval, and everything downstream of them
         // (their inputs did not change as approved) — never sent.
@@ -2859,6 +3077,7 @@ export const usePipelineStore = create<PipelineState>()(
           return { status: 'ran', quote, ...(grewTitles.length ? { priceGrew: grewTitles } : {}) };
         } finally {
           set({ isRunning: false });
+          releaseAfterSave(lock);
         }
       },
 
@@ -3244,3 +3463,12 @@ installBibleSync(usePipelineStore, { newId: uuidv4, warn: (message) => console.w
 // R15 lane CAST (CH-6, D9): every Character added without a name gets a distinct generated one, same tick = same
 // undo step as the add; never on load / undo (components/workshop/cast/characterNames.ts).
 installCharacterNames(usePipelineStore, { newId: uuidv4 });
+
+// R19 FIX SPEND (Q2, BRK-06): another tab of this browser saved a newer draft of the open project → adopt it now, so
+// this tab's toolbar sees that tab's run ("Run again", asked) instead of paying for it a second time.
+onDraftSaved((pid, rev) => {
+  const st = usePipelineStore.getState();
+  if (pid !== st.currentProjectId || draftRevProject !== pid || !st.hasLoadedProject || st.isLoadingProject) return;
+  if (typeof draftRev === 'number' && rev <= draftRev) return;
+  void adoptNewerDraft(pid, 'other-tab');
+});

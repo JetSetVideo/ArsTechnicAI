@@ -5,16 +5,20 @@
 // Character, so closing/reopening the inspector shows its progress + Stop and can never start it twice. Results land
 // in the bible as references (`board` id, axis tags, hero key) through ONE `addRefsToBible` per board (own history
 // label). Boards made from an earlier hero master show as stale. Plans/prices/gate: lib/pipeline/bibleBoards.ts.
-import React, { useMemo, useRef, useState } from 'react';
+// R19 FIX SPEND (Q1, BRK-01): board buttons are "Run this board" — the toolbar's way (runThisBoard): a made board reads
+// "Run again" and ALWAYS asks ("already made — paid again"), above the limit asks, and the confirm is the toolbar's.
+// Nothing here spends by itself any more; while another tab runs this project the buttons are off (Q2).
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { bibleOf, LIGHT_SETUPS, EXPRESSIONS, type CharacterBible } from '@/lib/bible';
 import {
   DEFAULT_EXPRESSIONS, DEFAULT_LIGHT_SETUPS, boardLimit, formatBoardUsd, planBoards, quoteBoards,
-  type BoardId, type BoardOptions, type BoardPlan, type BoardQuote,
+  type BoardId, type BoardOptions, type BoardPlan,
 } from '@/lib/pipeline/bibleBoards';
-import { isDeliberateConfirm } from '@/lib/pipeline/runQuote';
+import { elsewhereLine, otherTabRun, RUNNING_ELSEWHERE, subscribeTabLock, tabLockVersion } from '@/lib/pipeline/tabLock';
 import { approveHero } from '../bible/bibleWrites';
-import { startBoardRun, stopBoardRun, useBoardRuns } from './boardRuns';
+import { stopBoardRun, useBoardRuns } from './boardRuns';
+import { runThisBoard } from '../flow/RunTargetButton';
 import { CanvasLineup } from '../lineup/CanvasLineup';
 import styles from './Boards.module.css';
 
@@ -117,11 +121,11 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
   const status = useBoardRuns((s) => s.status[nodeId] ?? '');
   const [opts, setOpts] = useState<BoardOptions>({});
   const [picked, setPicked] = useState<BoardId[]>([]);
-  const [confirm, setConfirm] = useState<{ ids: BoardId[]; quote: BoardQuote; at: number } | null>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
   const stopBtnRef = useRef<HTMLButtonElement>(null);
-  /** The button that opened the confirm / started the run: focus goes back there (A11Y-01). */
-  const openerRef = useRef<HTMLElement | null>(null);
+  const anyRunning = usePipelineStore((s) => s.isRunning || s.runningNodeIds.length > 0);
+  const pid = usePipelineStore((s) => s.currentProjectId);
+  useSyncExternalStore(subscribeTabLock, tabLockVersion, tabLockVersion);
+  const elsewhere = otherTabRun(pid);
 
   const bible = node ? bibleOf(node) : undefined;
   const limit = boardLimit(nodes);
@@ -129,33 +133,23 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
   const byId = (ids: BoardId[]) => plans.filter((p) => ids.includes(p.id));
   const batch = quoteBoards(byId(picked), limit);
   const staleIds = plans.filter((p) => p.stale && !p.blocker).map((p) => p.id);
+  /** Why every board button is off right now (another tab runs, a run is on), else ''. */
+  const offWhy = elsewhere ? elsewhereLine(elsewhere) : running ? 'These boards are running — Stop is below' : anyRunning ? 'A card is running — Run is off until it finishes' : '';
 
-  const refocusOpener = () => setTimeout(() => {
-    const el = openerRef.current;
-    if (el?.isConnected) el.focus(); else document.querySelector<HTMLElement>(`[data-bible-boards="${nodeId}"] [data-board-run-batch]`)?.focus();
-  }, 0);
-
-  const closeConfirm = () => { setConfirm(null); refocusOpener(); };
-
-  const go = async (ids: BoardId[], approvedUsd?: number) => {
-    setConfirm(null);
-    // The batch runs outside this panel (boardRuns.ts), re-planned from the store at click time; the approval
-    // covers that exact price ±5 % and the runner checks it before any call.
-    const run = startBoardRun(nodeId, ids, opts, approvedUsd);
-    setTimeout(() => stopBtnRef.current?.focus(), 0);
-    const out = await run;
-    if (out?.added) setPicked((p) => p.filter((id) => !(id in out.perBoard)));
-    refocusOpener();
+  /** The toolbar's way: Run again / over the limit open the toolbar's confirm; nothing is sent from here. */
+  const start = async (ids: BoardId[]) => {
+    if (offWhy || !ids.length) return;
+    const run = runThisBoard(nodeId, ids, opts);
+    // A batch that started shows Stop: focus it (a confirm keeps focus on its Cancel).
+    setTimeout(() => stopBtnRef.current?.focus(), 50);
+    await run;
   };
-
-  const start = (ids: BoardId[], opener: HTMLElement) => {
-    if (running) return;
-    const q = quoteBoards(byId(ids), limit);
-    if (!q.runs) return;
-    openerRef.current = opener;
-    if (q.needsConfirm) { setConfirm({ ids, quote: q, at: Date.now() }); setTimeout(() => confirmRef.current?.focus(), 0); return; }
-    void go(ids);
-  };
+  // Boards a finished batch made leave the batch selection.
+  useEffect(() => {
+    if (running || !/^Added /.test(status)) return;
+    setPicked((l) => l.filter((id) => !(bible?.refs ?? []).some((r) => r.board === id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when a batch finishes
+  }, [status, running]);
 
   if (!node || !bible) return <section data-bible-boards={nodeId} hidden />;
   return (
@@ -163,12 +157,16 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
       <h4 id={`boards-${nodeId}`} className={styles.title}>
         Boards{staleIds.length > 0 && <span className={styles.badge}>{plural(staleIds.length, 'stale board')}</span>}
       </h4>
-      <p className={styles.hint}>Each board changes one thing from the hero master and adds its pictures to the references, tagged. Prices are estimates; nothing is sent until you press Run.</p>
+      <p className={styles.hint}>Each board changes one thing from the hero master and adds its pictures to the references, tagged. Prices are estimates; a board already made asks before it pays again (the toolbar's confirm).</p>
       <ol className={styles.list}>
         {plans.map((p) => {
           const st = statusOf(p);
           const blocked = !!p.blocker;
-          const runLabel = blocked ? `${p.title}: ${p.blocker}` : `Run ${p.title} board · ${plural(p.runs, 'picture')} · ≈ ${formatBoardUsd(p.usd)}`;
+          const one = quoteBoards([p], limit);
+          const runLabel = offWhy ? `Run ${p.title} board — ${offWhy}`
+            : blocked ? `${p.title}: ${p.blocker}`
+            : p.made ? `Run ${p.title} board again · ${plural(p.runs, 'picture')} · ≈ ${formatBoardUsd(p.usd)} — already made, so it asks before paying again (toolbar confirm)`
+            : `Run ${p.title} board · ${plural(p.runs, 'picture')} · ≈ ${formatBoardUsd(p.usd)}${one.needsConfirm ? ' — over your limit, asks first (toolbar confirm)' : ''}`;
           return (
             <li key={p.id} className={styles.board} data-bible-board data-board={p.id} data-stale={p.stale ? '1' : '0'}
               data-usd={p.usd.toFixed(4)} data-runs={p.runs} data-blocked={blocked ? '1' : '0'}>
@@ -179,9 +177,11 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
               <div className={styles.body}>
                 <div className={styles.head}>
                   <span className={styles.boardName}>{p.n} · {p.title}</span>
-                  <button type="button" className={styles.run} aria-disabled={blocked || !!running} aria-label={runLabel} title={runLabel} data-board-run={p.id}
-                    onClick={(e) => { if (!blocked) start([p.id], e.currentTarget); }}>
-                    {p.made ? 'Re-run' : 'Run'}{p.runs ? ` · ${formatBoardUsd(p.usd)}` : ''}
+                  <button type="button" className={styles.run} aria-disabled={blocked || !!offWhy} aria-label={runLabel} title={runLabel} data-board-run={p.id}
+                    data-board-run-state={offWhy ? (elsewhere ? 'elsewhere' : 'busy') : blocked ? 'blocked' : p.made ? 'again' : one.needsConfirm ? 'confirm' : 'ready'}
+                    onClick={(e) => { e.stopPropagation(); if (!blocked && e.detail < 2) void start([p.id]); }}>
+                    {/* Short on the button (the board name keeps its room); the tooltip / label say it asks first. */}
+                    {elsewhere ? RUNNING_ELSEWHERE : p.made ? 'Run again' : 'Run this board'}{!elsewhere && p.runs ? ` · ${formatBoardUsd(p.usd)}` : ''}{!elsewhere && !blocked && !p.made && one.needsConfirm ? ' · asks' : ''}
                   </button>
                 </div>
                 <span className={styles.axis}>{p.axis}{p.runs ? ` · ${plural(p.runs, 'picture')}` : ''}</span>
@@ -197,20 +197,6 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
         })}
       </ol>
 
-      {confirm && (
-        <div className={styles.confirm} role="alertdialog" aria-labelledby={`boards-confirm-${nodeId}`} data-board-confirm
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeConfirm(); } }}>
-          <p id={`boards-confirm-${nodeId}`} className={styles.confirmText}>
-            {confirm.quote.summary} — above your {formatBoardUsd(confirm.quote.limit)} limit. Run it?
-          </p>
-          <div className={styles.foot}>
-            <button ref={confirmRef} type="button" className={styles.primary} data-board-confirm-run
-              onClick={(e) => { if (confirm && isDeliberateConfirm(confirm.at, Date.now(), e.detail)) void go(confirm.ids, confirm.quote.usd); }}>Run · ≈ {formatBoardUsd(confirm.quote.usd)}</button>
-            <button type="button" className={styles.btn} onClick={closeConfirm} title="Cancel (Esc)">Cancel</button>
-          </div>
-        </div>
-      )}
-
       {/* A11Y-07: start / finish only (never per picture); Stop sits outside the live region. */}
       <span className={styles.srOnly} role="status" data-board-status-live>{status}</span>
       {running ? (
@@ -221,9 +207,11 @@ export function BibleBoards({ nodeId }: BibleBoardsProps) {
         </div>
       ) : (
         <div className={styles.foot}>
-          <button type="button" className={styles.primary} aria-disabled={!batch.runs} data-board-run-batch
-            onClick={(e) => start(picked, e.currentTarget)} title={batch.runs ? `Run ${batch.summary}` : 'Tick the boards to run together'}>
-            {batch.runs ? `Run ${batch.summary}` : 'Run selected boards'}
+          <button type="button" className={styles.primary} aria-disabled={!batch.runs || !!offWhy} data-board-run-batch
+            data-board-run-state={offWhy ? (elsewhere ? 'elsewhere' : 'busy') : !batch.runs ? 'nothing' : batch.againUsd > 0 ? 'again' : batch.needsConfirm ? 'confirm' : 'ready'}
+            onClick={(e) => { if (e.detail < 2) void start(picked); }}
+            title={offWhy || (batch.runs ? `Run ${batch.summary}${batch.needsConfirm ? (batch.againUsd > 0 ? ' — some are already made, so it asks before paying again' : ' — over your limit, asks first') : ''}` : 'Tick the boards to run together')}>
+            {elsewhere ? RUNNING_ELSEWHERE : batch.runs ? `Run ${batch.summary}${batch.needsConfirm ? ' · asks first' : ''}` : 'Run selected boards'}
           </button>
           {staleIds.length > 0 && (
             <button type="button" className={styles.btn} data-board-select-stale onClick={() => setPicked(staleIds)}>

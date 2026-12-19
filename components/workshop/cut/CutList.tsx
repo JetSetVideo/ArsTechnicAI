@@ -5,27 +5,42 @@
 //   Unit toggle % | px (stored relative; px = the picture on the stage). Shapes: keep / remove chip. Delete button.
 // A number commits on Enter or when the field loses focus → ONE labelled undo step per edit.
 // Also the pieces strip: one chip per piece, a click = "skip this piece" (aria-checked = kept).
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { CutMark, CutShape, CutSpec, Size } from '@/lib/cut/types';
 import { GRID_MAX } from '@/lib/cut/types';
 import { linePx } from '@/lib/cut/geometry';
 import {
-  boxOfPts, freehandPts, gestureLabel, lineAngle, lineFields, lineOrientation, markName, shapeBox, shapeFields, toPct, fromPct, borderToBorder,
+  boxOfPts, fieldUndo, freehandPts, gestureLabel, isCircleBox, lineAngle, lineFields, lineOrientation, markName, shapeBox, shapeFields, toPct, fromPct,
+  borderToBorder,
 } from './editorRules';
 import { cardWord, commitCuts, commitCutParams, liveMarks } from './cutCommit';
 import styles from './Cut.module.css';
 
 export type CutUnit = '%' | 'px';
 
-/** A number field that commits on Enter / blur (never per keystroke). */
-function NumField({ label, value, unit, onCommit, min, max, step = 1, hook }: {
+/**
+ * A number field that commits on Enter / blur (never per keystroke).
+ * R19 FIX Q8 / ADV-02: ⌘Z / ⇧⌘Z here undo / redo the FIELD TEXT only — the browser's own text history is blocked
+ * (keys + Edit-menu `historyUndo`), so a reverted value can never be committed on blur as a new step.
+ */
+function NumField({ label, value, unit, onCommit, min, max, step = 1, hook, aria, title }: {
   label: string; value: number; unit: string; onCommit: (v: number) => void; min?: number; max?: number; step?: number; hook?: string;
+  aria?: string; title?: string;
 }) {
   const shown = Math.round(value * 10) / 10;
   const [text, setText] = useState(String(shown));
-  useEffect(() => { setText(String(shown)); }, [shown]);
+  const typed = useRef<string | null>(null);
+  useEffect(() => { setText(String(shown)); typed.current = null; }, [shown]);
   const id = useId();
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const block = (e: InputEvent) => { if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') e.preventDefault(); };
+    el.addEventListener('beforeinput', block);
+    return () => el.removeEventListener('beforeinput', block);
+  }, []);
   const commit = () => {
     const v = Number(text.replace(',', '.'));
     if (!Number.isFinite(v)) { setText(String(shown)); return; }
@@ -35,13 +50,17 @@ function NumField({ label, value, unit, onCommit, min, max, step = 1, hook }: {
   return (
     <label className={styles.num} htmlFor={id}>
       <span>{label}</span>
-      <input id={id} type="number" value={text} step={step} min={min} max={max} data-cut-num={hook}
-        aria-label={`${label} (${unit})`}
-        onChange={(e) => setText(e.target.value)}
+      <input ref={ref} id={id} type="number" value={text} step={step} min={min} max={max} data-cut-num={hook}
+        aria-label={aria ?? `${label} (${unit})`} title={title}
+        onChange={(e) => { setText(e.target.value); typed.current = null; }}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); commit(); (e.currentTarget as HTMLInputElement).select(); }
           if (e.key === 'Escape') { setText(String(shown)); }
+          const u = fieldUndo({ z: e.key.toLowerCase() === 'z', shift: e.shiftKey, mod: e.metaKey || e.ctrlKey }, text, String(shown), typed.current);
+          if (u.act !== 'none') e.preventDefault();
+          if (u.act === 'revert') { typed.current = u.typed; setText(u.text); }
+          else if (u.act === 'redo') { typed.current = null; setText(u.text); }
           e.stopPropagation();
         }} />
       <span>{unit}</span>
@@ -115,7 +134,18 @@ function CutRow({ nodeId, m, marks, i, size, unit, selected, onSelect, onEditFre
       if (!(nb.w > 0 && nb.h > 0)) return;
       replaceMark(nodeId, { ...m, ...shapeFields(nb, size) }, gestureLabel('numbers', name, card));
     };
-    fields = ell ? (
+    const circle = ell && isCircleBox(b);
+    fields = circle ? (
+      // ADV-09: a circle reads as ONE diameter ("⌀ 45 %"); typing it keeps the circle round.
+      <>
+        <span>centre</span>
+        <NumField label="x" unit={u} value={X(b.x + b.w / 2)} hook="shape-cx" onCommit={(v) => set({ ...b, x: fromX(v) - b.w / 2 })} />
+        <NumField label="y" unit={u} value={Y(b.y + b.h / 2)} hook="shape-cy" onCommit={(v) => set({ ...b, y: fromY(v) - b.h / 2 })} />
+        <NumField label="⌀" unit={u} value={X(b.w)} min={0} hook="shape-d" aria={`Diameter (${u === '%' ? '% of the picture width' : 'px'})`}
+          title={u === '%' ? `Diameter — % of the picture width (${Math.round(b.w)} px)` : 'Diameter in px'}
+          onCommit={(v) => { const d = fromX(v); const cx = b.x + b.w / 2; const cy = b.y + b.h / 2; set({ x: cx - d / 2, y: cy - d / 2, w: d, h: d }); }} />
+      </>
+    ) : ell ? (
       <>
         <span>centre</span>
         <NumField label="x" unit={u} value={X(b.x + b.w / 2)} hook="shape-cx" onCommit={(v) => set({ ...b, x: fromX(v) - b.w / 2 })} />

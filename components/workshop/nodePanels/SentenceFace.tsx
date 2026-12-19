@@ -308,6 +308,24 @@ export function EditSentenceSubtitle({ node, className }: { node: PipelineNode; 
   );
 }
 
+/**
+ * R19 FIX ADV-10 (warnings short form): a header facts line whose warning is never cut off — the facts shrink with an
+ * ellipsis, the SHORT warning ("⚠ pieces ±1 px") stays whole after them; the tooltip holds the full text.
+ */
+export function FactsLine({ facts, warning, full, className, hook }: { facts: string; warning?: string | null; full: string; className?: string; hook?: Record<string, string> }) {
+  return (
+    <div className={className} title={full} data-card-subtitle="facts" {...hook}
+      style={warning ? { display: 'flex', gap: 4, alignItems: 'baseline', minWidth: 0 } : undefined}>
+      {warning ? (
+        <>
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} data-facts-head>{facts}</span>
+          <span className={s.factsWarn} style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} data-facts-warning>· ⚠ {warning}</span>
+        </>
+      ) : facts}
+    </div>
+  );
+}
+
 // ── Registry entry (P4: no card Run, the face in the preview, facts subtitle) ─────────────────────────────
 
 export const SENTENCE_FACE_TYPES: ReadonlySet<string> = new Set<string>(PICTURE_EDIT_FAMILY);

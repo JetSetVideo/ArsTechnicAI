@@ -20,7 +20,7 @@ export type ResizeMode = 'extend' | 'fit' | 'zoom' | 'scale';
 
 export const RESIZE_MODES: readonly { value: ResizeMode; label: string; word: string; help: string }[] = [
   { value: 'extend', label: 'Extend', word: 'AI', help: 'Add new picture around yours with a model (paid).' },
-  { value: 'fit', label: 'Fit', word: 'free', help: 'Cut the picture to the new shape (or keep it all with bands). No model — free.' },
+  { value: 'fit', label: 'Fit', word: 'free', help: 'Trim the picture to the new format (or keep it all with bands). No model — free.' },
   { value: 'zoom', label: 'Zoom', word: 'free', help: 'Crop in on the area you drag. No model — free.' },
   { value: 'scale', label: 'Scale', word: 'free', help: 'Same shape, other size. No model — free.' },
 ] as const;

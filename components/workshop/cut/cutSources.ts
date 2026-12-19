@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import type { Size } from '@/lib/cut/types';
+import { cutSourceOf } from '@/lib/cut/plan';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 
@@ -13,9 +14,14 @@ export interface CutSource {
   variantId: string;
   name: string;
   src: string;
-  /** From the version's meta; 0 when unknown (the hook measures it). */
+  /**
+   * R19 FIX Q4: the px size of what Cut really cuts (`cutSourceOf`: an import's ORIGINAL, else the version) — the plan and
+   * facts use it; the stage still SHOWS `src` (cuts are relative). 0 when unknown (the hook measures `measure`).
+   */
   w: number;
   h: number;
+  /** The file whose pixels are cut (the import's original when there is one) — measured when w/h are unknown. */
+  measure: string;
 }
 
 const front = (n: PipelineNode): NodeVariant | undefined => n.variants.find((v) => v.id === n.activeVariantId) ?? n.variants[0];
@@ -36,9 +42,10 @@ export function cutSourcesOf(node: PipelineNode, nodes: PipelineNode[], edges: P
     const all = PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || !!src.outputAll;
     const list = (all ? src.variants : [front(src)]).filter((v): v is NodeVariant => !!v?.image);
     for (const v of list) {
+      const cut = cutSourceOf(v);
       out.push({
         key: `${src.id}:${v.id}`, nodeId: src.id, variantId: v.id, name: nameOf(src, v), src: v.image!,
-        w: Number(v.meta?.width) || 0, h: Number(v.meta?.height) || 0,
+        w: cut?.w || 0, h: cut?.h || 0, measure: cut?.src || v.image!,
       });
     }
   }
@@ -60,7 +67,7 @@ function loadSize(src: string): Promise<Size> {
 /** Hook: the wired pictures with their sizes (measured when the meta has none). */
 export function useCutSources(node: PipelineNode): CutSource[] {
   // A stable string: ids + sizes + a short hash of the src, never the data URL itself.
-  const key = usePipelineStore((s) => JSON.stringify(cutSourcesOf(node, s.nodes, s.edges).map((x) => [x.key, x.w, x.h, x.src.length, x.src.slice(-24)])));
+  const key = usePipelineStore((s) => JSON.stringify(cutSourcesOf(node, s.nodes, s.edges).map((x) => [x.key, x.w, x.h, x.src.length, x.src.slice(-24), x.measure.slice(-24)])));
   const list = useMemo(() => {
     const st = usePipelineStore.getState();
     const live = st.nodes.find((n) => n.id === node.id) ?? node;
@@ -72,7 +79,7 @@ export function useCutSources(node: PipelineNode): CutSource[] {
     let alive = true;
     for (const s of list) {
       if ((s.w && s.h) || sizes[s.key]) continue;
-      void loadSize(s.src).then((sz) => { if (alive && sz.w) setSizes((m) => ({ ...m, [s.key]: sz })); });
+      void loadSize(s.measure).then((sz) => { if (alive && sz.w) setSizes((m) => ({ ...m, [s.key]: sz })); });
     }
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

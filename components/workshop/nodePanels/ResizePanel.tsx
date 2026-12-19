@@ -16,7 +16,7 @@ import React, { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Check, Loader2, Square } from 'lucide-react';
 import type { ParamDef, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
 import { outputExtension, renderName, RESIZE_NAME_TEMPLATE } from '@/lib/expand/geometry';
 import { DEFAULT_EXPAND_MODEL, EXPAND_MODELS, normalizeFillMode } from '@/lib/expand/prompt';
 import { OUTPUT_SIZES, planLine, resizeLayout, resizeSettings, SHAPE_RATIOS } from '@/lib/expand/resize';
@@ -273,6 +273,41 @@ const FailureBlock: React.FC<{ node: PipelineNode; apiKey?: string }> = ({ node,
   );
 };
 
+/**
+ * R19 FIX Q9 (ADV-04): Fit's "where the shapes differ" chip says "Trim to the format" — "cut" names the Cut node.
+ * Words only: the stored value stays `fit: 'crop'` (run keys, old cards and their files unchanged).
+ */
+export const TRIM_WORD = 'Trim to the format';
+export const CUT_LINK_WORDS = 'Need several pieces or a free shape? → Cut';
+
+/** CUT-DESIGN §6: Resize Fit/Zoom links to Cut — adds a Cut card wired to the same picture (one labelled undo step). */
+export function spawnCutFromResize(nodeId: string): string | null {
+  const st = usePipelineStore.getState();
+  const node = st.nodes.find((n) => n.id === nodeId);
+  const e = st.edges.find((x) => x.to === nodeId && x.toPort === 'image');
+  if (!node || !e) return null;
+  const pos = nodePosition(node);
+  const id = st.spawnLinkedNode({ type: 'cut', newPortId: 'image', sourceId: e.from, sourcePortId: e.fromPort, sourceSide: 'out', at: { x: pos.x + 40, y: pos.y + 360 } });
+  if (id) { st.labelLastEdit('Added a Cut card wired to the same picture'); st.select(id); }
+  return id ?? null;
+}
+
+function CutLink({ node }: { node: PipelineNode }) {
+  const wired = usePipelineStore((st) => st.edges.some((x) => x.to === node.id && x.toPort === 'image'));
+  return (
+    <div className={wf.fieldHelp} data-resize-cut-link>
+      {wired ? (
+        <button type="button" className={wf.layerAddBtn} onClick={() => spawnCutFromResize(node.id)}
+          title="Adds a Cut card wired to the same picture — cut it by hand into exact pieces, lines, circles or freehand shapes (free, no AI)">
+          {CUT_LINK_WORDS}
+        </button>
+      ) : (
+        <>Need several pieces or a free shape? Use the <b>Cut</b> card (Add node › Cut) — Resize makes one picture from each.</>
+      )}
+    </div>
+  );
+}
+
 export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
   const def = DEF();
   const setParam = usePipelineStore((st) => st.setParam);
@@ -398,9 +433,10 @@ export const ResizePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
             <div className={wf.fieldHelp} data-resize-mode-help>{RESIZE_MODES.find((m) => m.value === mode)?.help}</div>
             {mode === 'fit' && (
               <Chips label="Where the shapes differ" hook="fit" value={String(params.fit ?? 'crop') === 'fit' ? 'fit' : 'crop'}
-                options={[{ value: 'crop', label: 'Cut the edges' }, { value: 'fit', label: 'Keep it all, add bands' }]}
-                onPick={(v) => commitPatch(node.id, { fit: v }, v === 'fit' ? `Kept the whole picture on ${title}` : `Cut the edges on ${title}`)} />
+                options={[{ value: 'crop', label: TRIM_WORD }, { value: 'fit', label: 'Keep it all, add bands' }]}
+                onPick={(v) => commitPatch(node.id, { fit: v }, v === 'fit' ? `Kept the whole picture on ${title}` : `Trimmed to the format on ${title}`)} />
             )}
+            {(mode === 'fit' || mode === 'zoom') && <CutLink node={node} />}
             {mode === 'fit' && <P node={node} id="fitColour" />}
             {mode !== 'scale' && <P node={node} id="ratio" />}
             {mode !== 'scale' && <P node={node} id="customRatioW" />}

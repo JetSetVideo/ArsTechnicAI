@@ -268,7 +268,8 @@ describe('plan API for PRICE / FACE / PANEL', () => {
       expect(r.x).toBeCloseTo(50, 0); expect(r.y).toBe(0); expect(r.w).toBeCloseTo(300, 0); expect(r.h).toBe(300);
     }
     expect(fit.model).toBeNull();
-    expect(fit.facts).toMatch(/cut 25 %.*free — no model$/);
+    // R19 FIX Q9 (ADV-04): Resize says "trimmed" — "cut" names the Cut node (words only, same plan).
+    expect(fit.facts).toMatch(/25 % trimmed.*free — no model$/);
   });
 
   it('N8: 14 ratios for NB3 / NB2.1 / NB2, 10 for Pro; a 4:1 banner frames as 4:1 on NB3, 21:9 on Pro', () => {

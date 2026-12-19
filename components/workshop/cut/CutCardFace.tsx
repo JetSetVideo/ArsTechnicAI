@@ -11,8 +11,8 @@ import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import type { Size } from '@/lib/cut/types';
 import { cutFacts, cutPlan, cutSentence, piecesOf, specFromParams } from '@/lib/cut/plan';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { SentenceFace } from '../nodePanels/SentenceFace';
-import { faceWords } from './faceWords';
+import { FactsLine, SentenceFace } from '../nodePanels/SentenceFace';
+import { faceWords, shortWarnings } from './faceWords';
 export { faceWords };
 import { CutOverlay } from './CutOverlay';
 import { useCutSources } from './cutSources';
@@ -91,11 +91,17 @@ export function CutCardFace({ node, active }: { node: PipelineNode; active?: Nod
   );
 }
 
-/** Header subtitle: the facts line (+ "Running…"). */
+/**
+ * Header subtitle: the facts line (+ "Cutting…"). R19 FIX ADV-10: a warning is shown in its short form AFTER the facts
+ * and never truncated ("800 × 600 → 9 pieces · free — no… · ⚠ pieces ±1 px"); the full sentence is the tooltip.
+ */
 export function CutCardSubtitle({ node, className }: { node: PipelineNode; className?: string }) {
   const { plan } = useCutCardModel(node);
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
-  const facts = cutFacts(plan);
-  const text = running ? `Cutting… · ${facts}` : facts;
-  return <div className={className} title={text} data-card-subtitle={running ? 'running' : 'facts'} data-cut-facts-line>{text}</div>;
+  const full = cutFacts(plan);
+  const head = plan.warnings.length ? cutFacts({ ...plan, warnings: [] }) : full;
+  const pct = running && typeof node.progress === 'number' ? ` ${Math.round(node.progress * 100)}%` : '';
+  const lead = running ? `Cutting${pct}… · ` : '';
+  if (running) return <div className={className} title={`${lead}${full}`} data-card-subtitle="running" data-cut-facts-line>{`${lead}${full}`}</div>;
+  return <FactsLine className={className} facts={head} warning={shortWarnings(plan.warnings)} full={full} hook={{ 'data-cut-facts-line': '' }} />;
 }

@@ -18,7 +18,7 @@ function card(id: string, type: string, x: number, y: number, extra: Partial<Pip
 }
 
 describe('R13 wiring — Add node search (F-01)', () => {
-  const queries = ['film', 'timeline', 'montage', 'cut', 'clip', 'edit', 'reel', 'animatic', 'sequence', 'export video', 'séquence', 'Séquence', 'timel'];
+  const queries = ['film', 'timeline', 'montage', 'clip', 'edit', 'reel', 'animatic', 'sequence', 'export video', 'séquence', 'Séquence', 'timel'];
   it.each(queries)('"%s" ranks Film first', (query) => {
     expect(rankNodeDefs(ADDABLE, query)[0]?.type).toBe('film');
   });

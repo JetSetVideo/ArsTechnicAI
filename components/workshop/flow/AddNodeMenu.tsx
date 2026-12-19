@@ -4,7 +4,7 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { STAGES, STAGE_ORDER, nodesForStage } from '@/lib/pipeline/catalog';
 import { PICTURE_EDIT_FAMILY, PICTURE_EDIT_FAMILY_LABEL } from '@/lib/pipeline/nodes/editNodes';
 import { isAddable } from '@/lib/pipeline/nodeDisplay';
-import { bestRank, foldSearch, menuKeyStep, rankNodeDefs } from '@/lib/pipeline/addMenuSearch';
+import { bestRank, foldSearch, menuKeyStep, rankNodeDefs, searchHint } from '@/lib/pipeline/addMenuSearch';
 import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
 import { exposedHint, matchesWorkflow } from '@/lib/pipeline/customWorkflow';
 import type { PipelineStageId } from '@/types/pipeline';
@@ -202,7 +202,7 @@ export function AddNodeMenu({ laneStages, onAddNode }: {
                         <span className={styles.addMenuItemIcon} aria-hidden="true" style={{ ['--item-family' as string]: typeFamilyColor(def.type) }}>{nodeIcon(def.icon, 14)}</span>
                         <span className={styles.addMenuItemCopy}>
                           <span>{def.title}</span>
-                          <span className={styles.addMenuItemSub}>{def.subtitle}</span>
+                          <span className={styles.addMenuItemSub}>{searchHint(def.type, query) ?? def.subtitle}</span>
                         </span>
                       </button>
                     </React.Fragment>

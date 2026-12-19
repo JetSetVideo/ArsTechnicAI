@@ -1,4 +1,5 @@
 import { emptyDraftMayReplace, nodeCount } from '@/lib/pipeline/draftWrite';
+import { revFromHead, saveAllowed } from '@/lib/pipeline/tabLock';
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -24,6 +25,34 @@ async function existingNodeCount(filePath: string): Promise<number | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
     return null;
   }
+}
+
+/**
+ * R19 FIX SPEND (Q2, BRK-06): the draft's revision = its first bytes (`{"rev":N,…`), so a save never parses a
+ * many-MB draft just to compare. Drafts written before R19 FIX have none (= 0).
+ */
+async function draftRev(filePath: string): Promise<number> {
+  let fh: fs.FileHandle | null = null;
+  try {
+    fh = await fs.open(filePath, 'r');
+    const buf = Buffer.alloc(48);
+    const { bytesRead } = await fh.read(buf, 0, 48, 0);
+    return revFromHead(buf.subarray(0, bytesRead).toString('utf-8'));
+  } catch {
+    return 0;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+/** One draft write at a time per project (two tabs' saves would interleave at the awaits otherwise). */
+const DRAFT_QUEUE = new Map<string, Promise<unknown>>();
+function serialised<T>(key: string, f: () => Promise<T>): Promise<T> {
+  const prev = DRAFT_QUEUE.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(f);
+  DRAFT_QUEUE.set(key, next);
+  next.then(() => { if (DRAFT_QUEUE.get(key) === next) DRAFT_QUEUE.delete(key); }, () => { if (DRAFT_QUEUE.get(key) === next) DRAFT_QUEUE.delete(key); });
+  return next;
 }
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -61,23 +90,37 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     // Save Workshop pipeline draft (per-project — see stores/pipelineStore.ts)
+    // R19 FIX SPEND (Q2): a draft based on an OLDER revision than the one on disk is refused (409, nothing written):
+    // another tab / window saved versions this one has not seen. That tab then adopts the newer draft.
+    let pipelineRev: number | undefined;
+    let staleRev: number | undefined;
     if (pipeline && projectId) {
       const pipelineFile = resolveInside(DATA_DIR, `pipeline-${projectId}-draft.json`);
-      const incomingCount = nodeCount(pipeline);
-      const existingCount = incomingCount === 0 ? await existingNodeCount(pipelineFile) : 0;
-      if (existingCount !== null && emptyDraftMayReplace(existingCount, incomingCount)) {
-        await fs.writeFile(pipelineFile, JSON.stringify({
-          projectId,
-          projectName: projectName || 'Untitled',
-          savedAt: Date.now(),
-          nodes: pipeline.nodes,
-          edges: pipeline.edges,
-          viewport: pipeline.viewport,
-          collapsedStages: pipeline.collapsedStages,
-          scenes: pipeline.scenes,
-          paramTemplates: pipeline.paramTemplates,
-        }), 'utf-8');
-      }
+      const outcome = await serialised(pipelineFile, async () => {
+        const onDisk = await draftRev(pipelineFile);
+        if (!saveAllowed(pipeline.rev, onDisk)) return { stale: true, rev: onDisk };
+        const incomingCount = nodeCount(pipeline);
+        const existingCount = incomingCount === 0 ? await existingNodeCount(pipelineFile) : 0;
+        if (existingCount !== null && emptyDraftMayReplace(existingCount, incomingCount)) {
+          const rev = onDisk + 1;
+          // `rev` FIRST: draftRev() reads only the head of the file.
+          await fs.writeFile(pipelineFile, JSON.stringify({
+            rev,
+            projectId,
+            projectName: projectName || 'Untitled',
+            savedAt: Date.now(),
+            nodes: pipeline.nodes,
+            edges: pipeline.edges,
+            viewport: pipeline.viewport,
+            collapsedStages: pipeline.collapsedStages,
+            scenes: pipeline.scenes,
+            paramTemplates: pipeline.paramTemplates,
+          }), 'utf-8');
+          return { stale: false, rev };
+        }
+        return { stale: false, rev: onDisk };
+      });
+      if (outcome.stale) staleRev = outcome.rev; else pipelineRev = outcome.rev;
     }
 
     // Save file tree state
@@ -110,7 +153,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await fs.chmod(SETTINGS_FILE, 0o600).catch(() => {});
     }
 
-    return res.status(200).json({ success: true });
+    if (staleRev !== undefined) {
+      return res.status(409).json({
+        error: 'This project was saved from another tab or window since this one loaded it — the Workshop was not saved here.',
+        code: 'stale-draft', rev: staleRev,
+      });
+    }
+    return res.status(200).json({ success: true, ...(pipelineRev !== undefined ? { pipelineRev } : {}) });
   } catch (error) {
     return res.status(500).json({ error: 'Save failed', detail: String(error) });
   }

@@ -4,7 +4,8 @@
 // is taken synchronously before the first await, so a double click or a second panel can never start the same
 // Character's boards twice (one quote → one batch → the quoted number of paid calls).
 import { create } from 'zustand';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { flushPipelineSave, usePipelineStore } from '@/stores/pipelineStore';
+import { acquireRunLock, otherTabRun, RUNNING_ELSEWHERE } from '@/lib/pipeline/tabLock';
 import { useSettingsStore } from '@/stores';
 import { useUserStore } from '@/stores/userStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -51,6 +52,20 @@ export function stopBoardRun(nodeId: string): void {
 export async function startBoardRun(nodeId: string, ids: BoardId[], opts: BoardOptions, approvedUsd?: number): Promise<BoardRunResult | null> {
   if (isBoardRunning(nodeId)) return null;
   const s = usePipelineStore.getState();
+  // R19 FIX SPEND (Q1/Q2): one spender at a time — never beside a toolbar run, never while another tab runs this project.
+  if (s.isRunning || s.runningNodeIds.length > 0) return null;
+  const pid = s.currentProjectId;
+  if (otherTabRun(pid)) {
+    const msg = `${RUNNING_ELSEWHERE} — boards are off here until it finishes. Nothing was sent.`;
+    patch('errors', nodeId, msg);
+    useToastStore.getState().addToast({ type: 'warning', title: 'Boards not run', message: msg, duration: 6000 });
+    return { added: 0, calls: 0, perBoard: {}, refused: msg };
+  }
+  const lock = acquireRunLock(pid, 'Character boards');
+  if (!lock) return null;
+  // The Character card reads as running: the toolbar (Run off, "A card is running…"), runAll's busy guard and every
+  // "Run this card" see the board batch too.
+  usePipelineStore.setState((st) => ({ runningNodeIds: st.runningNodeIds.includes(nodeId) ? st.runningNodeIds : [...st.runningNodeIds, nodeId] }));
   const limit = boardLimit(s.nodes);
   const plans = planBoards(nodeId, { nodes: s.nodes, edges: s.edges }, opts, ids);
   const q = quoteBoards(plans, limit);
@@ -77,6 +92,9 @@ export async function startBoardRun(nodeId: string, ids: BoardId[], opts: BoardO
   } finally {
     STOPS.delete(nodeId);
     patch('runs', nodeId, undefined);
+    usePipelineStore.setState((st) => ({ runningNodeIds: st.runningNodeIds.filter((x) => x !== nodeId) }));
+    // The other tabs adopt these pictures before their Run comes back on.
+    void flushPipelineSave().finally(lock);
   }
   const toast = useToastStore.getState().addToast;
   if (out.refused) {

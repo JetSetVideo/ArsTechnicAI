@@ -48,6 +48,10 @@ import {
 import { cardLabels, modelBlocked, modelFailureFix, modelFailureFor, modelFailuresVersion, requestModelFix, resizeFailure, subscribeModelFailures } from '@/lib/pipeline/runState';
 import { useKeyModels } from '@/lib/ai/keyModels';
 import { folderCountsVersion, subscribeFolderCounts } from '@/lib/expand/client';
+import { bibleOf } from '@/lib/bible';
+import { boardLimit, formatBoardUsd, planBoards, quoteBoards, type BoardId, type BoardOptions, type BoardPlan, type BoardQuote } from '@/lib/pipeline/bibleBoards';
+import { elsewhereLine, otherTabRun, RUNNING_ELSEWHERE, subscribeTabLock, tabLockVersion } from '@/lib/pipeline/tabLock';
+import { startBoardRun } from '../boards/boardRuns';
 import { announce } from './canvasAnnouncer';
 import { revealCards } from '../film/links/revealCards';
 import { formatUsd } from '@/lib/usage/pricing';
@@ -131,7 +135,7 @@ const keyModelBlock = (apiKey: string) => (n: PipelineNode) => (modelBlocked(n, 
 export async function runThisCard(id: string, apiKey = ''): Promise<RunThisCardOutcome> {
   if (toolbarCardRun) return toolbarCardRun(id);
   const st = usePipelineStore.getState();
-  if (st.isRunning || st.runningNodeIds.length > 0) return 'busy';
+  if (st.isRunning || st.runningNodeIds.length > 0 || otherTabRun(st.currentProjectId)) return 'busy';
   const project = useUserStore.getState().currentProject?.name;
   const d = cardRunDecision(st.nodes, st.edges, id, { project, hasKey: !!apiKey, stageOrder, modelBlock: keyModelBlock(apiKey) });
   if (d.kind !== 'run') return d.kind;
@@ -139,6 +143,35 @@ export async function runThisCard(id: string, apiKey = ''): Promise<RunThisCardO
   if (d.quote.needsConfirm) return 'asked';
   const r = await st.runAll(apiKey, { only: [id], ...(d.again ? { again: true } : {}), approvedUsd: d.quote.usd });
   return r.status === 'ran' ? 'ran' : r.status === 'busy' ? 'busy' : 'asked';
+}
+
+// ── R19 FIX SPEND (Q1, BRK-01): Character boards are spent the toolbar's way too ─────────────────────────────────
+/** A board batch the toolbar is asked to confirm (its own quote: boards are not pipeline cards). */
+interface BoardAsk { nodeId: string; name: string; ids: BoardId[]; opts: BoardOptions; quote: BoardQuote; plans: BoardPlan[]; openedAt: number }
+type BoardRunHandler = (nodeId: string, ids: BoardId[], opts: BoardOptions) => Promise<RunThisCardOutcome>;
+let toolbarBoardRun: BoardRunHandler | null = null;
+
+/** The quote a board button shows and the toolbar confirms: re-planned from the store, made boards = Run again. */
+export function boardRunQuote(nodeId: string, ids: readonly BoardId[], opts: BoardOptions): { plans: BoardPlan[]; quote: BoardQuote } {
+  const st = usePipelineStore.getState();
+  const plans = planBoards(nodeId, { nodes: st.nodes, edges: st.edges }, opts, ids);
+  return { plans, quote: quoteBoards(plans, boardLimit(st.nodes)) };
+}
+
+/**
+ * Run Character boards like "Run this card": the same busy / other-tab rules, a re-run of a made board ALWAYS asks
+ * ("already made — paid again"), above the project limit asks, and only the confirmed price is approved. The mounted
+ * toolbar owns the confirm; without one (tests) anything that must be asked is not run.
+ */
+export async function runThisBoard(nodeId: string, ids: readonly BoardId[], opts: BoardOptions): Promise<RunThisCardOutcome> {
+  if (toolbarBoardRun) return toolbarBoardRun(nodeId, [...ids], opts);
+  const st = usePipelineStore.getState();
+  if (st.isRunning || st.runningNodeIds.length > 0 || otherTabRun(st.currentProjectId)) return 'busy';
+  const { quote } = boardRunQuote(nodeId, ids, opts);
+  if (!quote.runs) return 'nothing';
+  if (quote.needsConfirm) return 'asked';
+  const out = await startBoardRun(nodeId, [...ids], opts, quote.usd);
+  return out && !out.refused ? 'ran' : 'busy';
 }
 
 /**
@@ -162,6 +195,20 @@ export function RunThisCardButton({ nodeId, apiKey, className }: { nodeId: strin
     [key, project, apiKey, nodeId, failures],
   );
   const title = nodes.find((n) => n.id === nodeId)?.title ?? 'this card';
+  // R19 FIX SPEND (Q2): another tab runs this project → off, quotes nothing.
+  const pid = usePipelineStore((s) => s.currentProjectId);
+  useSyncExternalStore(subscribeTabLock, tabLockVersion, tabLockVersion);
+  const elsewhere = otherTabRun(pid);
+  if (elsewhere && !anyRunning) {
+    return (
+      <button type="button" className={className ?? `${styles.tbtn} ${styles.runBtn} ${styles.inspectorRun}`} aria-disabled
+        title={elsewhereLine(elsewhere)} aria-label={`${RUNNING_ELSEWHERE} — ${elsewhereLine(elsewhere)}`}
+        data-run-this-card={nodeId} data-run-this-card-state="elsewhere" data-run-elsewhere="">
+        <Loader2 size={14} className={rp.spinner} />
+        <span className={rp.labels}><span className={rp.labelMain}>{RUNNING_ELSEWHERE}</span></span>
+      </button>
+    );
+  }
   const off = anyRunning || d.kind === 'nothing';
   const main = running ? 'Running…' : d.kind === 'run' && d.again ? 'Run this card again' : 'Run this card';
   const sub = anyRunning ? '' : d.kind === 'run'
@@ -236,12 +283,21 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   }, [key, project, apiKey, tryId, modelBlock, quote]);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
+  // R19 FIX SPEND (Q1): a Character board batch waiting for its confirm here (Run again / over the limit).
+  const [boardAsk, setBoardAsk] = useState<BoardAsk | null>(null);
+  const boardCancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (boardAsk) boardCancelRef.current?.focus(); }, [boardAsk]);
+  // R19 FIX SPEND (Q2, BRK-06): another tab of this browser runs this project → "Running in another tab", no quote.
+  const projectId = usePipelineStore((s) => s.currentProjectId);
+  useSyncExternalStore(subscribeTabLock, tabLockVersion, tabLockVersion);
+  const elsewhere = otherTabRun(projectId);
+  useEffect(() => { if (elsewhere) { setAsk(null); setRefused(null); setBoardAsk(null); } }, [elsewhere]);
   const runRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (ask) cancelRef.current?.focus(); }, [ask]);
   useEffect(() => { if (refused) closeRef.current?.focus(); }, [refused]);
-  useEffect(() => { if (anyRunning) { setAsk(null); setRefused(null); } }, [anyRunning]);
+  useEffect(() => { if (anyRunning) { setAsk(null); setRefused(null); setBoardAsk(null); } }, [anyRunning]);
   // R16 A11Y-04: announce every run (toolbar, card, panel) from here — the toolbar is always mounted.
   const runningIds = usePipelineStore((s) => s.runningNodeIds);
   const watch = useRef<Watch | null>(null);
@@ -296,7 +352,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   /** Selected cards that really run (the label's count minus the upstream ones it adds). */
   const selectedRuns = selection ? Math.max(0, quote.runnable - upstreamRuns) : 0;
   const nothing = nothingNow;
-  const baseState = runButtonState({ nodeCount, anyRunning, quote, nothing, againQuote });
+  const baseState = elsewhere && !anyRunning ? 'running' as RunButtonState : runButtonState({ nodeCount, anyRunning, quote, nothing, againQuote });
   // R15 FIX RP-2: while the confirm is open the button really is in its `confirm` look (labels keep the base state).
   const shownState: RunButtonState = ask && baseState !== 'running' ? 'confirm' : baseState;
   const state = baseState;
@@ -344,7 +400,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   // R19 SPEND (P1): "Run this card" from a panel lands here (this toolbar owns the confirm + refusal dialogs).
   const cardRunRef = useRef<CardRunHandler>(async () => 'busy');
   cardRunRef.current = async (id: string): Promise<RunThisCardOutcome> => {
-    if (anyRunning || ask || refused) return 'busy';
+    if (anyRunning || ask || refused || boardAsk || otherTabRun(usePipelineStore.getState().currentProjectId)) return 'busy';
     const st = usePipelineStore.getState();
     const d = cardRunDecision(st.nodes, st.edges, id, { project, hasKey: !!apiKey, stageOrder, modelBlock });
     if (d.kind === 'nothing') { announce(`${labels.get(id) ?? 'This card'}: ${d.reason}`); return 'nothing'; }
@@ -364,6 +420,34 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     toolbarCardRun = handler;
     return () => { if (toolbarCardRun === handler) toolbarCardRun = null; };
   }, []);
+  // R19 FIX SPEND (Q1, BRK-01): board buttons land here — Run again / over the limit open THIS toolbar's confirm.
+  const boardRunRef = useRef<BoardRunHandler>(async () => 'busy');
+  boardRunRef.current = async (nodeId, ids, opts) => {
+    if (anyRunning || ask || refused || boardAsk || otherTabRun(usePipelineStore.getState().currentProjectId)) return 'busy';
+    const { plans, quote: bq } = boardRunQuote(nodeId, ids, opts);
+    const cardNode = usePipelineStore.getState().nodes.find((n) => n.id === nodeId);
+    const name = (cardNode ? bibleOf(cardNode).name.trim() : '') || labels.get(nodeId) || cardNode?.title || 'Character';
+    if (!bq.runs) { announce(`${name}: ${bq.blocked[0]?.why ?? 'nothing to run'} Nothing was sent.`); return 'nothing'; }
+    if (bq.needsConfirm) { setBoardAsk({ nodeId, name, ids, opts, quote: bq, plans, openedAt: Date.now() }); return 'asked'; }
+    announce(runStartLine([name], bq.usd));
+    const out = await startBoardRun(nodeId, ids, opts, bq.usd);
+    return out && !out.refused ? 'ran' : 'busy';
+  };
+  useEffect(() => {
+    const handler: BoardRunHandler = (n, i, o) => boardRunRef.current(n, i, o);
+    toolbarBoardRun = handler;
+    return () => { if (toolbarBoardRun === handler) toolbarBoardRun = null; };
+  }, []);
+  const closeBoardAsk = () => { setBoardAsk(null); setTimeout(() => runRef.current?.focus(), 0); };
+  const boardConfirmed = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const a = boardAsk;
+    // Only a deliberate press spends (not a double-click's 2nd click, not < 400 ms after opening).
+    if (!a || !isDeliberateConfirm(a.openedAt, Date.now(), e.detail)) return;
+    setBoardAsk(null);
+    setTimeout(() => runRef.current?.focus({ preventScroll: true }), 0);
+    announce(runStartLine([a.name], a.quote.usd));
+    void startBoardRun(a.nodeId, a.ids, a.opts, a.quote.usd);
+  };
   /** R16 FIX K2: run ONE item of the selected Generate (confirm when the price or a re-pay asks for it). */
   const tryOne = async () => {
     if (off || ask || !tryQuote || !tryId) return;
@@ -374,6 +458,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const run = async () => {
     // The 2nd click of a double-click lands here again while the confirm is open: never re-open / run.
     if (off || ask) return;
+    if (boardAsk || elsewhere) return;
     if (state === 'again' && againQuote) { await runScope(selection ? selectedIds : undefined, againQuote, true); return; }
     // R16 GN-3: ONE blocked card and nothing else to run → point at it (one click less than the dialog).
     if (nothingCanRun && blocked.length === 1) { openBlocked(blocked[0]); return; }
@@ -426,14 +511,14 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     .map((n) => `${labels.get(n.id) ?? n.title} waits for ${n.waitsFor!.join(', ')} (runs first)`).join('; ');
   // R16 FIX K4 (ADV-07): ONE sentence per fix — the tooltip says what line 2 and the card say (shortFix ← blockerShort).
   const blockedNames = blocked.map((b) => `${b.title} — ${shortFix(b) || BLOCK_LABEL[b.blockKind ?? 'setup']}`).join('; ');
-  const mainLabel = isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what;
-  const ariaLabel = state === 'running' ? mainLabel
+  const mainLabel = isRunning ? 'Running…' : anyRunning ? 'A card is running…' : elsewhere ? RUNNING_ELSEWHERE : what;
+  const ariaLabel = elsewhere && !anyRunning ? `${RUNNING_ELSEWHERE} — ${elsewhereLine(elsewhere)}` : state === 'running' ? mainLabel
     : state === 'nothing' ? `${what} — ${nothing ?? 'Add a card first — nothing to run'}`
       : pointAt ? `${what} — ${blockedLine(pointAt)}. Press to open ${pointAt.title}${quote.blockedUsd > 0 ? ` (≈ ${formatUsd(quote.blockedUsd)} once set up)` : ''}`
       : `${what}${count ? ` · ${count}` : ''}${upstreamPart ? ` (${upstreamRuns} upstream card${upstreamRuns === 1 ? '' : 's'} run${upstreamRuns === 1 ? 's' : ''} first)` : ''}${price && !nothingCanRun ? ` · ${price}` : ''}${blocked.length ? ` · ${blocked.length} blocked: ${blockedNames}` : ''}`
         + (state === 'again' ? ' — everything is up to date; asks before paying again'
           : state === 'confirm' ? (quote.usd > quote.limit ? ' — asks first (over your limit)' : ' — asks first (pays again for cards that already ran)') : '');
-  const title = state === 'running' ? `${mainLabel} — Run is off until it finishes` : [
+  const title = elsewhere && !anyRunning ? elsewhereLine(elsewhere) : state === 'running' ? `${mainLabel} — Run is off until it finishes` : [
     state === 'again' ? `Everything is up to date. Run ${cards(shown.runnable)} again${shown.usd > 0 ? ` for ≈ ${formatUsd(shown.usd)} (asks first)` : ' (free)'}`
       : nothing ?? (selection
       // R16 FIX K4 (ADV-08): the tooltip counts what the label counts — the cards that RUN, not every picked card.
@@ -468,16 +553,17 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
         data-run-points-at={pointAt?.id}
         data-run-upstream={upstreamRuns || undefined}
         aria-expanded={ask || refused ? true : undefined}
-        data-run-usd={shown.usd.toFixed(4)}
+        data-run-usd={elsewhere && !anyRunning ? undefined : shown.usd.toFixed(4)}
+        data-run-elsewhere={elsewhere && !anyRunning ? '' : undefined}
       >
-        {anyRunning ? <Loader2 size={14} className={rp.spinner} /> : blocked.length ? <AlertTriangle size={14} /> : state === 'again' ? <RotateCcw size={14} /> : <Play size={14} />}
+        {anyRunning || elsewhere ? <Loader2 size={14} className={rp.spinner} /> : blocked.length ? <AlertTriangle size={14} /> : state === 'again' ? <RotateCcw size={14} /> : <Play size={14} />}
         <span className={rp.labels}>
           <span className={rp.labelMain}>{mainLabel}</span>
-          {!anyRunning && sub && <span className={rp.labelSub}>{sub}</span>}
+          {!anyRunning && !elsewhere && sub && <span className={rp.labelSub}>{sub}</span>}
         </span>
         {!anyRunning && blocked.length > 0 && !nothingCanRun && <span className={rp.badge} data-run-blocked-badge>{blocked.length} blocked</span>}
       </button>
-      {tryQuote && !anyRunning && (state === 'ready' || state === 'confirm') && (
+      {tryQuote && !anyRunning && !elsewhere && (state === 'ready' || state === 'confirm') && (
         <button
           type="button"
           className={`${styles.tbtn} ${rp.tryFirst}`}
@@ -525,6 +611,42 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
                 Run the other {refused.rest.length} card{refused.rest.length === 1 ? '' : 's'}{refused.restUsd > 0 ? ` · ≈ ${formatUsd(refused.restUsd)}` : ''}
               </button>
             )}
+          </div>
+        </div>
+      )}
+      {boardAsk && (
+        <div className={rp.confirm} role="alertdialog" aria-modal="false" aria-labelledby="run-board-confirm" aria-describedby="run-board-confirm-note"
+          data-run-confirm data-run-board-confirm={boardAsk.nodeId} data-roving-skip onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBoardAsk(null); }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Escape') closeBoardAsk();
+            // Enter never spends: on Spend it does nothing, anywhere else it cancels.
+            if (e.key === 'Enter') { e.preventDefault(); if (!(e.target as HTMLElement).closest('[data-run-confirm-yes]')) closeBoardAsk(); }
+          }}>
+          <div id="run-board-confirm" className={rp.title}>
+            {boardAsk.quote.againUsd > 0
+              ? `Run ${boardAsk.quote.boards.length === 1 ? `${boardAsk.plans.find((p) => p.id === boardAsk.quote.boards[0])?.title ?? 'this board'} board` : `${boardAsk.quote.boards.length} boards`} again? ≈ ${formatUsd(boardAsk.quote.usd)}`
+              : `Spend ≈ ${formatUsd(boardAsk.quote.usd)} on ${boardAsk.quote.runs} picture${boardAsk.quote.runs === 1 ? '' : 's'}?`}
+          </div>
+          <div id="run-board-confirm-note" className={rp.note}>
+            {boardAsk.quote.againUsd > 0
+              ? `${boardAsk.name}: ${boardAsk.quote.again.length === 1 ? 'this board is' : `${boardAsk.quote.again.length} boards are`} already made. Running again makes new pictures and pays again.`
+              : `${boardAsk.name}'s boards are over your ${formatUsd(boardAsk.quote.limit)} limit (the lowest “Ask before spending more than” of your Generate cards).`}
+          </div>
+          <ul className={rp.list} data-run-confirm-list>
+            {boardAsk.plans.filter((p) => boardAsk.quote.boards.includes(p.id)).map((p) => (
+              <li key={p.id} data-run-confirm-board={p.id}>
+                <span>{p.title}</span>
+                <span>{p.made > 0 ? 'already made — paid again · ' : ''}{p.runs} picture{p.runs === 1 ? '' : 's'} · ≈ {formatBoardUsd(p.usd)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className={rp.row}>
+            <button type="button" ref={boardCancelRef} className={styles.tbtn} data-run-confirm-no onClick={closeBoardAsk}>Cancel</button>
+            <button type="button" className={`${styles.tbtn} ${styles.runBtn}`} data-run-confirm-yes onClick={boardConfirmed}
+              title="Spend: press once (a double-click or a press right after the dialog opens is ignored)">
+              Spend ≈ {formatUsd(boardAsk.quote.usd)}
+            </button>
           </div>
         </div>
       )}

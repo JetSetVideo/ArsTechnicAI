@@ -45,7 +45,8 @@ export const SHAPE_RATIOS = [
  */
 export const FIT_MODES = [
   { value: 'extend', label: 'Extend — add new picture around (AI)' },
-  { value: 'crop', label: 'Fit — cut the edges to the shape (free, no AI)' },
+  // R19 FIX Q9 (ADV-04): "trim", never "cut" — Cut is its own node. The stored value stays 'crop'.
+  { value: 'crop', label: 'Fit — trim to the format (free, no AI)' },
   { value: 'fit', label: 'Fit — keep it all, add bands (free, no AI)' },
   { value: 'zoom', label: 'Zoom — crop in on a focus area (free, no AI)' },
   { value: 'scale', label: 'Scale — size only, same shape (free, no AI)' },
@@ -335,10 +336,10 @@ export function planLine(src: Size, s: ResizeSettings, layout: ResizeLayout): st
   const k = Math.round(layout.enlarge * 10) / 10;
   let verb = k > 1.05 ? `enlarged ${k}×` : k < 0.95 ? `shrunk to ${Math.round(layout.enlarge * 100)} %` : 'at its own size';
   if (layout.fit === 'crop' || layout.fit === 'zoom') {
-    // R18: what Fit/Zoom throws away, in plain words.
+    // R18: what Fit/Zoom throws away, in plain words. R19 FIX Q9 (ADV-04): "trimmed" — "cut" names the Cut node.
     const kept = (Math.min(layout.canvas.w, layout.rect.w) * Math.min(layout.canvas.h, layout.rect.h)) / Math.max(1, layout.rect.w * layout.rect.h);
-    const cut = Math.round((1 - kept) * 100);
-    verb = `${layout.fit === 'zoom' ? `zoom ×${Math.round(s.zoom * 10) / 10} — ` : ''}${cut > 0 ? `cut ${cut} %` : 'nothing cut'} · ${verb}`;
+    const trimmed = Math.round((1 - kept) * 100);
+    verb = `${layout.fit === 'zoom' ? `zoom ×${Math.round(s.zoom * 10) / 10} — ` : ''}${trimmed > 0 ? `${trimmed} % trimmed` : 'nothing trimmed'} · ${verb}`;
   }
   if (k > 1.5 && !layout.needsModel) verb += ' — soft';
   const model = layout.needsModel ? ` · model frame ${layout.frameRatio} · ${layout.tier}` : layout.fit === 'extend' ? ' · no AI call' : ' · free — no model';

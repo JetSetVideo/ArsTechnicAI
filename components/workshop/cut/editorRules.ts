@@ -13,10 +13,10 @@ export type CutTool = 'select' | 'line' | 'grid' | 'shape' | 'freehand';
 /** The one rail of 5 tools (CUT-DESIGN §3). `key` = what the user presses (event.key, lower-case compare). */
 export const CUT_TOOLS: { id: CutTool; label: string; key: string; help: string }[] = [
   { id: 'select', label: 'Select', key: 'V', help: 'Click a cut to select it, drag to move it, drag a handle to resize. Shift-click adds.' },
-  { id: 'line', label: 'Line', key: '\\', help: 'Drag across the picture: the line runs from border to border. Shift = 0 / 45 / 90°.' },
+  { id: 'line', label: 'Line', key: '\\', help: 'Drag across the picture: the line runs from border to border and goes level or plumb within 1°. Start at an edge = straight across the way you drag. Shift = 0 / 45 / 90°.' },
   { id: 'grid', label: 'Grid', key: 'G', help: 'Choose rows × columns, then Enter or Add grid.' },
   { id: 'shape', label: 'Shape', key: 'M', help: 'Drag a rectangle or an ellipse. Shift = square / circle, ⌥ = from the centre. Double-click the tool to switch.' },
-  { id: 'freehand', label: 'Freehand', key: 'L', help: 'Drag for a fluid outline, click for corners. Close on the start dot, double-click or Enter.' },
+  { id: 'freehand', label: 'Freehand', key: 'L', help: 'Drag an outline — it closes when you let go. Or click corners and close on the start dot, double-click or Enter.' },
 ];
 
 /** The tool a key picks (no modifier), else null. */
@@ -88,6 +88,67 @@ export function constrainAngle(a: Pt, b: Pt): Pt {
   if (!len) return b;
   const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
   return { x: a.x + Math.cos(ang) * len, y: a.y + Math.sin(ang) * len };
+}
+
+/** R19 FIX ADV-07: lines within this many degrees of level / plumb snap to it (snap on, no ⌘). */
+export const LEVEL_DEG = 1;
+
+/**
+ * R19 FIX ADV-07: a line within `tolDeg` of 0° / 90° becomes exactly level / plumb, pivoting on `a` (the end the user
+ * pressed first stays where it was pressed). Returns the new `b` and which axis it locked to.
+ */
+export function levelPlumb(a: Pt, b: Pt, tolDeg = LEVEL_DEG): { b: Pt; lock?: 'h' | 'v' } {
+  const dx = b.x - a.x; const dy = b.y - a.y;
+  if (Math.hypot(dx, dy) < 1e-9) return { b };
+  const deg = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI); // 0…180
+  const offLevel = Math.min(deg, 180 - deg);
+  const offPlumb = Math.abs(90 - deg);
+  if (offLevel <= tolDeg) return { b: { x: b.x, y: a.y }, lock: 'h' };
+  if (offPlumb <= tolDeg) return { b: { x: a.x, y: b.y }, lock: 'v' };
+  return { b };
+}
+
+/**
+ * R19 FIX ADV-08: a line drag that STARTS in the picture's edge band goes straight across in the direction it is
+ * dragged (from the left / right edge → horizontal, from the top / bottom edge → vertical; a corner start follows the
+ * longer side of the drag). Null until the drag has a direction.
+ */
+export function edgeLineAxis(start: Pt, cur: Pt, edge: 'lr' | 'tb' | 'corner'): 'h' | 'v' | null {
+  const dx = Math.abs(cur.x - start.x); const dy = Math.abs(cur.y - start.y);
+  if (edge === 'lr') return 'h';
+  if (edge === 'tb') return 'v';
+  if (dx < 1e-9 && dy < 1e-9) return null;
+  return dx >= dy ? 'h' : 'v';
+}
+
+/** Which edge band a press (screen px inside the stage) starts in, else null. */
+export function edgeBandAt(sx: number, sy: number, w: number, h: number, band: number): 'lr' | 'tb' | 'corner' | null {
+  const lr = sx <= band || sx >= w - band;
+  const tb = sy <= band || sy >= h - band;
+  return lr && tb ? 'corner' : lr ? 'lr' : tb ? 'tb' : null;
+}
+
+/**
+ * R19 FIX ADV-11: a freehand outline closes when the pointer is released — always when the outline was ONE drag from
+ * a fresh start (Photoshop / Procreate lasso), or when it ends near the start dot after click corners.
+ */
+export function closesOnRelease(state: { fluid: boolean; points: number; startedFresh: boolean; nearStart: boolean }): boolean {
+  if (!state.fluid || state.points < 3) return false;
+  return state.startedFresh || state.nearStart;
+}
+
+/** R19 FIX ADV-09: an ellipse whose drawn box is square (± half a pixel) is a circle — its numbers read one diameter. */
+export const isCircleBox = (b: { w: number; h: number }) => b.w > 0 && Math.abs(b.w - b.h) <= 0.5;
+
+/**
+ * R19 FIX ADV-02 / Q8: ⌘Z / ⇧⌘Z inside a cut number field undoes the FIELD TEXT only (never the browser's text history,
+ * whose reverted value would then be committed on blur as a new step). `typed` = what the user typed before the undo.
+ */
+export function fieldUndo(key: { z: boolean; shift: boolean; mod: boolean }, text: string, saved: string, typed: string | null):
+  { act: 'none' } | { act: 'block' } | { act: 'revert'; text: string; typed: string } | { act: 'redo'; text: string } {
+  if (!key.mod || !key.z) return { act: 'none' };
+  if (!key.shift) return text !== saved ? { act: 'revert', text: saved, typed: text } : { act: 'block' };
+  return typed !== null && text === saved ? { act: 'redo', text: typed } : { act: 'block' };
 }
 
 /** Angle of a line in degrees, 0…180 (0 = horizontal). */
@@ -260,11 +321,11 @@ export function moveMark(m: CutMark, dx: number, dy: number, s: Size): CutMark {
 export type Handle = 'nw' | 'ne' | 'sw' | 'se' | 'a' | 'b';
 
 /** Resize a shape by a corner handle to px point p (Shift keeps the ratio), or re-angle a line by an end. */
-export function dragHandle(m: CutMark, h: Handle, p: Pt, s: Size, shift = false): CutMark {
+export function dragHandle(m: CutMark, h: Handle, p: Pt, s: Size, shift = false, level = false): CutMark {
   if (m.kind === 'line' && (h === 'a' || h === 'b')) {
     const [a, b] = linePts(m, s);
     const fixed = h === 'a' ? b : a;
-    const moved = shift ? constrainAngle(fixed, p) : p;
+    const moved = shift ? constrainAngle(fixed, p) : level ? levelPlumb(fixed, p).b : p;
     const e = borderToBorder(fixed, moved, s);
     return e ? { ...m, ...lineFields(e[0], e[1], s) } : m;
   }

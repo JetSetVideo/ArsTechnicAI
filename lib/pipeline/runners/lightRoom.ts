@@ -342,4 +342,17 @@ export function lightRoomEstimate(node: PipelineNode, nodes: PipelineNode[], edg
   return { usd: perCall * s.versions, runs: s.versions };
 }
 
-registerRunner('light-room', makeLightRoomRunner(), { blocker: lightMatrixBlocker, estimate: lightRoomEstimate });
+/**
+ * Toolbar blocker (quoteRun): the matrix blockers, then — R19 FIX WORDS P6 — a single relight with no light on and no
+ * quick setup is blocked with the reason, never priced (the runner refuses it before any call; the toolbar used to show
+ * ≈ $0.09 and a failed run). With nothing wired the generic "wire a picture" comes first (quoteRun's own check).
+ */
+export function lightRoomBlocker(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): string | undefined {
+  if (strList(node.params.lightPresets).length) return lightMatrixBlocker(node, nodes, edges);
+  if (!edges.some((e) => e.to === node.id && (e.toPort === 'image' || e.toPort === LIGHT_CHARACTER_PORT))) return undefined;
+  const lights = readLights(node.params.lights);
+  return lights.some((l) => l.on) || lightRoomUsesQuickSetup(lights, node.params.setup)
+    ? undefined : 'add at least one light, or pick a quick setup';
+}
+
+registerRunner('light-room', makeLightRoomRunner(), { blocker: lightRoomBlocker, estimate: lightRoomEstimate });

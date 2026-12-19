@@ -48,6 +48,8 @@ export interface VersionRow {
   front: boolean;
   /** Text output instead of a picture. */
   text?: boolean;
+  /** R19 FIX Q7: a Cut piece (`meta.cut.piece/of`); `picture` / `pictures` when one run cut several pictures. */
+  piece?: { n: number; of: number; picture?: number; pictures?: number };
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
@@ -100,6 +102,28 @@ export function versionRows(node: Pick<PipelineNode, 'variants' | 'activeVariant
     inBatch.set(k, c);
     pictureNo.set(v, c);
   }
+  // R19 FIX Q7: Cut pieces — which picture of the run each piece came from (order of first appearance per batch).
+  const cutSources = new Map<string, string[]>();
+  const cutSourceOf = (v: NodeVariant): string | undefined => {
+    const c = (v.meta as Record<string, unknown> | undefined)?.cut as { source?: { nodeId?: string; variantId?: string } } | undefined;
+    return c ? `${c.source?.nodeId ?? ''}:${c.source?.variantId ?? ''}` : undefined;
+  };
+  for (const { v, i } of oldest) {
+    const src = cutSourceOf(v);
+    if (src === undefined) continue;
+    const list = cutSources.get(batchKey(v, i)) ?? [];
+    if (!list.includes(src)) list.push(src);
+    cutSources.set(batchKey(v, i), list);
+  }
+  const pieceOf = (v: NodeVariant, k: string): VersionRow['piece'] => {
+    const c = (v.meta as Record<string, unknown> | undefined)?.cut as { piece?: unknown; of?: unknown; picture?: unknown; pictures?: unknown } | undefined;
+    const n = num(c?.piece); const of = num(c?.of);
+    if (!n || !of) return undefined;
+    // fix-cut writes meta.cut.picture / pictures; older pieces: derive them from the run's distinct sources.
+    if (num(c?.pictures)) return num(c?.pictures)! > 1 ? { n, of, picture: num(c?.picture) ?? 1, pictures: num(c?.pictures) } : { n, of };
+    const list = cutSources.get(k) ?? [];
+    return list.length > 1 ? { n, of, picture: list.indexOf(cutSourceOf(v)!) + 1, pictures: list.length } : { n, of };
+  };
   const front = node?.activeVariantId ?? variants[0]?.id;
   const rows = oldest.map(({ v, i }, idx): VersionRow => {
     const m = v.meta ?? {};
@@ -126,6 +150,7 @@ export function versionRows(node: Pick<PipelineNode, 'variants' | 'activeVariant
       prompt: str(m.__prompt),
       front: v.id === front,
       ...(v.image ? {} : { text: true }),
+      ...(pieceOf(v, k) ? { piece: pieceOf(v, k) } : {}),
     };
   });
   return rows.reverse();
@@ -144,8 +169,9 @@ export function whenText(at: number, now = Date.now()): string {
   return `${d.getDate()} ${months[d.getMonth()]}${sameYear ? '' : ` ${d.getFullYear()}`} ${hm}`;
 }
 
-/** "Batch 2 of 2" + " · picture 1 of 3" when the batch made several. */
-export function batchText(r: Pick<VersionRow, 'batch' | 'batchOf' | 'pictureInBatch' | 'batchSize'>): string {
+/** "Batch 2 of 2" + " · picture 1 of 3" when the batch made several. Cut pieces: "Piece 3 of 9" / "Picture 2 of 3 · piece 3 of 9". */
+export function batchText(r: Pick<VersionRow, 'batch' | 'batchOf' | 'pictureInBatch' | 'batchSize'> & Partial<Pick<VersionRow, 'piece'>>): string {
+  if (r.piece) return r.piece.pictures && r.piece.pictures > 1 ? `Picture ${r.piece.picture} of ${r.piece.pictures} · piece ${r.piece.n} of ${r.piece.of}` : `Piece ${r.piece.n} of ${r.piece.of}`;
   const b = `Batch ${r.batch} of ${r.batchOf}`;
   return r.batchSize > 1 ? `${b} · picture ${r.pictureInBatch} of ${r.batchSize}` : b;
 }

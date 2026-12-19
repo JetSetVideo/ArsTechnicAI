@@ -35,8 +35,9 @@ import { runnerFor, runnerOptions, type RunInput } from '@/lib/pipeline/runners'
 import { CHARACTER_SHEET_TYPE, sheetPlan, sheetWiresFromGraph } from '@/lib/pipeline/runners/characterSheet';
 import { LIGHT_CHARACTER_PORT, lightMatrixPlan, type LightMatrixPlan } from '@/lib/pipeline/runners/lightRoom';
 import { FILM_TYPE } from '@/lib/film/model';
-import { STYLE_DNA_TYPE, styleFromNode } from '@/lib/bible/style';
+import { STYLE_DNA_TYPE, styleFromNode, styleRefsOf } from '@/lib/bible/style';
 import { filmLayoutOf, layoutKey } from '@/lib/film/layout';
+import { carriedVariants } from '@/lib/cut/pieceList';
 
 export const RUN_KEY_META = 'runKey';
 /**
@@ -60,6 +61,27 @@ export function wiredStyleStamp(node: PipelineNode, nodes: PipelineNode[], edges
     if (src?.type === STYLE_DNA_TYPE) parts.push(`${e.toPort}<${e.from}:${styleFromNode(src).key}`);
   }
   return parts.length ? hashKey(JSON.stringify(parts.sort())) : undefined;
+}
+
+/**
+ * R19 FIX SPEND (Q3, BRK-08): the wired Style DNA's REFERENCE PICTURES a run sends (Sheet, Generate, boards read them
+ * through `styleRefsOf`), stamped beside dnaKey as `dnaRefs`. Same load-safe rule: compared only when a stamp carries
+ * it, so cards run before this never re-key. A picture = its version id + where it lives (a data URL by its length +
+ * tail — never hashed whole on every quote). Undefined when no DNA is wired; a wired DNA with no pictures = '[]'s hash.
+ */
+export const DNA_REFS_META = 'dnaRefs';
+const refIdentity = (url: string) => (url.startsWith('data:') ? `data:${url.length}:${url.slice(-48)}` : url);
+export function wiredStyleRefsStamp(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): string | undefined {
+  const parts: string[] = [];
+  let wired = false;
+  for (const e of edges) {
+    if (e.to !== node.id) continue;
+    const src = nodes.find((n) => n.id === e.from);
+    if (src?.type !== STYLE_DNA_TYPE) continue;
+    wired = true;
+    for (const r of styleRefsOf(src.id, nodes, edges)) parts.push(`${e.from}<${r.variantId}@${refIdentity(r.url)}`);
+  }
+  return wired ? hashKey(JSON.stringify(parts.sort())) : undefined;
 }
 
 /**
@@ -120,7 +142,7 @@ const front = (n: PipelineNode): NodeVariant | undefined => n.variants.find((v) 
  * What a node's run reads: its params (minus the spend limit / internal keys) + every wire into it + the upstream
  * versions it would use (all of them for an import / "all versions" source). Positions and titles are ignored.
  */
-export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { withSaveParams?: boolean } = {}): string {
+export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { withSaveParams?: boolean; /** R19 FIX SPEND (Q3): Style DNA wires without their version ids. */ dnaFree?: boolean } = {}): string {
   const params = Object.keys(node.params ?? {}).sort()
     .filter((k) => k !== 'confirmAbove' && !k.startsWith('__') && (opts.withSaveParams || !isSaveOnlyParam(node, k)))
     .map((k) => [k, node.params[k]]);
@@ -128,8 +150,11 @@ export function nodeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges
     .map((e) => {
       const src = nodes.find((n) => n.id === e.from);
       if (!src) return `${e.toPort}<missing`;
+      // A Style DNA is read LIVE (its params / pictures — dnaKey + dnaRefs), never its version: a re-run of the DNA card
+      // (new version id, same style) is no change for the dnaFree stamp.
+      if (opts.dnaFree && src.type === STYLE_DNA_TYPE) return `${e.toPort}<${e.from}:${e.fromPort}:dna`;
       const all = PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || !!src.outputAll;
-      const vs = all ? src.variants : [front(src)].filter(Boolean) as NodeVariant[];
+      const vs = all ? carriedVariants(src) : [front(src)].filter(Boolean) as NodeVariant[];
       return `${e.toPort}<${e.from}:${e.fromPort}:${vs.map((v) => `${v.id}@${v.updatedAt ?? v.createdAt ?? ''}`).join(',')}`;
     })
     .sort();
@@ -167,11 +192,14 @@ export function nb3Quote(node: PipelineNode, nodes: PipelineNode[], edges: Pipel
 }
 
 /** A stamp equals the card's fingerprint now (or the pre-R15-FIX one, which still hashed the save params). */
-function stampMatches(node: PipelineNode, key: unknown, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
+function stampMatches(node: PipelineNode, key: unknown, nodes: PipelineNode[], edges: PipelineEdge[], meta = node.variants[0]?.meta): boolean {
   if (typeof key !== 'string') return false;
   // R19 INTEGRATE (F1): a stamp that recorded its wired Style DNA is stale once that DNA compiles differently.
-  const dna = node.variants[0]?.meta?.[DNA_KEY_META];
+  const dna = meta?.[DNA_KEY_META];
   if (typeof dna === 'string' && dna !== wiredStyleStamp(node, nodes, edges)) return false;
+  // R19 FIX SPEND (Q3): …or once the DNA's reference pictures changed (only stamps that recorded them).
+  const refs = meta?.[DNA_REFS_META];
+  if (typeof refs === 'string' && refs !== wiredStyleRefsStamp(node, nodes, edges)) return false;
   if (key === nodeFingerprint(node, nodes, edges)) return true;
   // Stamps written before ADV-03 included the save params: accept them, or every done card re-runs (and re-pays) once.
   return Object.keys(node.params ?? {}).some((k) => isSaveOnlyParam(node, k))
@@ -189,7 +217,36 @@ export function ranUnchanged(node: PipelineNode, nodes: PipelineNode[], edges: P
   // R19 P5: a keyed NB3 tool resumes too — it pays only the items not made (re-makes are MADE_GONE, asked).
   if (isNb3PlannedType(node.type) && nb3Quote(node, nodes, edges).keyed) return false;
   const meta = node.variants[0]?.meta;
-  return stampMatches(node, meta?.[RAN_KEY_META], nodes, edges) || stampMatches(node, meta?.[RUN_KEY_META], nodes, edges);
+  if (stampMatches(node, meta?.[RAN_KEY_META], nodes, edges) || stampMatches(node, meta?.[RUN_KEY_META], nodes, edges)) return true;
+  // R19 FIX SPEND (Q3, BRK-08): flipping a Style DNA setting back (A → B → A) is not a change — a kept version that ran
+  // on exactly these inputs with this DNA is already made, so running again pays again (asked). Only versions that
+  // RECORDED their DNA count (cards run before R19 keep their freshness).
+  return dnaRanBefore(node, nodes, edges);
+}
+
+/**
+ * R19 FIX SPEND (Q3, BRK-08): `dnaFree` = the card's fingerprint with its Style DNA wires taken WITHOUT the DNA's version
+ * (a DNA re-run makes a new version id but the same live style), stamped beside dnaKey / dnaRefs on runs that read a
+ * wired DNA. Undefined when no DNA is wired.
+ */
+export const DNA_FREE_META = 'dnaFree';
+export function dnaFreeFingerprint(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): string | undefined {
+  return wiredStyleStamp(node, nodes, edges) === undefined ? undefined : nodeFingerprint(node, nodes, edges, { dnaFree: true });
+}
+/**
+ * A kept version of this card was made from exactly these inputs AND this Style DNA (its settings + pictures) — e.g. the
+ * DNA went A → B → A. Running again pays for a picture already made, so it is "Run again" (always asked). Only versions
+ * that RECORDED `dnaFree` count: cards run before R19 FIX never re-key.
+ */
+export function dnaRanBefore(node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[]): boolean {
+  if (node.status === 'running' || node.type === 'generate' || node.type === FILM_TYPE) return false;
+  if (!node.variants.some((v) => typeof v.meta?.[DNA_FREE_META] === 'string')) return false;
+  const dna = wiredStyleStamp(node, nodes, edges);
+  if (dna === undefined) return false;
+  const free = nodeFingerprint(node, nodes, edges, { dnaFree: true });
+  const refs = wiredStyleRefsStamp(node, nodes, edges);
+  return node.variants.some((v) => v.meta?.[DNA_FREE_META] === free && v.meta?.[DNA_KEY_META] === dna
+    && (typeof v.meta?.[DNA_REFS_META] !== 'string' || v.meta[DNA_REFS_META] === refs));
 }
 
 /** How many times the store's batch loop runs this node (pictures of an "all versions" upstream), else 1. */
@@ -198,7 +255,7 @@ function batchFactor(node: PipelineNode, nodes: PipelineNode[], edges: PipelineE
   for (const e of edges) {
     if (e.to !== node.id) continue;
     const src = nodes.find((n) => n.id === e.from);
-    const pics = src?.outputAll ? src.variants.filter((v) => v.image).length : 0;
+    const pics = src?.outputAll ? carriedVariants(src).filter((v) => v.image).length : 0;
     if (pics > 1) return pics;
   }
   return 1;
@@ -630,6 +687,10 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
         // R15 FIX ADV-01: a paid card that already ran on exactly these inputs (its last run left a warning, a refused
         // save, a Stop…) is a re-pay — counted as "again", so it is ALWAYS confirmed, never sent silently.
         else if (q.paid && !upstreamChanges && ranUnchanged(node, nodes, edges)) { q.again = true; q.why = RAN_BEFORE; }
+        // R19 FIX SPEND (Q3): only Style DNA cards change upstream (a free re-run, same live style) and a kept version
+        // already used exactly this DNA → a re-pay of a made picture, asked (A → B → A).
+        else if (q.paid && upstreamChanges && !edges.some((e) => e.to === id && changes.has(e.from) && byId.get(e.from)?.type !== STYLE_DNA_TYPE)
+          && dnaRanBefore(node, nodes, edges)) { q.again = true; q.why = RAN_BEFORE; }
         // R18 N4 (R16 K1 for Resize): pictures made before and taken off the card are paid again — always asked.
         else if (q.paid && !upstreamChanges && node.type === RESIZE_TYPE) {
           const rq = resizeQuote(node, nodes, edges);
@@ -1027,7 +1088,7 @@ export function resizeJobRefs(node: PipelineNode, nodes: PipelineNode[], edges: 
   if (!src) return [];
   // The store hands every pictured version of a wired Import (or an "all versions" card) over `allPictures`.
   if (PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || src.outputAll || src.type === 'image-import' || src.type === 'moodboard-import') {
-    const pics = src.variants.filter((v) => v.image);
+    const pics = carriedVariants(src).filter((v) => v.image);
     if (pics.length) return pics.map((v) => ({ id: `${src.id}:${v.id}`, size: sizeOf(v), pic: pictureIdentity(v) }));
   }
   const v = front(src);

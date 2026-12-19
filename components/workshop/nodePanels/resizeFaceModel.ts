@@ -180,7 +180,7 @@ export function frameNote(f: PlannedFrame | null): string {
   const pct = Math.max(1, Math.round(f.share * 100));
   if (f.area === 'new') return `${pct} % new, made by the model`;
   if (f.area === 'bands') return `${pct} % bands`;
-  return `${pct} % cut away`;
+  return `${pct} % trimmed`;
 }
 
 // ── R18 FIX lane UX (O10): crop vs extend at a glance — the caption OUTSIDE the picture, one word per kind ─────────
@@ -207,13 +207,13 @@ export function frameLegend(f: PlannedFrame | null, ctx: { src?: FaceSource; par
   if (!f) return null;
   const pct = Math.max(1, Math.round(f.share * 100));
   if (f.area === 'new') return { kind: 'new', text: `${pct} % new — made by the model` };
-  if (f.area === 'bands') return { kind: 'bands', text: `${pct} % ${colourWord(ctx.params?.fitColour)} bands — nothing cut` };
-  if (f.area === 'cut') return { kind: 'cut', text: `${pct} % cut away` };
+  if (f.area === 'bands') return { kind: 'bands', text: `${pct} % ${colourWord(ctx.params?.fitColour)} bands — nothing trimmed` };
+  if (f.area === 'cut') return { kind: 'cut', text: `${pct} % trimmed` };
   if (f.mode === 'extend') return { kind: 'none', text: 'Nothing to make — it already fills the frame' };
   const k = ctx.src && ctx.src.w > 0 ? f.picture.w / ctx.src.w : 1;
   const size = k > 1.05 ? `only enlarged ${Math.round(k * 10) / 10}×` : k < 0.95 ? `only shrunk to ${Math.round(k * 100)} %` : 'nothing changes';
   if (f.mode === 'scale') return { kind: 'none', text: `Same shape — ${size}` };
-  return { kind: 'none', text: `Same shape — nothing cut, ${size}` };
+  return { kind: 'none', text: `Same shape — nothing trimmed, ${size}` };
 }
 
 /**
@@ -230,7 +230,7 @@ export function resizeFactsShort(params: Record<string, unknown> | undefined, sr
   const k = Math.round(plan.enlarge * 10) / 10;
   let what: string;
   if (f && f.area === 'new') what = `${Math.max(1, Math.round(f.share * 100))} % new`;
-  else if (f && f.area === 'cut') what = `${Math.max(1, Math.round(f.share * 100))} % cut`;
+  else if (f && f.area === 'cut') what = `${Math.max(1, Math.round(f.share * 100))} % trimmed`;
   else if (f && f.area === 'bands') what = `${Math.max(1, Math.round(f.share * 100))} % bands`;
   else if (plan.mode === 'extend') what = 'nothing to make';
   else what = k > 1.05 ? `enlarged ${k}×` : k < 0.95 ? `shrunk to ${Math.round(plan.enlarge * 100)} %` : 'same size';

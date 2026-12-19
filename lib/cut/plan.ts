@@ -13,7 +13,7 @@
 //      none), minus the remove shapes. Lines are not used then (warned).
 //   6. Pieces with no pixels are skipped and counted; ticked "skip" pieces are left out. Numbers count what is saved.
 import type { Box, CutFit, CutFormat, CutMark, CutPiece, CutPicturePlan, CutPlan, CutShape, CutSpec, Pt, SentenceWord, Size } from './types';
-import { CUT_NAME_TEMPLATE, CUT_VARIANT_CAP } from './types';
+import { CUT_NAME_TEMPLATE, CUT_PIECES_MAX, CUT_VARIANT_CAP } from './types';
 import {
   areaOf, boxesTouch, boxOf, clamp01, clipByConvex, gridCount, gridLinesPx, isPixelRect, linePx, pixelBox, shapeBoxPx,
   shapePolygonPx, splitByLine,
@@ -111,6 +111,40 @@ function readingOrder<T>(items: T[], boxFn: (t: T) => Box): T[] {
 const MIN_AREA = 0.5; // px² — below this a piece has no pixels
 
 /**
+ * R19 FIX Q6 (BRK-05): area of a polygon filled with the NON-ZERO rule (what the server paints). The shoelace sum
+ * cancels the lobes of a self-crossing outline (a figure-8 = 0) — a scanline of winding numbers does not. Used for
+ * freehand only (rects/ellipses are simple: the shoelace is exact and stays the number it always was).
+ */
+export function filledArea(poly: Pt[]): number {
+  if (poly.length < 3) return 0;
+  const b = boxOf(poly);
+  if (!(b.h > 0) || !(b.w > 0)) return 0;
+  const rows = Math.min(512, Math.max(16, Math.ceil(b.h)));
+  const step = b.h / rows;
+  let sum = 0;
+  const hits: { x: number; d: number }[] = [];
+  for (let r = 0; r < rows; r += 1) {
+    const y = b.y + (r + 0.5) * step;
+    hits.length = 0;
+    for (let i = 0; i < poly.length; i += 1) {
+      const p = poly[i]; const q = poly[(i + 1) % poly.length];
+      if ((p.y <= y) === (q.y <= y)) continue;
+      hits.push({ x: p.x + ((y - p.y) / (q.y - p.y)) * (q.x - p.x), d: q.y > p.y ? 1 : -1 });
+    }
+    hits.sort((u, v) => u.x - v.x);
+    let wind = 0;
+    for (let i = 0; i < hits.length; i += 1) {
+      const before = wind;
+      wind += hits[i].d;
+      if (before !== 0 && i > 0) sum += hits[i].x - hits[i - 1].x;
+    }
+  }
+  return Math.max(areaOf(poly), sum * step);
+}
+/** Area of a shape's (clipped) outline: non-zero rule for freehand, shoelace for the simple shapes. */
+const shapeArea = (kind: CutShape['kind'], poly: Pt[]) => (kind === 'freehand' ? filledArea(poly) : areaOf(poly));
+
+/**
  * The pieces of ONE picture (client geometry, no pixels read). Skipped ("skip this piece") and empty pieces are
  * counted, not returned. `piece` numbers count only what will be saved.
  */
@@ -123,17 +157,18 @@ export function piecesOf(spec: CutSpec, size: Size): CutPicturePlan {
   for (const s of [...keeps, ...removes]) polys.set(s.id, shapePolygonPx(s, sz));
   // A remove shape is a hole in a piece when it covers some of the piece's box (the server draws it exactly).
   const holesFor = (box: Box) => removes
-    .filter((r) => { const rp = polys.get(r.id)!; return boxesTouch(boxOf(rp), box) && areaOf(clipByConvex(rp, boxPoly(box))) > MIN_AREA; })
+    .filter((r) => { const rp = polys.get(r.id)!; return boxesTouch(boxOf(rp), box) && shapeArea(r.kind, clipByConvex(rp, boxPoly(box))) > MIN_AREA; })
     .map((r) => r.id);
   type Draft = Omit<CutPiece, 'piece' | 'of'>;
   const drafts: Draft[] = [];
   let empty = 0;
   const picture = rectPoly(sz);
   if (spec.combine) {
-    const union = keeps.map((k) => polys.get(k.id)!).filter((p) => p.length >= 3);
-    const clipped = union.map((p) => clipByConvex(p, picture)).filter((p) => p.length >= 3);
+    const union = keeps.filter((k) => polys.get(k.id)!.length >= 3);
+    const clippedOf = union.map((k) => ({ k, p: clipByConvex(polys.get(k.id)!, picture) })).filter((c) => c.p.length >= 3);
+    const clipped = clippedOf.map((c) => c.p);
     const pts = clipped.flat();
-    const area = keeps.length ? clipped.reduce((a, p) => a + areaOf(p), 0) : W * H;
+    const area = keeps.length ? clippedOf.reduce((a, c) => a + shapeArea(c.k.kind, c.p), 0) : W * H;
     if (keeps.length && area <= MIN_AREA) empty += 1;
     else {
       const box = pixelBox(keeps.length ? boxOf(pts) : { x: 0, y: 0, w: W, h: H }, sz);
@@ -156,7 +191,7 @@ export function piecesOf(spec: CutSpec, size: Size): CutPicturePlan {
         let made = 0;
         for (const cell of cells) {
           const part = clipByConvex(polys.get(k.id)!, cell);
-          const area = part.length >= 3 ? areaOf(part) : 0;
+          const area = part.length >= 3 ? shapeArea(k.kind, part) : 0;
           if (area <= MIN_AREA) continue; // this cell misses the shape: not a piece
           made += 1;
           const box = pixelBox(boxOf(part), sz);
@@ -169,7 +204,7 @@ export function piecesOf(spec: CutSpec, size: Size): CutPicturePlan {
         for (const cell of cells) {
           const cellArea = areaOf(cell);
           // Approximate (overlapping keeps are counted twice) — the server counts the real pixels.
-          const kept = keeps.reduce((a, k) => a + areaOf(clipByConvex(polys.get(k.id)!, cell)), 0);
+          const kept = keeps.reduce((a, k) => a + shapeArea(k.kind, clipByConvex(polys.get(k.id)!, cell)), 0);
           const area = Math.max(0, cellArea - kept);
           if (area <= MIN_AREA) { empty += 1; continue; }
           const box = pixelBox(boxOf(cell), sz);
@@ -200,6 +235,57 @@ const boxPoly = (b: Box): Pt[] => [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y },
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** R19 FIX Q5: the refusal for a picture that would give more than CUT_PIECES_MAX pieces (≤ 60 chars, toolbar style). */
+export const tooManyPieces = (n: number) => `too many pieces: ${n} on one picture, at most ${CUT_PIECES_MAX}`;
+
+/**
+ * Upper bound of the pieces ONE picture can give with this spec, without geometry (n lines cut a rectangle into at
+ * most 1 + n + n(n−1)/2 cells; each keep shape is cut by every cell). Lets the toolbar skip the exact count.
+ */
+export function piecesUpperBound(spec: CutSpec): number {
+  if (spec.combine) return 1;
+  let n = 0;
+  for (const m of spec.marks) { if (m.kind === 'line') n += 1; if (m.kind === 'grid') n += m.rows - 1 + m.cols - 1; }
+  const cells = 1 + n + (n * (n - 1)) / 2;
+  const keeps = keepShapes(spec).length;
+  return keeps ? (keeps + (spec.rest ? 1 : 0)) * cells : cells;
+}
+
+/** R19 FIX Q5: the "too many pieces" refusal for these picture sizes, or undefined (exact count only when needed). */
+export function piecesBlocker(spec: CutSpec, sizes: Size[]): string | undefined {
+  if (piecesUpperBound(spec) <= CUT_PIECES_MAX) return undefined;
+  const seen = new Set<string>();
+  let most = 0;
+  for (const s of sizes) {
+    const k = `${Math.round(s.w)}x${Math.round(s.h)}`;
+    if (seen.has(k) || seen.size >= 8) continue;
+    seen.add(k);
+    most = Math.max(most, piecesOf(spec, s).pieces.length);
+  }
+  return most > CUT_PIECES_MAX ? tooManyPieces(most) : undefined;
+}
+
+/**
+ * R19 FIX Q4 (BRK-09): what a Cut cuts for one version — pixel for pixel. An imported picture's `image` is the ≤ 2048-px
+ * WebP working copy; its original bytes are `meta.masterUrl` (sizes `meta.originalWidth/Height`, already upright).
+ * Masters sharp may not read (HEIC, SVG, unknown) fall back to the working copy (`original: false`). `fallback` = the
+ * working copy, for a master the server could not read after all. Pure (card face, panel, runner, toolbar).
+ */
+const READABLE_MASTER = new Set(['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff', 'gif', 'avif']);
+export interface CutPictureSource { src: string; w: number; h: number; original: boolean; fallback: string }
+export function cutSourceOf(v: { image?: unknown; meta?: Record<string, unknown> } | undefined): CutPictureSource | undefined {
+  const image = typeof v?.image === 'string' && v.image ? v.image : '';
+  if (!image) return undefined;
+  const m = v?.meta ?? {};
+  const px = (x: unknown) => (Number(x) > 0 ? Math.round(Number(x)) : 0);
+  const master = typeof m.masterUrl === 'string' && m.masterUrl.startsWith('/generated/') ? m.masterUrl : '';
+  const fmt = String(typeof m.masterFormat === 'string' && m.masterFormat ? m.masterFormat : master.split('?')[0].split('.').pop() ?? '').toLowerCase();
+  if (master && master !== image && READABLE_MASTER.has(fmt)) {
+    return { src: master, w: px(m.originalWidth), h: px(m.originalHeight), original: true, fallback: image };
+  }
+  return { src: image, w: px(m.width), h: px(m.height), original: false, fallback: image };
+}
+
 /** Why nothing can run, or undefined. */
 export function cutBlocker(spec: CutSpec, sizes: Size[]): string | undefined {
   if (!sizes.length) return 'wire a picture';
@@ -225,10 +311,15 @@ export function cutPlan(spec: CutSpec, sizes: Size[]): CutPlan {
     if (parts.length) { warnings.push(`pieces differ by 1 px (${parts.join(', ')})`); break; }
   }
   if (spec.combine && lineMarks(spec).length) warnings.push('lines are not used for one picture');
-  if (total > CUT_VARIANT_CAP) warnings.push(`${total} pieces · the card shows the latest ${CUT_VARIANT_CAP} — all are saved`);
+  // R19 FIX Q5 (BRK-11) + integrate P-CUT-1: the card shows its latest 256; the Pieces port hands on ALL (piece list).
+  if (total > CUT_VARIANT_CAP) warnings.push(`${total} pieces · the card shows the latest ${CUT_VARIANT_CAP} — all ${total} are saved and go on`);
+  // R19 FIX Q5 (BRK-03): more pieces than one picture may give = refused before running (never cut off silently).
+  const most = pictures.reduce((a, p) => Math.max(a, p.pieces.length), 0);
+  const tooMany = !blocker && most > CUT_PIECES_MAX ? tooManyPieces(most) : undefined;
+  const why = blocker ?? tooMany;
   return {
     spec, pictures, total, perPicture: counts.size === 1 ? [...counts][0] : null, empty,
-    overCap: total > CUT_VARIANT_CAP, warnings, ...(blocker ? { blocker } : {}),
+    overCap: total > CUT_VARIANT_CAP, warnings, ...(why ? { blocker: why } : {}),
   };
 }
 

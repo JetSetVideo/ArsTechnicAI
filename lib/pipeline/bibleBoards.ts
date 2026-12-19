@@ -297,6 +297,12 @@ export interface BoardQuote {
   usd: number;
   runs: number;
   limit: number;
+  /**
+   * R19 FIX SPEND (Q1, BRK-01): boards already made (pictures in the bible) — running them again makes new pictures
+   * and pays again, so a priced batch with any of them ALWAYS asks (the toolbar's Run-again rule), under the limit too.
+   */
+  again: BoardId[];
+  againUsd: number;
   needsConfirm: boolean;
   summary: string;
 }
@@ -311,15 +317,21 @@ export function quoteBoards(plans: BoardPlan[], limit = BOARD_CONFIRM_ABOVE): Bo
   const usd = run.reduce((s, p) => s + p.usd, 0);
   const runs = run.reduce((s, p) => s + p.runs, 0);
   const summary = `${run.length} board${run.length === 1 ? '' : 's'} · ${runs} picture${runs === 1 ? '' : 's'} · ≈ ${formatBoardUsd(usd)}`;
+  const made = run.filter((p) => p.made > 0);
+  const againUsd = made.reduce((s, p) => s + p.usd, 0);
   return {
     boards: run.map((p) => p.id), blocked: plans.filter((p) => p.blocker).map((p) => ({ id: p.id, why: p.blocker! })),
-    usd, runs, limit, needsConfirm: usd > limit, summary,
+    usd, runs, limit, again: made.map((p) => p.id), againUsd, needsConfirm: usd > limit || againUsd > 0, summary,
   };
 }
 
-/** Spend gate, checked by the runner BEFORE any call: above the limit only with a covering approval. */
-export function boardRunAllowed(quote: Pick<BoardQuote, 'usd' | 'limit'>, approvedUsd?: number): boolean {
-  return quote.usd <= quote.limit || approvalCovers(approvedUsd, quote.usd);
+/**
+ * Spend gate, checked by the runner BEFORE any call: above the limit — or (R19 FIX SPEND Q1) a re-run of a board
+ * already made — only with a covering approval (the confirmed price).
+ */
+export function boardRunAllowed(quote: Pick<BoardQuote, 'usd' | 'limit'> & { againUsd?: number }, approvedUsd?: number): boolean {
+  const asks = quote.usd > quote.limit || (quote.againUsd ?? 0) > 0;
+  return !asks || approvalCovers(approvedUsd, quote.usd);
 }
 
 /** Output file stem: "mara-voss-turnaround-left". */
@@ -372,7 +384,11 @@ export interface BoardRunResult { added: number; calls: number; perBoard: Partia
 export async function runBoardPlans(plans: BoardPlan[], deps: BoardRunDeps, approvedUsd?: number): Promise<BoardRunResult> {
   const quote = quoteBoards(plans, deps.limit ?? BOARD_CONFIRM_ABOVE);
   const result: BoardRunResult = { added: 0, calls: 0, perBoard: {} };
-  if (!boardRunAllowed(quote, approvedUsd)) return { ...result, refused: `${quote.summary} is above the ${formatBoardUsd(quote.limit)} limit — confirm the price first.` };
+  if (!boardRunAllowed(quote, approvedUsd)) {
+    return { ...result, refused: quote.usd > quote.limit
+      ? `${quote.summary} is above the ${formatBoardUsd(quote.limit)} limit — confirm the price first.`
+      : `${quote.summary}: already made — running it again pays again. Confirm it first (Run this board asks).` };
+  }
   if (!deps.apiKey) return { ...result, refused: 'Add a Google API key in Settings first.' };
   const run = plans.filter((p) => quote.boards.includes(p.id));
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(deps.projectId ? { 'x-ars-project': encodeURIComponent(deps.projectId) } : {}) };

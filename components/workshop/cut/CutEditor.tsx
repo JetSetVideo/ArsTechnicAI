@@ -13,15 +13,15 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, ChevronRight, Circle, Grid3x3, Lasso, Magnet, MousePointer2, Slash, Square, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Circle, Grid3x3, Lasso, Magnet, MousePointer2, Redo2, Slash, Square, Undo2, X } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import type { CutMark, CutShape, Pt, Size } from '@/lib/cut/types';
 import { cutFacts, cutPlan, piecesOf, specFromParams, isShape } from '@/lib/cut/plan';
 import { linePx } from '@/lib/cut/geometry';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import {
-  CUT_TOOLS, SNAP_PX, borderToBorder, boxFromDrag, boxOfPts, closesAt, constrainAngle, cycleSelection, dragHandle, escapeStep,
-  freehandPts, gestureLabel, makeFreehand, makeGrid, makeLine, makeShape, markName, moveMark, nudge, pickMark, shapeBox,
+  CUT_TOOLS, SNAP_PX, borderToBorder, boxFromDrag, boxOfPts, closesAt, closesOnRelease, constrainAngle, cycleSelection, dragHandle,
+  edgeBandAt, edgeLineAxis, escapeStep, fieldUndo, freehandPts, levelPlumb, gestureLabel, makeFreehand, makeGrid, makeLine, makeShape, markName, moveMark, nudge, pickMark, shapeBox,
   snapBoxShift, snapPoint, snapTargets, thinPts, toolForKey, tooSmall, type CutTool, type Handle, type SnapTargets,
 } from './editorRules';
 import { cardWord, commitCuts, liveMarks } from './cutCommit';
@@ -31,11 +31,11 @@ import type { CutSource } from './cutSources';
 import styles from './Cut.module.css';
 
 type Draft =
-  | { kind: 'line'; a: Pt; b: Pt; band?: 'h' | 'v' }
+  | { kind: 'line'; a: Pt; b: Pt; band?: 'h' | 'v'; edge?: 'lr' | 'tb' | 'corner' }
   | { kind: 'shape'; start: Pt; cur: Pt; shift: boolean; alt: boolean }
-  | { kind: 'free'; pts: Pt[]; pressing: boolean; fluid: boolean; downAt: Pt; hover?: Pt }
+  | { kind: 'free'; pts: Pt[]; pressing: boolean; fluid: boolean; downAt: Pt; hover?: Pt; fresh: boolean }
   | { kind: 'move'; ids: string[]; start: Pt; dx: number; dy: number; moved: boolean }
-  | { kind: 'handle'; id: string; h: Handle; p: Pt; shift: boolean };
+  | { kind: 'handle'; id: string; h: Handle; p: Pt; shift: boolean; level: boolean };
 
 type Glow = { x?: number; y?: number; pt?: Pt } | null;
 
@@ -43,7 +43,7 @@ type Glow = { x?: number; y?: number; pt?: Pt } | null;
 let SNAP_ON = true;
 let SHAPE_KIND: 'rect' | 'ellipse' = 'rect';
 
-const EDGE_BAND = 12; // screen px: a line drag starting this close to a border = straight across (guide habit)
+const EDGE_BAND = 12; // screen px: a line drag starting this close to a border = straight across the way it is dragged (ADV-08)
 
 const TOOL_ICON: Record<CutTool, React.ReactNode> = {
   select: <MousePointer2 size={16} aria-hidden />, line: <Slash size={16} aria-hidden />, grid: <Grid3x3 size={16} aria-hidden />,
@@ -64,6 +64,9 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
   const wrapRef = useRef<HTMLDivElement>(null);
   const live = usePipelineStore((st) => st.nodes.find((n) => n.id === node.id)) ?? node;
   const undoLabel = usePipelineStore((st) => st.undoLabel);
+  const undoDepth = usePipelineStore((st) => st.undoDepth);
+  const redoDepth = usePipelineStore((st) => st.redoDepth);
+  const redoLabel = usePipelineStore((st) => st.redoLabel);
   const spec = useMemo(() => specFromParams(live.params), [live.params]);
   const marks = spec.marks;
   const src = sources[Math.min(index, Math.max(0, sources.length - 1))];
@@ -147,7 +150,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
     const raw = pt(e);
     const handle = (e.target as HTMLElement).closest<HTMLElement>('[data-cut-handle]');
     if (handle) {
-      setDraft({ kind: 'handle', id: handle.dataset.cutHandleFor!, h: handle.dataset.cutHandle as Handle, p: raw, shift: e.shiftKey });
+      setDraft({ kind: 'handle', id: handle.dataset.cutHandleFor!, h: handle.dataset.cutHandle as Handle, p: raw, shift: e.shiftKey, level: snap && !e.metaKey });
       return;
     }
     if (tool === 'select') {
@@ -160,9 +163,10 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
     }
     if (tool === 'line') {
       const sx = raw.x * k; const sy = raw.y * k;
-      const band = sy <= EDGE_BAND || sy >= stageH - EDGE_BAND ? 'h' : sx <= EDGE_BAND || sx >= stageW - EDGE_BAND ? 'v' : undefined;
+      const edge = edgeBandAt(sx, sy, stageW, stageH, EDGE_BAND) ?? undefined;
+      const band = edge === 'lr' ? 'h' : edge === 'tb' ? 'v' : undefined;
       const a = snapIt(raw, e);
-      setDraft({ kind: 'line', a, b: a, band });
+      setDraft({ kind: 'line', a, b: a, band, edge });
       return;
     }
     if (tool === 'shape') {
@@ -175,10 +179,10 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
       if (d?.kind === 'free') {
         if (closesAt(d.pts, raw, 12 / k)) { finishFreehand(d.pts); return; }
         const p = snapIt(raw, e);
-        setDraft({ ...d, pts: [...d.pts, p], pressing: true, fluid: false, downAt: raw });
+        setDraft({ ...d, pts: [...d.pts, p], pressing: true, fluid: false, downAt: raw, fresh: false });
       } else {
         const p = snapIt(raw, e);
-        setDraft({ kind: 'free', pts: [p], pressing: true, fluid: false, downAt: raw });
+        setDraft({ kind: 'free', pts: [p], pressing: true, fluid: false, downAt: raw, fresh: true });
       }
     }
   };
@@ -190,10 +194,21 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
     if (!d) return;
     if (d.kind === 'line') {
       let b: Pt;
-      if (d.band === 'h') b = { x: raw.x, y: snapIt({ x: d.a.x, y: raw.y }, e).y };
-      else if (d.band === 'v') b = { x: snapIt({ x: raw.x, y: d.a.y }, e).x, y: raw.y };
-      else b = e.shiftKey ? constrainAngle(d.a, raw) : snapIt(raw, e);
-      setDraft({ ...d, b });
+      // ADV-08: a corner start goes the way the drag goes (decided once it has moved 4 screen px).
+      const band = d.edge === 'corner' ? (Math.hypot(raw.x - d.a.x, raw.y - d.a.y) * k >= 4 ? edgeLineAxis(d.a, raw, 'corner') ?? undefined : undefined) : d.band;
+      if (band === 'h') b = { x: raw.x, y: snapIt({ x: d.a.x, y: raw.y }, e).y };
+      else if (band === 'v') b = { x: snapIt({ x: raw.x, y: d.a.y }, e).x, y: raw.y };
+      else if (e.shiftKey) b = constrainAngle(d.a, raw);
+      else {
+        b = snapIt(raw, e);
+        // ADV-07: within 1° of level / plumb = exactly level / plumb (snap on, ⌘ skips it); the glow shows it.
+        if (snap && !e.metaKey) {
+          const lp = levelPlumb(d.a, b);
+          b = lp.b;
+          if (lp.lock) setGlow(lp.lock === 'h' ? { y: d.a.y } : { x: d.a.x });
+        }
+      }
+      setDraft({ ...d, b, band });
     } else if (d.kind === 'shape') {
       setDraft({ ...d, cur: snapIt(raw, e), shift: e.shiftKey, alt: e.altKey });
     } else if (d.kind === 'free') {
@@ -216,7 +231,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
       const moved = d.moved || Math.hypot(dx, dy) * k >= 2;
       setDraft({ ...d, dx, dy, moved });
     } else if (d.kind === 'handle') {
-      setDraft({ ...d, p: snapIt(raw, e, [d.id]), shift: e.shiftKey });
+      setDraft({ ...d, p: snapIt(raw, e, [d.id]), shift: e.shiftKey, level: snap && !e.metaKey });
     }
   };
 
@@ -226,7 +241,14 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
     targetsRef.current = null;
     if (!d || !size) { setDraft(null); return; }
     if (d.kind === 'free') {
-      if (d.fluid && d.pts.length >= 3 && closesAt(d.pts, d.pts[d.pts.length - 1], 12 / k)) { finishFreehand(d.pts.slice(0, -1)); return; }
+      // ADV-11: one fluid drag closes on release (lasso habit); after click corners it closes when it ends on the start dot.
+      const nearStart = closesAt(d.pts, d.pts[d.pts.length - 1], 12 / k);
+      const bx = boxOfPts(d.pts);
+      const big = bx.w * k >= 8 && bx.h * k >= 8;
+      if (closesOnRelease({ fluid: d.fluid, points: d.pts.length, startedFresh: d.fresh && big, nearStart })) {
+        finishFreehand(nearStart && d.pts.length > 3 ? d.pts.slice(0, -1) : d.pts);
+        return;
+      }
       setDraft({ ...d, pressing: false, fluid: false });
       return;
     }
@@ -252,9 +274,23 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
       const cur = liveMarks(node.id);
       const m = cur.find((x) => x.id === d.id);
       if (!m) return;
-      const nm = dragHandle(m, d.h, d.p, size, d.shift);
+      const nm = dragHandle(m, d.h, d.p, size, d.shift, d.level);
       commitCuts(node.id, cur.map((x) => (x.id === m.id ? nm : x)), gestureLabel(m.kind === 'line' ? 'angle' : 'resize', markName(m, cur), card));
     }
+  };
+
+  // Q8 / ADV-02: mouse Undo / Redo beside the tools = the workshop history (same labelled steps as ⌘Z / ⇧⌘Z).
+  const undoStep = () => {
+    if (draftRef.current?.kind === 'free') { setDraft(null); return; } // an open outline is dropped first (nothing saved yet)
+    if (usePipelineStore.getState().undoDepth > 0) usePipelineStore.getState().undo();
+  };
+  const redoStep = () => { if (usePipelineStore.getState().redoDepth > 0) usePipelineStore.getState().redo(); };
+
+  // ⌘Z in the grid's rows / columns fields: field text only (they apply on Add grid) — never the browser's text history.
+  const gridFieldKeys = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applyGrid(); return; }
+    const r = fieldUndo({ z: e.key.toLowerCase() === 'z', shift: e.shiftKey, mod: e.metaKey || e.ctrlKey }, '', '', null);
+    if (r.act !== 'none') { e.preventDefault(); e.stopPropagation(); }
   };
 
   const applyGrid = () => {
@@ -267,7 +303,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
     const d = draft;
     if (!size || !d) return marks;
     if (d.kind === 'move' && d.moved) return marks.map((m) => (d.ids.includes(m.id) ? moveMark(m, d.dx, d.dy, size) : m));
-    if (d.kind === 'handle') return marks.map((m) => (m.id === d.id ? dragHandle(m, d.h, d.p, size, d.shift) : m));
+    if (d.kind === 'handle') return marks.map((m) => (m.id === d.id ? dragHandle(m, d.h, d.p, size, d.shift, d.level) : m));
     return marks;
   }, [marks, draft, size]);
 
@@ -277,6 +313,8 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
   const closeRef = useRef(onClose); closeRef.current = onClose;
   const applyGridRef = useRef(applyGrid); applyGridRef.current = applyGrid;
   const finishRef = useRef(finishFreehand); finishRef.current = finishFreehand;
+  const undoRef = useRef(undoStep); undoRef.current = undoStep;
+  const redoRef = useRef(redoStep); redoRef.current = redoStep;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = root.current; if (!el) return;
@@ -300,7 +338,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
       if (typing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         stop();
-        if (e.shiftKey) usePipelineStore.getState().redo(); else usePipelineStore.getState().undo();
+        if (e.shiftKey) redoRef.current(); else undoRef.current();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) { if (!inside) e.stopPropagation(); return; }
@@ -411,6 +449,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
 
   const helpFor = CUT_TOOLS.find((t) => t.id === tool)!;
   const freeDraft = draft?.kind === 'free' ? draft : null;
+  const freeDraftOpen = !!freeDraft;
   const title = !node.title || node.title === 'Cut' ? 'Cut' : `Cut · ${node.title}`;
 
   return createPortal(
@@ -419,7 +458,7 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
         <header className={styles.head}>
           <h2 className={styles.title}>{title}</h2>
           <span className={styles.headNote} aria-live="polite" data-cut-undo-label>
-            {toast ?? (undoLabel ? `Last step: ${undoLabel} · ⌘Z undoes` : 'Changes save as you go · ⌘Z undoes')}
+            {toast ?? (undoLabel ? `Last step: ${undoLabel}` : 'Changes save as you go · Undo (⌘Z) on the left')}
           </span>
           {sources.length > 1 && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} data-cut-source-picker>
@@ -459,6 +498,19 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
               aria-label={`Snap ${snap ? 'on' : 'off'}`} title={`Snap to borders, centre lines and other cuts: ${snap ? 'on' : 'off'} (hold ⌘ while dragging to skip it)`}>
               <Magnet size={16} aria-hidden /><span>Snap</span>
             </button>
+            <div className={styles.railSep} />
+            <button type="button" className={styles.tool} data-cut-undo aria-disabled={!undoDepth && !freeDraftOpen}
+              aria-label={undoDepth ? `Undo: ${undoLabel ?? 'last step'} (⌘Z)` : 'Undo — nothing to undo yet'}
+              title={freeDraftOpen ? 'Drop the outline you are drawing (⌘Z)' : undoDepth ? `Undo: ${undoLabel ?? 'last step'} (⌘Z)` : 'Nothing to undo yet'}
+              onClick={undoStep}>
+              <Undo2 size={16} aria-hidden /><span>Undo</span>
+            </button>
+            <button type="button" className={styles.tool} data-cut-redo aria-disabled={!redoDepth}
+              aria-label={redoDepth ? `Redo: ${redoLabel ?? 'next step'} (⇧⌘Z)` : 'Redo — nothing to redo'}
+              title={redoDepth ? `Redo: ${redoLabel ?? 'next step'} (⇧⌘Z)` : 'Nothing to redo'}
+              onClick={redoStep}>
+              <Redo2 size={16} aria-hidden /><span>Redo</span>
+            </button>
           </div>
           <div className={styles.main}>
             <p className={styles.hint} data-cut-hint>
@@ -469,11 +521,11 @@ export function CutEditor({ node, sources, index, onIndex, onClose }: CutEditorP
                 <div className={styles.gridPop} data-cut-grid-pop role="group" aria-label="Grid">
                   <label className={styles.stepper}>Rows <input type="number" min={1} max={12} value={grid.rows} data-cut-grid-rows
                     onChange={(e) => setGrid((g) => ({ ...g, rows: Math.max(1, Math.min(12, Number(e.target.value) || 1)) }))}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applyGrid(); } }} /></label>
+                    onKeyDown={gridFieldKeys} /></label>
                   <span>×</span>
                   <label className={styles.stepper}>Columns <input type="number" min={1} max={12} value={grid.cols} data-cut-grid-cols
                     onChange={(e) => setGrid((g) => ({ ...g, cols: Math.max(1, Math.min(12, Number(e.target.value) || 1)) }))}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applyGrid(); } }} /></label>
+                    onKeyDown={gridFieldKeys} /></label>
                   <button type="button" className="tbtn" onClick={applyGrid} data-cut-grid-apply style={{ minHeight: 26 }}>Add grid</button>
                   <span className={styles.muted}>= {grid.rows * grid.cols} pieces</span>
                 </div>

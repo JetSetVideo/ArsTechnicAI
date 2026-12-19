@@ -322,6 +322,11 @@ export interface PipelineNode {
    * downstream AI node runs once per picture (batch), one new version each.
    */
   outputAll?: boolean;
+  /**
+   * R19 FIX integrate (P-CUT-1): a Cut card's saved pieces past its 256 kept versions (compact copies, newest first).
+   * `carriedVariants` (lib/cut/pieceList.ts) hands them on with the kept versions.
+   */
+  pieceList?: NodeVariant[];
   /** Workflow plate this node was dropped in. Nodes that share an id draw one colored group. */
   clusterId?: string;
   /** Name painted on that plate, such as "Remove background". */

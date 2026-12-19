@@ -19,6 +19,7 @@ import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { portPicture } from '@/lib/pipeline/nodePorts';
 import { wireText } from '@/lib/pipeline/promptVars';
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
+import { carriedVariants } from '@/lib/cut/pieceList';
 
 export interface Nb3RunnerDeps {
   call: typeof callNb3;
@@ -203,9 +204,9 @@ export function nb3Items(node: PipelineNode, nodes: PipelineNode[], edges: Pipel
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const def = PIPELINE_NODE_DEFS[node.type];
   const batchSrc = def && BATCHABLE.has(def.execution)
-    ? incoming.map((e) => byId.get(e.from)).find((n): n is PipelineNode => !!n && !!n.outputAll && n.variants.filter((v) => v.image).length > 1)
+    ? incoming.map((e) => byId.get(e.from)).find((n): n is PipelineNode => !!n && !!n.outputAll && carriedVariants(n).filter((v) => v.image).length > 1)
     : undefined;
-  const picks: (string | undefined)[] = batchSrc ? batchSrc.variants.filter((v) => v.image).map((v) => v.id) : [undefined];
+  const picks: (string | undefined)[] = batchSrc ? carriedVariants(batchSrc).filter((v) => v.image).map((v) => v.id) : [undefined];
   const seen = new Map<string, number>();
   const shots: Nb3CardItems['shots'] = [];
   const items: Nb3Item[] = [];
@@ -215,9 +216,9 @@ export function nb3Items(node: PipelineNode, nodes: PipelineNode[], edges: Pipel
     for (const e of incoming) {
       const src = byId.get(e.from);
       if (!src) continue;
-      const v = (pick && batchSrc && src.id === batchSrc.id ? src.variants.find((x) => x.id === pick) : undefined) ?? activeOf(src);
+      const v = (pick && batchSrc && src.id === batchSrc.id ? carriedVariants(src).find((x) => x.id === pick) : undefined) ?? activeOf(src);
       const carriesAll = PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || !!src.outputAll;
-      inputs.push({ edge: e, port: e.toPort, type: e.type, source: src, variant: v, variants: carriesAll && !(pick && batchSrc && src.id === batchSrc.id) ? src.variants : v ? [v] : [] });
+      inputs.push({ edge: e, port: e.toPort, type: e.type, source: src, variant: v, variants: carriesAll && !(pick && batchSrc && src.id === batchSrc.id) ? carriedVariants(src) : v ? [v] : [] });
       const wired = wireText(src, v, nodes, edges);
       if (wired) texts[e.toPort] = (texts[e.toPort] ? `${texts[e.toPort]}\n` : '') + wired;
     }

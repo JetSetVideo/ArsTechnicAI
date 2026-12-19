@@ -327,7 +327,7 @@ export const FrameEditor: React.FC<{ node: PipelineNode; found: ExpandSourcesSta
               ? (layout.coverage.covered ? 'Your picture fills the frame — nothing new to make, no model call.' : `New area: ${sides.join(', ') || 'none'} (hatched) · made by the model`)
               : mode === 'scale' ? 'Same shape, new size — no model, free.'
                 : layout.fit === 'fit' && !layout.coverage.covered ? 'Bands fill the empty sides — no model, free.'
-                  : 'The dimmed part is cut — no model, free.'}
+                  : 'The dimmed part is trimmed away — no model, free.'}
             {layout.enlarge < 0.95 && mode === 'extend' && <div className={styles.cropNote}>Your picture is shrunk to {Math.round(layout.enlarge * 100)} % — it will lose detail.</div>}
             {layout.enlarge > 1.5 && mode !== 'extend' && <div className={styles.cropNote}>Enlarged ×{Math.round(layout.enlarge * 10) / 10} — it will look soft.</div>}
           </div>

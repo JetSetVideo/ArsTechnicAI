@@ -81,7 +81,7 @@ describe('R18 FACE — planned frame (I9)', () => {
     const f = plannedFrame({ fit: 'crop', ratio: '16:9', outputSize: '2K' }, { w: 1200, h: 900 })!;
     expect(f.area).toBe('cut');
     expect(f.view.h).toBeGreaterThan(f.frame.h); // the whole picture stays visible on the card
-    expect(frameNote(f)).toMatch(/% cut away$/);
+    expect(frameNote(f)).toMatch(/% trimmed$/); // R19 FIX WORDS P3: cut → trimmed
   });
   it('Fit (keep all) adds bands; Scale of the same shape changes nothing visible', () => {
     expect(plannedFrame({ fit: 'fit', ratio: '16:9', outputSize: '2K' }, { w: 900, h: 1200 })!.area).toBe('bands');

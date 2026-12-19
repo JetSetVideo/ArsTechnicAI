@@ -64,3 +64,8 @@
   gap: 6px;
   margin-top: 4px;
 }
+
+/* R19 FIX Q9 (ADV-12): Light Room shows a disabled “Run this card” with its reason (like the other tools); the panel's
+   own muted reason line under it steps aside so the reason is said once. */
+.runOffShown [data-light-room-panel] [data-relight] { display: none; }
+.runOff, .runOff:hover { opacity: 0.6; cursor: not-allowed; box-shadow: none; transform: none; }

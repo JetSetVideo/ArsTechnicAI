@@ -42,6 +42,7 @@ import {
 import { checkSaveFolder } from '@/lib/files/saveFolder';
 import { CHARACTER_TYPE, characterName, characterRefs, characterVersion, isCharacterVersion } from '@/lib/pipeline/characterRefs';
 import { STYLE_DNA_TYPE, bibleFor, hasStoredBible, negativeText, refCap, styleFromNode, styleRefsOf } from '@/lib/bible';
+import { carriedVariants } from '@/lib/cut/pieceList';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
@@ -957,7 +958,7 @@ export function runInputsFromGraph(nodeId: string, nodes: PipelineNode[], edges:
     const carriesAll = PIPELINE_NODE_DEFS[src.type]?.execution === 'import' || !!src.outputAll;
     out.push({
       edge: e, port: e.toPort, type: findPort(src, e.fromPort, 'out')?.type ?? e.type, source: src,
-      variant: v, variants: carriesAll ? src.variants : v ? [v] : [],
+      variant: v, variants: carriesAll ? carriedVariants(src) : v ? [v] : [],
     });
   }
   return out;

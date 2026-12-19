@@ -1,7 +1,9 @@
 import { isSafeId, resolveInside } from '@/lib/security/safePath';
 import { withPrincipal } from '@/lib/auth/requestAuth';
 import { readJsonSafe } from '@/lib/storage/readJsonSafe';
+import { revFromHead } from '@/lib/pipeline/tabLock';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import fs from 'fs/promises';
 import path from 'path';
 
 const DATA_DIR = path.join(process.cwd(), '.ars-data');
@@ -19,6 +21,24 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   try {
     const result: Record<string, unknown> = {};
+
+    // R19 FIX SPEND (Q2): the draft's revision only (its first bytes) — a tab that opened from its browser cache asks
+    // whether another tab / window saved a newer draft since.
+    if (req.query.rev === '1') {
+      if (typeof projectId !== 'string' || !projectId) {
+        return res.status(400).json({ error: 'projectId is required' });
+      }
+      let rev = 0;
+      try {
+        const fh = await fs.open(resolveInside(DATA_DIR, `pipeline-${projectId}-draft.json`), 'r');
+        try {
+          const buf = Buffer.alloc(48);
+          const { bytesRead } = await fh.read(buf, 0, 48, 0);
+          rev = revFromHead(buf.subarray(0, bytesRead).toString('utf-8'));
+        } finally { await fh.close().catch(() => {}); }
+      } catch { rev = 0; }
+      return res.status(200).json({ rev });
+    }
 
     // Names only. The draft itself can be many megabytes of picture data, and the
     // home page only needs to know the project exists.

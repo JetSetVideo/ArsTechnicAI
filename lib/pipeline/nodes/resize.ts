@@ -14,7 +14,7 @@ const pick = <T extends { value: string; label: string }>(list: readonly T[]) =>
 export const resizeNodeDefs: NodeDefBuilder = (kit) => ({
   'image-expand': {
     type: 'image-expand', stage: 'visual',
-    title: 'Resize', subtitle: 'Reframe, extend and set output size · saves a new version', icon: 'proportions',
+    title: 'Resize', subtitle: 'Crop to a format, reframe, extend or set the size · one picture each', icon: 'proportions',
     execution: 'expand',
     tags: ['expand', 'outpaint', 'extend', 'uncrop', 'resize', 'reframe', 'upscale', 'crop', 'batch', 'folder'],
     inputs: [

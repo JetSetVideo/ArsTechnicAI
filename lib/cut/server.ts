@@ -11,11 +11,17 @@
 // pixels that are really left (or placed back at full size for "in place"). A background colour flattens it.
 import sharp from 'sharp';
 import fs from 'fs/promises';
+import path from 'path';
 import { generatedPath, isGeneratedName } from '@/lib/storage/generatedFiles';
-import { checkSaveTarget, saveOutput, SaveOutputError, type SaveOutputResult, type SaveTo } from '@/lib/files/saveOutput';
+import {
+  checkSaveTarget, rememberSavedFile, resolveOutputFolder, saveOutput, SaveOutputError, type SaveOutputResult, type SaveTo,
+} from '@/lib/files/saveOutput';
+import { hasVersionToken, libraryStem, outputFormat } from '@/lib/files/outputName';
+import { sanitizeStem } from '@/lib/expand/geometry';
+import { cleanProjectId, ownerSidecarName, parseOwnerRecord } from '@/lib/storage/reconcileRules';
 import type { Box, CutPiece, CutShape, CutSpec, Pt, Size } from './types';
-import { CUT_VARIANT_CAP } from './types';
-import { piecesOf, pieceStem, specFromParams } from './plan';
+import { CUT_PIECES_MAX } from './types';
+import { piecesOf, pieceStem, specFromParams, tooManyPieces } from './plan';
 import { shapeBoxPx, shortSide } from './geometry';
 
 export const CUT_MAX_PIXELS = 80_000_000;
@@ -32,6 +38,11 @@ export interface CutRunRequest {
   params: Record<string, unknown>;
   /** Only these piece numbers (1-based) — the runner leaves out pieces already made. Absent = all. */
   pieces?: number[];
+  /**
+   * R19 FIX Q6: file names to use first, by piece number (the file a kept version still names — a deleted piece file
+   * is made again under its own name). Honoured only when it is this piece's name (or a `-n`/`_n` variant of it).
+   */
+  names?: Record<string, string>;
   node?: string;
   nameTemplate?: string;
   saveTo?: SaveTo;
@@ -57,6 +68,8 @@ export interface CutRunPiece {
   width?: number;
   height?: number;
   bytes: number;
+  /** R19 FIX Q6: an identical file already saved for this project was used — nothing written. */
+  reused?: boolean;
 }
 
 export interface CutRunResult {
@@ -111,7 +124,8 @@ export function shapeSvg(shape: CutShape, size: Size, fill: string): string {
   if (shape.kind === 'ellipse') return `<ellipse cx="${f(b.x + b.w / 2)}" cy="${f(b.y + b.h / 2)}" rx="${f(b.w / 2)}" ry="${f(b.h / 2)}" fill="${fill}"/>`;
   const s = shortSide(size); const cx = shape.cx * size.w; const cy = shape.cy * size.h;
   const pts = (shape.points ?? []).map((p) => ({ x: cx + p.x * s, y: cy + p.y * s }));
-  return `<path d="${pathOf(pts)}" fill="${fill}" fill-rule="evenodd"/>`;
+  // R19 FIX Q6 (BRK-05): non-zero, like the plan's area — a self-crossing outline (figure-8) keeps every lobe.
+  return `<path d="${pathOf(pts)}" fill="${fill}" fill-rule="nonzero"/>`;
 }
 
 /**
@@ -203,6 +217,67 @@ export function checkCutTarget(req: Pick<CutRunRequest, 'saveTo' | 'folder' | 's
 
 export interface CutDeps { save?: typeof saveOutput }
 
+// ── names: `-2`, never `_2`; an identical file of the same project is reused (R19 FIX Q6 / Q7, BRK-04/07, ADV-05) ──
+
+/** The bytes saveOutput writes for this piece (same encoder settings as lib/files/saveOutput.ts `encode`). */
+async function savedBytes(png: Buffer, spec: CutSpec): Promise<Buffer> {
+  const fmt = outputFormat(spec.format);
+  const q = Math.max(60, Math.min(100, Math.round(Number.isFinite(spec.quality) ? spec.quality : 92)));
+  let img = sharp(png, { limitInputPixels: 120_000_000 }).rotate();
+  if (fmt === 'jpg') img = img.flatten({ background: '#ffffff' }).jpeg({ quality: q, mozjpeg: true });
+  else if (fmt === 'png') img = img.png({ compressionLevel: 6 });
+  else img = img.webp({ lossless: true });
+  return img.toBuffer();
+}
+
+async function ownerOfFile(folder: string, name: string): Promise<string | null> {
+  try { return cleanProjectId(parseOwnerRecord(await fs.readFile(path.join(folder, ownerSidecarName(name)), 'utf8'))?.projectId) ?? null; } catch { return null; }
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Where one piece goes: the first of `stem`, `stem-2`, `stem-3`… that is free (→ write it) or holds the SAME bytes for
+ * the same owner (→ reuse it, nothing written). A name of another project / other bytes is skipped, so a collision
+ * reads `_cut_01-2`, never `_cut_01_4` ("piece 1 of 4"). `prefer` (a kept version's own file name) is tried first.
+ */
+async function placePiece(o: {
+  folder: string; library: boolean; stem: string; ext: string; projectId: string | null; prefer?: string;
+  bytes: () => Promise<Buffer>;
+}): Promise<{ write: string } | { reuse: string }> {
+  const own = new RegExp(`^${escapeRe(o.stem)}(?:[-_]\\d+)?\\.${escapeRe(o.ext)}$`);
+  const names = [
+    ...(o.prefer && own.test(o.prefer) ? [o.prefer] : []),
+    ...Array.from({ length: 999 }, (_, i) => `${i ? `${o.stem}-${i + 1}` : o.stem}.${o.ext}`),
+  ];
+  for (const name of names) {
+    let size: number;
+    try { const st = await fs.stat(path.join(o.folder, name)); if (!st.isFile()) continue; size = st.size; } catch {
+      return { write: name.slice(0, -(o.ext.length + 1)) };
+    }
+    if (o.library && (await ownerOfFile(o.folder, name)) !== o.projectId) continue;
+    const want = await o.bytes();
+    if (size !== want.length) continue;
+    if ((await fs.readFile(path.join(o.folder, name))).equals(want)) return { reuse: name };
+  }
+  return { write: o.stem };
+}
+
+async function reusedResult(folder: string, name: string, library: boolean, bytes: Buffer): Promise<SaveOutputResult> {
+  const outputPath = path.join(folder, name);
+  const meta = await sharp(bytes).metadata();
+  let thumb: string | undefined;
+  if (!library) {
+    await rememberSavedFile(outputPath);
+    const t = await sharp(bytes).resize(640, 640, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
+    thumb = `data:image/jpeg;base64,${t.toString('base64')}`;
+  }
+  return {
+    outputPath, fileName: name, folder, url: library ? `/generated/${encodeURIComponent(name)}` : undefined,
+    thumb, width: meta.width, height: meta.height, bytes: bytes.length, library,
+  };
+}
+
 export async function runCut(req: CutRunRequest, deps: CutDeps = {}): Promise<CutRunResult> {
   const save = deps.save ?? saveOutput;
   if (!req || typeof req !== 'object' || !req.source) throw new CutError('source is required');
@@ -214,34 +289,56 @@ export async function runCut(req: CutRunRequest, deps: CutDeps = {}): Promise<Cu
   const { data, size } = await decodeRgba(await sourceBytes(req.source));
   const plan = piecesOf(spec, size);
   const of = plan.pieces.length;
+  // R19 FIX Q5 (BRK-03): refused, never cut off — the old `slice(0, 1024)` saved 1024 and called the picture done.
+  if (of > CUT_PIECES_MAX) throw new CutError(`${tooManyPieces(of).replace(/^t/, 'T')} — remove some cuts`);
   if (req.dryRun) {
     return { width: size.w, height: size.h, of, pieces: [], empty: [], planned: plan.pieces.map((p) => ({ piece: p.piece, of: p.of, box: p.box, shape: p.shape, masked: p.masked })) };
   }
   const want = Array.isArray(req.pieces) ? new Set(req.pieces.filter((n) => Number.isInteger(n))) : null;
-  const todo = plan.pieces.filter((p) => !want || want.has(p.piece)).slice(0, CUT_VARIANT_CAP * 4);
+  const todo = plan.pieces.filter((p) => !want || want.has(p.piece));
   const out: CutRunPiece[] = [];
   const empty: number[] = [];
+  let where: { folder: string; library: boolean } | null = null;
+  try { where = resolveOutputFolder({ saveTo, folder: req.folder, subfolder: req.subfolder, originPath: req.source.originPath }); } catch { where = null; }
+  const ext = outputFormat(spec.format);
+  const projectId = cleanProjectId(req.projectId);
   for (const piece of todo) {
     const r = await renderPiece(data, size, piece, spec);
     if (!r) { empty.push(piece.piece); continue; }
     const png = await encodePiece(r.data, r.box, size, spec);
+    const rawStem = pieceStem(req.nameTemplate, { name: req.source.name ?? 'picture', node: req.node, piece: piece.piece, of });
     let saved: SaveOutputResult;
+    let reused = false;
     try {
-      saved = await save({
-        kind: 'image', data: `data:image/png;base64,${png.toString('base64')}`,
-        stem: pieceStem(req.nameTemplate, { name: req.source.name ?? 'picture', node: req.node, piece: piece.piece, of }),
-        format: spec.format, quality: spec.quality, saveTo, folder: req.folder, subfolder: req.subfolder,
-        originPath: req.source.originPath, projectId: req.projectId,
-        // PNG pieces stay lossless; WebP of a cut is written lossless too (edges + transparency keep exact pixels).
-        lossless: true,
-      });
+      let stem = rawStem;
+      if (where && !hasVersionToken(rawStem) && save === saveOutput) {
+        const clean = where.library ? libraryStem(sanitizeStem(rawStem)) : sanitizeStem(rawStem);
+        let enc: Promise<Buffer> | null = null;
+        const prefer = typeof req.names?.[String(piece.piece)] === 'string' ? path.basename(req.names[String(piece.piece)]) : undefined;
+        const spot = await placePiece({ folder: where.folder, library: where.library, stem: clean, ext, projectId, prefer, bytes: () => (enc ??= savedBytes(png, spec)) });
+        if ('reuse' in spot) {
+          saved = await reusedResult(where.folder, spot.reuse, where.library, await enc!);
+          reused = true;
+        } else stem = spot.write;
+      }
+      if (!reused) {
+        saved = await save({
+          kind: 'image', data: `data:image/png;base64,${png.toString('base64')}`,
+          stem, format: spec.format, quality: spec.quality, saveTo, folder: req.folder, subfolder: req.subfolder,
+          originPath: req.source.originPath, projectId: req.projectId,
+          // PNG pieces stay lossless; WebP of a cut is written lossless too (edges + transparency keep exact pixels).
+          lossless: true,
+        });
+      }
     } catch (err) {
       if (err instanceof SaveOutputError) throw new CutError(`${err.message}${out.length ? ` — ${out.length} of ${todo.length} saved` : ''}`, err.status);
       throw err;
     }
+    const s = saved!;
     out.push({
-      piece: piece.piece, of, box: r.box, shape: piece.shape, fileName: saved.fileName, outputPath: saved.outputPath,
-      folder: saved.folder, url: saved.url, thumb: saved.thumb, library: saved.library, width: saved.width, height: saved.height, bytes: saved.bytes,
+      piece: piece.piece, of, box: r.box, shape: piece.shape, fileName: s.fileName, outputPath: s.outputPath,
+      folder: s.folder, url: s.url, thumb: s.thumb, library: s.library, width: s.width, height: s.height, bytes: s.bytes,
+      ...(reused ? { reused: true } : {}),
     });
   }
   return { width: size.w, height: size.h, of, pieces: out, empty };

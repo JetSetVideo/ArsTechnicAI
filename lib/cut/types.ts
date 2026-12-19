@@ -103,7 +103,7 @@ export interface CutPlan {
   /** Same piece count on every picture → that count, else null. */
   perPicture: number | null;
   empty: number;
-  /** Over the card's versions cap (256): the card shows the latest 256, all are saved. */
+  /** Over the card's versions cap (256): the card shows the latest 256; all are saved and go on (piece list). */
   overCap: boolean;
   /** Plain warnings, in order: JPG fill, empty pieces, 1-px differences, lines unused in one-picture mode… */
   warnings: string[];
@@ -120,6 +120,9 @@ export interface CutMeta {
   box: Box;
   shape: CutPiece['shape'];
   fit: CutFit;
+  /** R19 FIX Q7: which source picture of the run (1-based) and how many — strip "Picture 2 · piece 3 of 9". */
+  picture?: number;
+  pictures?: number;
 }
 
 /** One word of the card sentence (CUT-DESIGN §2). `field` = the panel field the chip opens; no field = plain text. */
@@ -136,4 +139,9 @@ export const CUT_TYPE = 'cut';
 /** Versions kept on a Cut card (Import keeps 300; every other card 24). Proposal for the store: SPEND lane. */
 export const CUT_VARIANT_CAP = 256;
 export const CUT_NAME_TEMPLATE = '{name}_cut_{piece}';
+/**
+ * R19 FIX Q5 (BRK-03): most pieces ONE picture may give. A plan above it is refused before anything runs (plan blocker,
+ * toolbar blocker, server 400) — never a silent cut-off.
+ */
+export const CUT_PIECES_MAX = 1024;
 export const GRID_MAX = 12;

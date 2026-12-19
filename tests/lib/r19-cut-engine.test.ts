@@ -191,7 +191,9 @@ describe('R19 CUT server — sharp pixels', () => {
     expect([info.width, info.height]).toEqual([100, 100]);
     expect([...out.subarray(0, 3)]).toEqual([0, 255, 0]);
   });
-  it('runCut: 3 × 3 grid → 9 PNG files with alpha in the project folder (owner sidecar); same names again → _2 (wx)', async () => {
+  // R19 FIX Q6/Q7: the same piece again for the same project REUSES its identical file (was: a `_2` copy, BRK-07);
+  // other bytes under a taken name get `-2` (never `_2`, which read as "piece 1 of 2", ADV-05).
+  it('runCut: 3 × 3 grid → 9 PNG files with alpha in the project folder (owner sidecar); same piece again → reused, no new file', async () => {
     const req: CutRunRequest = { source: { dataUrl: dataUrl(await solidPng(300, 300)), name: 'portrait.png' }, params: { cuts: [grid(3, 3)] }, projectId: 'p-r19-cut' };
     const r = await runCut(req);
     expect(r.pieces.map((p) => p.fileName)).toEqual(Array.from({ length: 9 }, (_, i) => `portrait_cut_0${i + 1}.png`));
@@ -200,7 +202,8 @@ describe('R19 CUT server — sharp pixels', () => {
     expect([first.w, first.h, first.ch]).toEqual([100, 100, 4]);
     expect((await fs.readdir(dir)).filter((f) => f.endsWith('.owner.json')).length).toBe(9);
     const again = await runCut({ ...req, pieces: [1] });
-    expect(again.pieces.map((p) => p.fileName)).toEqual(['portrait_cut_01_2.png']);
+    expect(again.pieces.map((p) => [p.fileName, p.reused])).toEqual([['portrait_cut_01.png', true]]);
+    expect((await fs.readdir(dir)).filter((f) => f.startsWith('portrait_cut_01')).length).toBe(1);
     // A circle keep → one round transparent PNG.
     const round = await runCut({ ...req, params: { cuts: [circle('c', 0.5, 0.5, 0.6)] } });
     const f = await alphaAt(path.join(dir, round.pieces[0].fileName));
@@ -249,7 +252,8 @@ describe('R19 CUT node + runner — free, no duplicate files', () => {
   const fakePost = (calls: CutRunRequest[]): CutPost => async (body) => {
     calls.push(body);
     const of = 9;
-    const nums = body.pieces ?? Array.from({ length: of }, (_, i) => i + 1);
+    // R19 FIX: the runner asks in chunks (1…48 before it knows the count); like the real server, answer only pieces ≤ of.
+    const nums = (body.pieces ?? Array.from({ length: of }, (_, i) => i + 1)).filter((p) => p >= 1 && p <= of);
     return { width: 300, height: 300, of, empty: [], pieces: nums.map((p) => ({ piece: p, of, box: { x: 0, y: 0, w: 100, h: 100 }, shape: 'grid' as const, fileName: `${body.source.name}_cut_0${p}.png`, outputPath: `/x/${p}`, folder: '/x', url: `/generated/${body.source.name}_cut_0${p}.png`, library: true, bytes: 1 })) };
   };
 

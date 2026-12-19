@@ -46,8 +46,41 @@ const TEXT_TASK: Record<string, string> = {
 const str = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * R19 FIX Q9 (ADV-06): what one item of a Subject set is called on the face — “piece” for a Cut card's pieces,
+ * else “picture”. `setWord` absent = the plan is not a set (or the caller does not know the source).
+ */
+export interface FaceContext { setWord?: string }
+
+/** The set source's word: Cut pieces read as pieces, every other set as pictures. Pure. */
+export function setWordFor(sourceType: string | undefined): string {
+  return sourceType === 'cut' ? 'piece' : 'picture';
+}
+
+/**
+ * R19 FIX Q9 (ADV-06): “9 pictures — one per piece” when a set feeds Subject (one paid run per item), so the card says
+ * what the toolbar prices. Null when nothing is batched over a set.
+ */
+export function setCountWord(plan: Pick<FacePlan, 'counts'>, setWord = 'picture'): { text: string; label: string } | null {
+  const sets = plan.counts?.sets ?? 0;
+  if (sets <= 1) return null;
+  const runs = Math.max(sets, plan.counts?.runs || sets);
+  const per = Math.max(1, Math.round(runs / sets));
+  const text = `${plural(runs, 'picture')} — ${per === 1 ? 'one' : per} per ${setWord}`;
+  return {
+    text,
+    label: `How many: ${text} (${plural(sets, setWord)} wired as Subject, one run each) — open the inputs to send them as references in one run instead`,
+  };
+}
+
+/** The card that sends the Subject set (the set item is each run's first picture), else undefined. Pure. */
+export function subjectSetSource(plan: { items?: readonly unknown[] }): string | undefined {
+  const it = plan.items?.[0] as { setIndex?: number; pictures?: { nodeId?: string }[] } | undefined;
+  return it && it.setIndex !== undefined ? it.pictures?.[0]?.nodeId : undefined;
+}
+
 /** Line 1: the verb clause with its option words. */
-export function faceSentence(plan: FacePlan, params: Record<string, unknown>): FaceWord[] {
+export function faceSentence(plan: FacePlan, params: Record<string, unknown>, ctx: FaceContext = {}): FaceWord[] {
   const count = Math.max(1, plan.counts?.count || Number(params.variantCount) || 1);
   if (plan.mode === 'text') {
     const preset = str(params.textPreset) || 'describe';
@@ -66,8 +99,11 @@ export function faceSentence(plan: FacePlan, params: Record<string, unknown>): F
   const shape = ratio === 'source' ? (hasPicture ? 'as the source shape' : 'square') : ratio;
   const size = str(params.imageSize) || '1K';
   const model = faceModelName(plan, params);
+  const set = setCountWord(plan, ctx.setWord);
   return [
-    { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many: ${plural(count, 'picture')} — change it` },
+    set
+      ? { lead: 'Make', text: set.text, field: 'inputs', label: set.label }
+      : { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many: ${plural(count, 'picture')} — change it` },
     { lead: '·', text: shape, field: 'aspectRatio', dim: ratio === 'source', label: `Shape: ${ratio === 'source' ? (hasPicture ? 'the same shape as the source picture' : 'square (no source picture yet)') : shape} — change it` },
     { lead: '·', text: size, field: 'imageSize', dim: !params.imageSize, label: `Size: ${size} — change it` },
     // R17 L2: the 4th word = the model (the face draws it as the ModelChip; the menu says what each model does).
@@ -112,7 +148,11 @@ export function facePrompt(plan: Pick<FacePlan, 'items' | 'blockers'>): FaceProm
   const items = plan.items ?? [];
   const full = str(items[0]?.prompt);
   if (!full.trim()) return null;
-  const runs = new Set(items.map((it) => str(it.prompt))).size;
+  // R19 FIX Q9 (ADV-06): a Subject set is counted by the sentence (“9 pictures — one per piece”); “+N more prompts”
+  // counts the prompts of ONE set item (lists), not the per-picture wording of every item.
+  const first = (items[0] as { setIndex?: number } | undefined)?.setIndex;
+  const same = first === undefined ? items : items.filter((it) => (it as { setIndex?: number }).setIndex === first);
+  const runs = new Set(same.map((it) => str(it.prompt))).size;
   return { head: promptHead(full), full, runs };
 }
 
@@ -209,8 +249,8 @@ export interface FaceModel {
   prompt?: FacePrompt | null;
 }
 
-export function faceModel(plan: FacePlan, params: Record<string, unknown>, waitsFor: readonly string[] = []): FaceModel {
-  return { words: faceSentence(plan, params), status: faceStatus(plan, waitsFor), output: outputLine(plan, params), prompt: facePrompt(plan) };
+export function faceModel(plan: FacePlan, params: Record<string, unknown>, waitsFor: readonly string[] = [], ctx: FaceContext = {}): FaceModel {
+  return { words: faceSentence(plan, params, ctx), status: faceStatus(plan, waitsFor), output: outputLine(plan, params), prompt: facePrompt(plan) };
 }
 
 // ── Word → field request (PANEL listens; DOM fallback in the face) ─────────────────────────────────────────

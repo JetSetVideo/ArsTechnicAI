@@ -805,7 +805,7 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
       )}
 
       {tab === 'params' && !importNode && hasOwnPanel(customPanel) && (
-        <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel?.replaceForm ? panelProps('params') : {})}>
+        <div className={styles.inspectorBody} data-node-panel={node.type} {...(customPanel.replaceForm ? panelProps('params') : {})}>
           {/* R14 FIX (ADVOCATE-07): one panel instance per card — a field never carries its draft into another card. */}
           <customPanel.Panel key={node.id} node={node} apiKey={apiKey} />
         </div>

@@ -122,8 +122,8 @@ describe('O10 / ADV-04 ADV-06 ADV-07 — crop vs extend at a glance; captions ou
     const cut = plannedFrame({ fit: 'crop', ratio: '1:1', outputSize: '2K' }, SRC);
     expect(frameLegend(ext)?.kind).toBe('new');
     expect(frameLegend(ext)?.text).toMatch(/^\d+ % new — made by the model$/);
-    expect(frameLegend(bands, { params: { fitColour: '#000000' } })?.text).toMatch(/^\d+ % black bands — nothing cut$/);
-    expect(frameLegend(cut)?.text).toMatch(/^\d+ % cut away$/);
+    expect(frameLegend(bands, { params: { fitColour: '#000000' } })?.text).toMatch(/^\d+ % black bands — nothing trimmed$/); // R19 FIX WORDS P3
+    expect(frameLegend(cut)?.text).toMatch(/^\d+ % trimmed$/);
     // the old note words stay (r18-face pins them)
     expect(frameNote(ext)).toMatch(/% new, made by the model$/);
   });
@@ -134,11 +134,11 @@ describe('O10 / ADV-04 ADV-06 ADV-07 — crop vs extend at a glance; captions ou
   });
   it('Fit to the source\'s own shape says it only enlarges (ADV-06)', () => {
     const f = plannedFrame({ fit: 'crop', ratio: '16:9', outputSize: '2K' }, SRC);
-    expect(frameLegend(f, { src: SRC })?.text).toBe('Same shape — nothing cut, only enlarged 1.5×');
+    expect(frameLegend(f, { src: SRC })?.text).toBe('Same shape — nothing trimmed, only enlarged 1.5×');
   });
   it('facts short form fits the card (ADV-05): size + the decisive words, ≤ 34 characters', () => {
     const cases: [Record<string, unknown>, RegExp][] = [
-      [{ fit: 'crop', ratio: '1:1', outputSize: '2K' }, /^2048 × 2048 · \d+ % cut$/],
+      [{ fit: 'crop', ratio: '1:1', outputSize: '2K' }, /^2048 × 2048 · \d+ % trimmed$/],
       [{ fit: 'extend', ratio: '1:1', outputSize: '2K', model: NB3 }, /^\d+ × \d+ · \d+ % new$/],
       [{ fit: 'fit', ratio: '1:1', outputSize: '2K' }, /^2048 × 2048 · \d+ % bands$/],
       [{ fit: 'crop', ratio: '16:9', outputSize: '2K' }, /^2048 × 1152 · enlarged 1.5×$/],

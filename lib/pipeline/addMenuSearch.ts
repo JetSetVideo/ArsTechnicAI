@@ -46,7 +46,38 @@ export const FRENCH_SEARCH_TERMS: Readonly<Record<string, readonly string[]>> = 
   sequence: ['film'],
   film: ['film'],
   chronologie: ['film'],
+  // R19 FIX Q9 (ADV-04): a crop is Resize (one rectangle at a format) or Cut (exact pieces by hand) — both are offered.
+  recadrer: ['image-expand', 'cut'],
+  rogner: ['image-expand'],
+  decouper: ['cut'],
+  couper: ['cut'],
 };
+
+/**
+ * R19 FIX Q9 (ADV-04): English words a card's catalog text does not hold (yet) → the cards they find. "crop" finds
+ * Resize and Cut even if a tag list changes; "trim" finds Resize (its Fit chip says "Trim to the format").
+ */
+export const EXTRA_SEARCH_TERMS: Readonly<Record<string, readonly string[]>> = {
+  crop: ['image-expand', 'cut'],
+  cropping: ['image-expand', 'cut'],
+  trim: ['image-expand'],
+};
+
+/**
+ * R19 FIX Q9: why a card is in the results when its title does not say it — "crop" shows Resize as "Trim to a
+ * format · one picture" and Cut as "Exact pieces by hand". Null = no extra words needed.
+ */
+export const SEARCH_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  crop: { 'image-expand': 'crop = trim to a format · one picture', cut: 'crop = exact pieces or shapes by hand' },
+  trim: { 'image-expand': 'trim to a format · one picture' },
+};
+
+export function searchHint(type: string, query: string): string | null {
+  const q = foldSearch(query);
+  if (q.length < 3) return null;
+  const key = Object.keys(SEARCH_HINTS).find((word) => word.startsWith(q) || q.startsWith(word));
+  return key ? SEARCH_HINTS[key][type] ?? null : null;
+}
 
 /**
  * R13 D10 / F-01: words that name ONE card's job — that card ranks first, above other cards' exact titles
@@ -54,8 +85,10 @@ export const FRENCH_SEARCH_TERMS: Readonly<Record<string, readonly string[]>> = 
  * Folded like queries; a query of ≥ 4 letters that starts one of these words counts too ("timel", "anima").
  */
 export const INTENT_FIRST: Readonly<Record<string, string>> = {
-  film: 'film', timeline: 'film', montage: 'film', cut: 'film', clip: 'film', clips: 'film', edit: 'film',
+  film: 'film', timeline: 'film', montage: 'film', clip: 'film', clips: 'film', edit: 'film',
   reel: 'film', animatic: 'film', sequence: 'film', 'export video': 'film',
+  // R19 FIX integrate: "cut" no longer names Film — the Cut card (exact title) comes first; Film follows (its subtitle
+  // "…into a cut" still matches).
   // R13 FX-WIRE FT2: a first-timer types "video" (or "vidéo", folded) / "movie" to make one from pictures.
   video: 'film', movie: 'film',
 };
@@ -98,6 +131,7 @@ export function nodeSearchRank(def: Pick<PipelineNodeDef, 'type' | 'title' | 'su
   const english = foldSearch(searchText(def as PipelineNodeDef));
   if (english.includes(q)) return 3;
   if (frenchWords(def.type).some((word) => word.startsWith(q) || q.startsWith(word))) return 3;
+  if (q.length >= 3 && Object.entries(EXTRA_SEARCH_TERMS).some(([word, types]) => types.includes(def.type) && (word.startsWith(q) || q.startsWith(word)))) return 3;
   return null;
 }
 

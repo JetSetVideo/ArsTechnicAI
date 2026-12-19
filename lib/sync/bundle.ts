@@ -38,7 +38,8 @@ export interface StoredState {
   pushedAt: string;
 }
 
-const STAMPS = new Set(['savedAt', 'projectId', 'projectName']);
+// R19 FIX SPEND (Q2): `rev` = the draft revision each machine counts for itself (two-tab guard) — never content.
+const STAMPS = new Set(['savedAt', 'projectId', 'projectName', 'rev']);
 const CANVAS_KEYS = ['viewport', 'items'];
 const PIPELINE_KEYS = ['nodes', 'edges', 'viewport', 'collapsedStages', 'scenes', 'paramTemplates'];
 

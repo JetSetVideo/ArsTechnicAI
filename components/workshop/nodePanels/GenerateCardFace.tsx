@@ -30,7 +30,7 @@ import { outputLine, type OutputLine as OutputLineView } from '@/lib/files/outpu
 import { isFileMissing, lastSaved, missingFilesVersion, missingText, noteFileMissing, subscribeMissingFiles, versionRows } from '@/lib/pipeline/versionInfo';
 import { useCheckedNames } from './nextNames';
 import { useKeyModels } from '@/lib/ai/keyModels';
-import { faceFailure, faceModel, facePrompt, fieldSelector, requestGenerateField, type FaceFailure, type FaceModel, type FacePlan, type FacePrompt, type GenerateFaceField } from './generateFaceModel';
+import { faceFailure, faceModel, facePrompt, fieldSelector, requestGenerateField, setWordFor, subjectSetSource, type FaceFailure, type FaceModel, type FacePlan, type FacePrompt, type GenerateFaceField } from './generateFaceModel';
 import { ModelChip } from './ModelChip';
 import { openSettings } from '@/components/layout/shellEvents';
 import { GenerateVersionStrip, MidName } from './GenerateVersionStrip';
@@ -72,7 +72,9 @@ function useFaceModel(node: PipelineNode): FaceModel {
     const waits = plan.blockers.length ? cardWaitsFor(live.id, st.nodes, st.edges, project || undefined) : [];
     // R17 L5 (perf gate): the prompt head changes on every upstream keystroke — it is drawn by <FacePromptLine>, which
     // subscribes to the head alone, so the face itself keeps the same object (no re-render of 50 faces per key).
-    const { prompt: _prompt, ...fresh } = faceModel(plan as unknown as FacePlan, live.params ?? {}, waits);
+    // R19 FIX Q9 (ADV-06): a Subject set says “one per piece” (Cut) / “one per picture” — asked only for a batched set.
+    const setWord = plan.counts.sets > 1 ? setWordFor(st.nodes.find((n) => n.id === subjectSetSource(plan))?.type) : undefined;
+    const { prompt: _prompt, ...fresh } = faceModel(plan as unknown as FacePlan, live.params ?? {}, waits, { setWord });
     // R16 PERF-01: a keystroke upstream changes the plan, rarely the face — equal words keep the same object (no re-render).
     const json = JSON.stringify(fresh);
     const prev = lastFace.get(node.id);
