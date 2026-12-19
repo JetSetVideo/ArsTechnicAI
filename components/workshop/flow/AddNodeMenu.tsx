@@ -9,6 +9,7 @@ import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
 import { exposedHint, matchesWorkflow } from '@/lib/pipeline/customWorkflow';
 import type { PipelineStageId } from '@/types/pipeline';
 import { nodeIcon } from '../PipelineNodeCard';
+import { typeFamilyColor } from '@/lib/pipeline/typeFamily';
 import { FILM_TYPE } from '@/lib/film/model';
 import { addFilmCardHere } from '../film/links/placeFilm';
 import styles from '../WorkshopFlow.module.css';
@@ -25,8 +26,9 @@ const isEditFamily = (type: string) => (PICTURE_EDIT_FAMILY as readonly string[]
  * the highlighted one (the best match when nothing is highlighted); the exact title ranks first and its group is
  * listed first; French words find their cards, accents ignored.
  */
-export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
-  stageColor: (stage: PipelineStageId) => string;
+export function AddNodeMenu({ laneStages, onAddNode }: {
+  /** R16 K9 (ADV-04): no longer read — stage groups are neutral; kept so CanvasToolbar's call site stays valid. */
+  stageColor?: (stage: PipelineStageId) => string;
   laneStages: PipelineStageId[];
   onAddNode: (type: string) => void;
 }) {
@@ -162,7 +164,7 @@ export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
             {groups.map(({ stageId, stage, defs }) => {
               const opened = openStages.includes(stageId) || laneStages.includes(stageId);
               return (
-                <div key={stageId} className={styles.addMenuStage} style={{ ['--stage-color' as string]: stageColor(stageId) }}>
+                <div key={stageId} className={styles.addMenuStage} data-add-stage={stageId}>
                   <button
                     type="button"
                     role="menuitem"
@@ -196,7 +198,8 @@ export function AddNodeMenu({ stageColor, laneStages, onAddNode }: {
                         data-active={activeId === `add-choice-${def.type}` ? 'true' : undefined}
                         onClick={() => { addCard(def.type); close(); }}
                       >
-                        <span className={styles.addMenuItemIcon} aria-hidden="true">{nodeIcon(def.icon, 14)}</span>
+                        {/* R16 K9: the icon wears the family colour of what the card makes (the group stays neutral). */}
+                        <span className={styles.addMenuItemIcon} aria-hidden="true" style={{ ['--item-family' as string]: typeFamilyColor(def.type) }}>{nodeIcon(def.icon, 14)}</span>
                         <span className={styles.addMenuItemCopy}>
                           <span>{def.title}</span>
                           <span className={styles.addMenuItemSub}>{def.subtitle}</span>

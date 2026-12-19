@@ -138,15 +138,24 @@ export function inputRoleEdit<N extends RoleNode, E extends PipelineEdge>(
   if (current === role) return { ok: true, nodes: nodes as N[], edges: edges as E[], label, changed: false };
 
   let nextEdges = edges as E[];
+  const hand: { edge?: E } = {};
   if (edge.toPort !== targetPortId) {
     const twin = edges.find((e) => e.id !== edge.id && e.from === edge.from && e.fromPort === edge.fromPort
       && e.to === nodeId && e.toPort === targetPortId);
     if (twin) return { ok: false, reason: `${source ? nameOf(source) : 'This picture'} is already wired as ${PICTURE_ROLE_LABEL[role]}.` };
     const taken = !target.multi ? edges.find((e) => e.to === nodeId && e.toPort === targetPortId) : undefined;
-    nextEdges = edges.map((e) => {
-      if (e.id === edge.id) return { ...e, toPort: targetPortId };
-      if (taken && e.id === taken.id) return { ...e, toPort: 'pictures' };
-      return e;
+    // R16 FIX K8 (BRK-06): the taken wire goes to Pictures only when its picture is not ALREADY on Pictures —
+    // otherwise it is dropped (the picture stays wired once, with the role it already has there).
+    const alreadyOnPictures = !!taken && edges.some((e) => e.id !== taken.id && e.id !== edge.id && e.from === taken.from
+      && e.fromPort === taken.fromPort && e.to === nodeId && e.toPort === 'pictures');
+    nextEdges = edges.flatMap((e) => {
+      if (e.id === edge.id) return [{ ...e, toPort: targetPortId }];
+      if (taken && e.id === taken.id) {
+        if (alreadyOnPictures) return [];
+        hand.edge = { ...e, toPort: 'pictures' };
+        return [hand.edge];
+      }
+      return [e];
     });
   }
 
@@ -154,8 +163,7 @@ export function inputRoleEdit<N extends RoleNode, E extends PipelineEdge>(
   if (role === 'subject' || role === 'reference') roles[edge.from] = role;
   else if (!nextEdges.some((e) => e.to === nodeId && e.toPort === 'pictures' && e.from === edge.from)) delete roles[edge.from];
   // A wire handed over from a taken single port keeps its picture as a Reference.
-  const handed = nextEdges.find((e, i) => e !== edges[i] && e.id !== edge.id);
-  if (handed) roles[handed.from] = 'reference';
+  if (hand.edge) roles[hand.edge.from] = 'reference';
   const before = storedRoles(node);
   const sameRoles = Object.keys(roles).length === Object.keys(before).length
     && Object.entries(roles).every(([k, v]) => before[k] === v);

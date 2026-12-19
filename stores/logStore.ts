@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { v4 as uuidv4 } from 'uuid';
 import type { ActionLogEntry, ActionType } from '@/types';
 import { useUserStore } from '@/stores/userStore';
+import { relabelEntry } from '@/components/layout/history/historyModel';
 import { compressProjectHistory, RECENT_WINDOW } from '@/lib/analytics/historyDigest';
 
 interface LogState {
@@ -23,6 +24,8 @@ interface LogState {
   markLatestReturned: () => void;
   /** Redo: the undone line Redo re-applies is marked applied again (no new line is added). */
   markLatestRestored: () => void;
+  /** R16 FIX ADV-05: rename the newest applied edit line `from` → `to` (a Generate batch step grows). */
+  relabel: (from: string, to: string) => void;
 }
 
 function currentProjectId(): string | undefined {
@@ -152,6 +155,10 @@ export const useLogStore = create<LogState>()(
         });
       },
 
+      relabel: (from, to) => set((state) => {
+        const entries = relabelEntry(state.entries, currentProjectId(), from, to);
+        return entries === state.entries ? state : { entries };
+      }),
       markLatestRestored: () => {
         const projectId = currentProjectId();
         set((state) => {

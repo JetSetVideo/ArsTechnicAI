@@ -147,7 +147,37 @@ export function finalStem(stem: string, saveTo: string, subfolder: unknown): str
 export interface OutputLinePlan {
   names: { first: string; last: string; repeats?: number };
   folderLabel?: string;
-  items?: { name?: string; ext?: string; originPath?: string }[];
+  items?: { name?: string; stem?: string; ext?: string; originPath?: string }[];
+}
+
+/**
+ * R16 FIX K5 (ADV-01/11): the names the next run REALLY writes, as the server resolved them against the library
+ * (GET /api/pipeline/next-names → lib/files/saveOutput.ts `nextFreeNames`). `first`/`last` of the batch.
+ */
+export interface CheckedNames { first: string; last: string }
+
+/** Most stems one next-names request carries (a GET query): longer batches ask for the first + last only. */
+export const NEXT_NAMES_MAX = 60;
+
+/**
+ * The stems (with extension, `{v}` kept) to ask the server about for this plan, or null when the line does not name
+ * the library (other folders are resolved at save time only). Batches longer than NEXT_NAMES_MAX send the first and
+ * the last stem (with distinct stems they do not affect each other; a repeating name keeps the plan's guess).
+ */
+export function nextNamesQuery(plan: OutputLinePlan, params: Record<string, unknown> = {}): { stems: string[]; lastAt: number } | null {
+  const items = plan.items ?? [];
+  if (!items.length || !outputLine(plan, params).library) return null;
+  const stems = items.map((it) => `${it.stem ?? it.name ?? ''}.${it.ext ?? 'webp'}`);
+  if (stems.some((x) => x.startsWith('.'))) return null;
+  if (stems.length <= NEXT_NAMES_MAX) return { stems, lastAt: stems.length - 1 };
+  if ((plan.names?.repeats ?? 0) > 0) return { stems: [stems[0]], lastAt: -1 };
+  return { stems: [stems[0], stems[stems.length - 1]], lastAt: 1 };
+}
+
+/** Answer of the server (names in request order) → first / last of the batch. Null when it does not fit the query. */
+export function checkedNamesFrom(query: { stems: string[]; lastAt: number }, names: unknown): CheckedNames | null {
+  if (!Array.isArray(names) || names.length !== query.stems.length || !names.every((n) => typeof n === 'string' && n)) return null;
+  return { first: names[0] as string, last: query.lastAt >= 0 ? (names[query.lastAt] as string) : '' };
 }
 
 export interface OutputLine {
@@ -171,16 +201,19 @@ export interface OutputLine {
  * the place; Same folder / Sub-folder with pictures that have no folder on this machine (imports) also land in the
  * library — exactly what the plan's stems already say.
  */
-export function outputLine(plan: OutputLinePlan, params: Record<string, unknown> = {}): OutputLine {
+export function outputLine(plan: OutputLinePlan, params: Record<string, unknown> = {}, checked?: CheckedNames | null): OutputLine {
   const items = plan.items ?? [];
   const files = items.length;
-  const first = plan.names?.first ?? '';
-  const last = plan.names?.last ?? '';
+  const guessFirst = plan.names?.first ?? '';
   const saveTo = typeof params.saveTo === 'string' && params.saveTo ? params.saveTo : 'project';
   const folder = typeof params.folder === 'string' ? params.folder.trim() : '';
   const sub = cleanSubfolderText(params.subfolder);
   const noOrigin = items.length > 0 && items.every((it) => !it.originPath);
   const library = saveTo === 'project' || ((saveTo === 'same' || saveTo === 'subfolder') && noOrigin);
+  // R16 FIX K5: the server's answer wins (a taken `_1` → `_1_2`); the plan's guess only until it arrives.
+  const useChecked = !!(checked?.first && guessFirst && library);
+  const first = useChecked ? checked!.first : guessFirst;
+  const last = useChecked && checked!.last ? checked!.last : (plan.names?.last ?? '');
   const where = library ? 'Library'
     : saveTo === 'folder' ? (folder || 'the folder you choose')
     : saveTo === 'same' ? 'the picture’s folder'
@@ -191,7 +224,10 @@ export function outputLine(plan: OutputLinePlan, params: Record<string, unknown>
   const name = files > 1 && last && last !== first ? `${first} … ${last}` : first;
   const repeats = plan.names?.repeats ?? 0;
   const title = `Next file${files > 1 ? `s (${files})` : ''}: ${files > 1 && last !== first ? `${first} to ${last}` : first} in ${where}`
-    + ' — a preview of the next free name; a taken name gets _2, nothing is overwritten.'
+    + (useChecked
+      ? ` — the name${files > 1 ? 's' : ''} the next run writes, checked against the Library`
+        + (first !== guessFirst ? ` (${guessFirst} is taken)` : '') + '; nothing is overwritten.'
+      : ' — a preview of the next free name; a taken name gets _2, nothing is overwritten.')
     + (repeats > 0 ? ` ${repeats} name${repeats > 1 ? 's repeat' : ' repeats'} in this batch.` : '');
   return { name, where, text: `${where} · ${name}`, title, files, library };
 }

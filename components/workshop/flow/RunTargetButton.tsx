@@ -23,6 +23,13 @@
 //   • A11Y-04: every run (toolbar or card) is announced in the canvas live region: started, finished, failed.
 //   • Generate's spend approval (approveGenerateRun / confirmAbove) is given by runAll from THIS quote after this
 //     confirm (stores/pipelineStore runAll) — the w10-safety source gate checks this file's confirm.
+// R16 FIX MONEY:
+//   • K1: a run that only re-makes pictures taken off the card (undo, delete) or re-runs a failed card reads "Run again"
+//     and always asks first (each card says why: "made before, taken off the card — paid again").
+//   • K2: one Generate selected whose batch has > 1 item → a second action "Try 1 first · ≈ $x" (same quote, same
+//     confirm, same approval; the item is then made, so the full run pays only the rest).
+//   • K4: the blocked fix line, its tooltip and the refusal dialog all read `shortFix` (Generate: `plan.blockerShort`);
+//     label and tooltip count the same cards (what runs).
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, Loader2, Play, RotateCcw } from 'lucide-react';
 import type { PipelineNode, PipelineStageId } from '@/types/pipeline';
@@ -30,7 +37,7 @@ import { STAGES } from '@/lib/pipeline/catalog';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import {
-  blockedLine, isDeliberateConfirm, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
+  blockedLine, isDeliberateConfirm, LAST_FAILED, MADE_GONE, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
   runEndLine, runStartLine, shortFix, UP_TO_DATE_REASON, type QuoteNode, type RunButtonState, type RunQuote, type RunResult,
 } from '@/lib/pipeline/runQuote';
 import { modelBlocked, modelFailuresVersion, requestModelFix, subscribeModelFailures } from '@/lib/pipeline/runState';
@@ -66,11 +73,16 @@ const versionIds = (nodes: readonly PipelineNode[]) => new Map(nodes.map((n) => 
 /** What the refusal dialog shows: the blocked cards and the run that is still possible without them. */
 interface Refusal { blocked: QuoteNode[]; rest: string[]; restUsd: number }
 /** What the confirm is for: the quote, the scope it covers, whether it is a Run again, and when it opened. */
-interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; openedAt: number }
+interface Ask { quote: RunQuote; only?: readonly string[]; again?: boolean; first?: boolean; openedAt: number }
 
 /** One confirm row's right side: "already done — paid again · 1 run · ≈ $0.07" / "already done — free". */
 function confirmLine(n: QuoteNode): string {
-  const cost = n.paid && n.runs > 0 ? `${n.runs} run${n.runs === 1 ? '' : 's'} · ≈ ${formatUsd(n.usd)}${n.resuming ? ' (rest of a batch)' : ''}` : '';
+  const cost = n.paid && n.runs > 0 ? `${n.runs} run${n.runs === 1 ? '' : 's'} · ≈ ${formatUsd(n.usd)}${n.resuming && n.why !== MADE_GONE ? ' (rest of a batch)' : ''}` : '';
+  // R16 FIX K1/K4: say WHY it is paid again (pictures taken off the card / a failed last run).
+  if (n.again && (n.why === MADE_GONE || n.why === LAST_FAILED)) {
+    const why = n.why === MADE_GONE ? 'taken off the card — paid again' : 'last run failed — paid again';
+    return cost ? `${why} · ${cost}` : why;
+  }
   if (n.again) return cost ? `already done — paid again · ${cost}` : 'already done — free';
   return cost || 'free';
 }
@@ -81,8 +93,18 @@ const STATE_CLASS: Record<RunButtonState, string> = {
 };
 
 const cards = (n: number) => `${n} card${n === 1 ? '' : 's'}`;
+
+/** R16 FIX K1: why a run under the limit still asks — what it pays for again, in plain words. */
+function repayLine(q: RunQuote): string {
+  const gone = Object.values(q.nodes).filter((n) => n.action === 'run' && !n.blocker && n.why === MADE_GONE);
+  const pics = gone.reduce((sum, n) => sum + (n.againRuns ?? n.runs), 0);
+  if (gone.length && gone.length === q.againCount) {
+    return `${pics === 1 ? '1 picture was' : `${pics} pictures were`} made before and taken off the card (undo or delete) — making ${pics === 1 ? 'it' : 'them'} again pays again`;
+  }
+  return `${cards(q.againCount)} already ran on the same inputs and would be paid again`;
+}
 /** runAll options incl. R15 `again` (passed as a variable: the store's option type gains `again` via the hub). */
-type RunAllOpts = { approvedUsd?: number; only?: readonly string[]; again?: boolean };
+type RunAllOpts = { approvedUsd?: number; only?: readonly string[]; again?: boolean; first?: boolean };
 const runAll = (apiKey: string, opts: RunAllOpts) => usePipelineStore.getState().runAll(apiKey, opts);
 
 export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: string; nodeCount: number; selectedIds: readonly string[] }) {
@@ -113,6 +135,16 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey like the quote
     [key, project, apiKey, only, modelBlock, nothingNow],
   );
+  // R16 FIX K2: one Generate selected, batch > 1 item, nothing upstream to run first → "Try 1 first" (its own quote).
+  const tryId = selectedIds.length === 1 && nodes.find((n) => n.id === selectedIds[0])?.type === 'generate' ? selectedIds[0] : null;
+  const tryQuote = useMemo(() => {
+    const q = tryId ? quote.nodes[tryId] : undefined;
+    if (!tryId || !q || q.action !== 'run' || q.blocker || q.waitsFor?.length || q.runs <= 1 || (quote.upstreamRunnable ?? 0) > 0) return null;
+    const one = quoteRun(nodes, edges, { project, hasKey: !!apiKey, stageOrder, only: [tryId], modelBlock, first: true });
+    const n = one.nodes[tryId];
+    return n && n.action === 'run' && !n.blocker && n.runs === 1 && one.runnable === 1 ? one : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on quoteKey like the quote
+  }, [key, project, apiKey, tryId, modelBlock, quote]);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
   const runRef = useRef<HTMLButtonElement>(null);
@@ -172,6 +204,8 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const upstreamCount = selection ? quote.target!.length - selectedCount : 0;
   // R16 STR-09: the count is what RUNS (selected + the upstream cards it adds), never just what is picked.
   const upstreamRuns = selection ? quote.upstreamRunnable ?? 0 : 0;
+  /** Selected cards that really run (the label's count minus the upstream ones it adds). */
+  const selectedRuns = selection ? Math.max(0, quote.runnable - upstreamRuns) : 0;
   const nothing = nothingNow;
   const baseState = runButtonState({ nodeCount, anyRunning, quote, nothing, againQuote });
   // R15 FIX RP-2: while the confirm is open the button really is in its `confirm` look (labels keep the base state).
@@ -187,11 +221,16 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
 
   /** Dialogs close back onto the Run button (A3/A12). */
   const closeDialogs = () => { setAsk(null); setRefused(null); setTimeout(() => runRef.current?.focus(), 0); };
-  const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false) => {
-    if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, openedAt: Date.now() }); return; }
+  const runScope = async (scope: readonly string[] | undefined, q: RunQuote, again = false, first = false) => {
+    if (q.needsConfirm) { setAsk({ quote: q, only: scope, again, first, openedAt: Date.now() }); return; }
     announce(runStartLine(runTitles(q), q.usd));
-    const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}) });
-    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, openedAt: Date.now() });
+    const r = await runAll(apiKey, { ...(scope ? { only: scope } : {}), ...(again ? { again } : {}), ...(first ? { first } : {}) });
+    if (r.status === 'needs-confirm') setAsk({ quote: r.quote, only: scope, again, first, openedAt: Date.now() });
+  };
+  /** R16 FIX K2: run ONE item of the selected Generate (confirm when the price or a re-pay asks for it). */
+  const tryOne = async () => {
+    if (off || ask || !tryQuote || !tryId) return;
+    await runScope([tryId], tryQuote, false, true);
   };
   /** Titles of the cards a quote runs (for the start announcement). */
   const runTitles = (q: RunQuote) => q.order.flat().filter((id) => q.nodes[id]?.action === 'run' && !q.nodes[id]?.blocker).map((id) => q.nodes[id].title);
@@ -224,7 +263,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     // A11Y-01: the dialog unmounts under the focus — give it back to Run (aria-disabled + busy while it runs).
     setTimeout(() => runRef.current?.focus({ preventScroll: true }), 0);
     announce(runStartLine(runTitles(a.quote), a.quote.usd));
-    void runAll(apiKey, { ...(a.only ? { only: a.only } : {}), ...(a.again ? { again: true } : {}), approvedUsd: a.quote.usd });
+    void runAll(apiKey, { ...(a.only ? { only: a.only } : {}), ...(a.again ? { again: true } : {}), ...(a.first ? { first: true } : {}), approvedUsd: a.quote.usd });
   };
   // A12: Tab out of a dialog closes it (Esc no longer reaches it once focus has left).
   const closeOnFocusOut = (e: React.FocusEvent<HTMLDivElement>) => {
@@ -235,17 +274,20 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const paidLines = ask
     ? ask.quote.order.flat().map((id) => ask.quote.nodes[id]).filter((n): n is QuoteNode => !!n && n.action === 'run' && !n.blocker && (ask.again || (n.paid && n.runs > 0)))
     : [];
-  const what = nothingCanRun ? 'Nothing can run' : state === 'again' ? 'Run again' : selection ? `Run selection · ${cards(state === 'nothing' ? selectedCount : shown.runnable)}` : 'Run pipeline';
+  // R16 FIX K1: a run that only re-makes paid pictures (taken off the card, or a failed last run) IS a Run again.
+  const repay = state !== 'again' && !nothingCanRun && quote.againCount > 0 && quote.againCount === quote.runnable && quote.againUsd > 0;
+  const what = nothingCanRun ? 'Nothing can run' : state === 'again' || repay ? 'Run again' : selection ? `Run selection · ${cards(state === 'nothing' ? selectedCount : shown.runnable)}` : 'Run pipeline';
   // The price never includes blocked cards (they are not sent); what they would cost is in the tooltip.
   const price = shown.usd > 0 ? `≈ ${formatUsd(shown.usd)}` : state === 'again' ? 'free' : '';
-  const count = nothingCanRun ? '' : state === 'again' || (!selection && state !== 'nothing') ? cards(shown.runnable) : '';
+  const count = nothingCanRun ? '' : state === 'again' || repay || (!selection && state !== 'nothing') ? cards(shown.runnable) : '';
   // Nothing can run: the blocked count IS the second line (no badge) — the button stays as narrow as the others.
   const upstreamPart = state !== 'again' && upstreamRuns > 0 ? `${upstreamRuns} upstream` : '';
   const sub = state === 'nothing' ? 'nothing to run' : pointAt ? blockedLine(pointAt) : nothingCanRun ? `${blocked.length} blocked` : [count, upstreamPart, price].filter(Boolean).join(' · ');
   // R16 STR-09: a card that is not ready yet but whose inputs run first says so (it is not blocked).
   const waitLines = Object.values(quote.nodes).filter((n) => n.action === 'run' && n.waitsFor?.length)
     .map((n) => `${n.title} waits for ${n.waitsFor!.join(', ')} (runs first)`).join('; ');
-  const blockedNames = blocked.map((b) => `${b.title} — ${b.blocker ?? BLOCK_LABEL[b.blockKind ?? 'setup']}`).join('; ');
+  // R16 FIX K4 (ADV-07): ONE sentence per fix — the tooltip says what line 2 and the card say (shortFix ← blockerShort).
+  const blockedNames = blocked.map((b) => `${b.title} — ${shortFix(b) || BLOCK_LABEL[b.blockKind ?? 'setup']}`).join('; ');
   const mainLabel = isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what;
   const ariaLabel = state === 'running' ? mainLabel
     : state === 'nothing' ? `${what} — ${nothing ?? 'Add a card first — nothing to run'}`
@@ -256,10 +298,11 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const title = state === 'running' ? `${mainLabel} — Run is off until it finishes` : [
     state === 'again' ? `Everything is up to date. Run ${cards(shown.runnable)} again${shown.usd > 0 ? ` for ≈ ${formatUsd(shown.usd)} (asks first)` : ' (free)'}`
       : nothing ?? (selection
-      ? `Run the ${selectedCount} selected card${selectedCount === 1 ? '' : 's'}${upstreamCount ? ` + ${upstreamCount} upstream card${upstreamCount === 1 ? '' : 's'} they need` : ''}`
+      // R16 FIX K4 (ADV-08): the tooltip counts what the label counts — the cards that RUN, not every picked card.
+      ? `Run ${cards(selectedRuns)} of the selection${upstreamRuns ? ` + ${upstreamRuns} upstream card${upstreamRuns === 1 ? '' : 's'} ${upstreamRuns === 1 ? 'it needs' : 'they need'}` : ''}${selectedCount > selectedRuns ? ` (${selectedCount - selectedRuns} selected ${selectedCount - selectedRuns === 1 ? 'card has' : 'cards have'} nothing to run)` : ''}`
       : 'Run the whole pipeline left → right (select cards to run only those)'),
     state === 'again' ? shown.summary : quote.summary,
-    quote.needsConfirm ? (quote.usd > quote.limit ? `asks first (over your ${formatUsd(quote.limit)} limit)` : `asks first: ${cards(quote.againCount)} already ran on the same inputs and would be paid again`) : '',
+    quote.needsConfirm ? (quote.usd > quote.limit ? `asks first (over your ${formatUsd(quote.limit)} limit)` : `asks first: ${repayLine(quote)}`) : '',
     blocked.length ? `Blocked (not sent${quote.blockedUsd > 0 ? `, ≈ ${formatUsd(quote.blockedUsd)}` : ''}): ${blockedNames}` : '',
     waitLines,
     pointAt ? `Click to open ${pointAt.title}` : '',
@@ -296,6 +339,23 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
         </span>
         {!anyRunning && blocked.length > 0 && !nothingCanRun && <span className={rp.badge} data-run-blocked-badge>{blocked.length} blocked</span>}
       </button>
+      {tryQuote && !anyRunning && (state === 'ready' || state === 'confirm') && (
+        <button
+          type="button"
+          className={`${styles.tbtn} ${rp.tryFirst}`}
+          aria-disabled={ask ? true : undefined}
+          onClick={() => void tryOne()}
+          data-run-try-first={tryId ?? undefined}
+          data-run-usd={tryQuote.usd.toFixed(4)}
+          title={`Try 1 first: run only the first picture of ${tryQuote.nodes[tryId!]?.title ?? 'this card'} (≈ ${formatUsd(tryQuote.usd)}). It stays made — the full run then pays only the rest.${tryQuote.needsConfirm ? ' Asks first.' : ''}`}
+          aria-label={`Try 1 first · ≈ ${formatUsd(tryQuote.usd)} — runs only the first picture; the full run then pays only the rest${tryQuote.needsConfirm ? ' (asks first)' : ''}`}
+        >
+          <span className={rp.labels}>
+            <span className={rp.labelMain}>Try 1 first</span>
+            <span className={rp.labelSub}>≈ {formatUsd(tryQuote.usd)}</span>
+          </span>
+        </button>
+      )}
       {refused && (
         <div className={rp.confirm} role="alertdialog" aria-modal="false" aria-labelledby="run-target-refused" aria-describedby="run-target-refused-note"
           data-run-refused data-roving-skip onBlur={closeOnFocusOut}
@@ -348,7 +408,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
             {ask.again
               ? `${ask.only ? 'These cards are' : 'Everything is'} done and nothing changed. Running again makes new versions and pays again: ${ask.quote.runs} paid run${ask.quote.runs === 1 ? '' : 's'}.`
               : ask.quote.againUsd > 0 && ask.quote.usd <= ask.quote.limit
-              ? `${ask.quote.againCount === 1 ? '1 card already ran' : `${ask.quote.againCount} cards already ran`} on these same inputs. Running makes new versions and pays again.`
+              ? `${repayLine(ask.quote).replace(/^./, (c) => c.toUpperCase())}.${/taken off the card/.test(repayLine(ask.quote)) ? '' : ' Running makes new versions and pays again.'}`
               : <>{ask.only ? 'The selection' : 'The whole pipeline'} is over your {formatUsd(ask.quote.limit)} limit (the lowest “Ask before spending more than” of your
                 Generate cards).{ask.quote.paidSkipped ? ` ${ask.quote.paidSkipped} paid card${ask.quote.paidSkipped === 1 ? ' is' : 's are'} up to date and skipped.` : ''}</>}
           </div>

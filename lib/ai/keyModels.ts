@@ -94,12 +94,24 @@ const SERVER_TTL_MS = 10 * 60 * 1000;
 const SERVER_CACHE = new Map<string, { at: number; ids: string[] }>();
 
 /**
+ * R16 FIX K8 (BRK-07): the SERVER cache is shared by every caller, so it is keyed by a real digest — SHA-256 of the
+ * key (Web Crypto: Node 18+, Deno; no node import, this module is client-safe). `keyHash` (32-bit FNV) stays for the
+ * per-tab client memory only. null when Web Crypto is missing → the server simply does not cache.
+ */
+export async function serverKeyDigest(apiKey: string): Promise<string | null> {
+  const subtle = (globalThis as { crypto?: { subtle?: { digest(a: string, d: Uint8Array): Promise<ArrayBuffer> } } }).crypto?.subtle;
+  if (!subtle) return null;
+  const buf = await subtle.digest('SHA-256', new TextEncoder().encode(apiKey));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
  * ListModels for a key (≤ 3 pages of 100). Free: no generation. Throws `{status, message}` (key-free) on a refusal.
- * Cached per key hash for 10 min (`now` injectable for tests).
+ * Cached per key SHA-256 for 10 min (`now` injectable for tests).
  */
 export async function listServedModels(apiKey: string, fetchImpl: FetchLike, now = Date.now()): Promise<{ ids: string[]; cached: boolean }> {
-  const hash = keyHash(apiKey);
-  const hit = SERVER_CACHE.get(hash);
+  const hash = await serverKeyDigest(apiKey);
+  const hit = hash ? SERVER_CACHE.get(hash) : undefined;
   if (hit && now - hit.at < SERVER_TTL_MS) return { ids: hit.ids, cached: true };
   const ids: string[] = [];
   let token = '';
@@ -120,7 +132,10 @@ export async function listServedModels(apiKey: string, fetchImpl: FetchLike, now
     if (!token) break;
   }
   const unique = [...new Set(ids)];
-  SERVER_CACHE.set(hash, { at: now, ids: unique });
+  if (hash) {
+    SERVER_CACHE.set(hash, { at: now, ids: unique });
+    if (SERVER_CACHE.size > 500) SERVER_CACHE.delete(SERVER_CACHE.keys().next().value as string);
+  }
   return { ids: unique, cached: false };
 }
 

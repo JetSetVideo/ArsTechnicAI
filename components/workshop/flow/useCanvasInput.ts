@@ -8,22 +8,21 @@ import {
 } from '@/lib/canvas/gestures';
 import type { PipelineViewport } from '@/types/pipeline';
 import { settleNode } from '../settleNode';
+import { spaceStartsCanvasPan } from '@/lib/canvas/typing';
 
-/** Space on these keeps its own meaning (press a button, tick a box). */
-const SPACE_OWNERS = 'button, a[href], select, summary, input, textarea, [contenteditable="true"], [role="button"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"]';
-
-/** Space held = pan mode (Space-drag), tracked on refs so nothing re-renders. */
+/**
+ * Space held = pan mode (Space-drag), tracked on refs so nothing re-renders.
+ * R16 K10: text fields keep Space everywhere, and controls in panels over the canvas (inspector, dialogs) keep it
+ * even while the pointer rests on the canvas — `spaceStartsCanvasPan` (lib/canvas/typing.ts) decides.
+ */
 export function useSpaceKey() {
   const spaceRef = useRef(false);
   const overCanvasRef = useRef(false);
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      if (event.code !== 'Space') return;
-      // A focused button keeps Space unless the pointer is on the canvas —
-      // click a toolbar button, then Space-drag, still pans.
-      if (!overCanvasRef.current && target?.closest?.(SPACE_OWNERS)) return;
+      if (event.code !== 'Space' && event.key !== ' ') return;
+      if (event.defaultPrevented) return;
+      if (!spaceStartsCanvasPan(event.target as HTMLElement | null, overCanvasRef.current)) return;
       spaceRef.current = true;
       event.preventDefault();
     };

@@ -13,10 +13,13 @@
 // The band sits ABOVE the version scrubber (z 3) so its words stay clickable; the versions badge (z 4) keeps its corner.
 import React from 'react';
 import { ArrowRight, ImageOff } from 'lucide-react';
-import type { NodeVariant, PipelineNode } from '@/types/pipeline';
+import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useUserStore } from '@/stores/userStore';
 import { planFromGraph } from '@/lib/pipeline/planCache';
+import { quoteRun } from '@/lib/pipeline/runQuote';
+import { outputLine } from '@/lib/files/outputName';
+import { useCheckedNames } from './nextNames';
 import { faceModel, fieldSelector, requestGenerateField, type FaceModel, type FacePlan, type GenerateFaceField } from './generateFaceModel';
 import s from './GenerateCardFace.module.css';
 
@@ -37,7 +40,10 @@ function useFaceModel(node: PipelineNode): FaceModel {
     const plan = planFromGraph(live, st.nodes, st.edges, { project: project || undefined });
     const hit = faceByPlan.get(plan);
     if (hit && hit.params === live.params) return hit.model;
-    const fresh = faceModel(plan as unknown as FacePlan, live.params ?? {});
+    // R16 FIX K4: blocked only because wired cards have not run yet → "Waits for <card> (runs first)", the toolbar's
+    // own answer (quoteRun `waitsFor`). Asked only for a blocked card with wires (rare; the plan cache keys the rest).
+    const waits = plan.blockers.length ? cardWaitsFor(live.id, st.nodes, st.edges, project || undefined) : [];
+    const fresh = faceModel(plan as unknown as FacePlan, live.params ?? {}, waits);
     // R16 PERF-01: a keystroke upstream changes the plan, rarely the face — equal words keep the same object (no re-render).
     const json = JSON.stringify(fresh);
     const prev = lastFace.get(node.id);
@@ -46,6 +52,15 @@ function useFaceModel(node: PipelineNode): FaceModel {
     faceByPlan.set(plan, { params: live.params, model });
     return model;
   });
+}
+
+/**
+ * R16 FIX K4: titles of the wired cards this Generate waits for (they run first in Run selection) — the toolbar's own
+ * answer (`quoteRun(…, { only: [id] }).nodes[id].waitsFor`). [] for a card with no wires in.
+ */
+export function cardWaitsFor(id: string, nodes: PipelineNode[], edges: PipelineEdge[], project?: string): string[] {
+  if (!edges.some((e) => e.to === id)) return [];
+  return quoteRun(nodes, edges, { only: [id], project }).nodes[id]?.waitsFor ?? [];
 }
 
 // ── Word → inspector field ────────────────────────────────────────────────────────────────────────────────
@@ -82,8 +97,21 @@ function Word({ nodeId, field, text, label, dim, className }: { nodeId: string; 
   );
 }
 
+/** The card's plan (same cached object the face model was built from) — for the checked output names (K5). */
+function usePlan(node: PipelineNode) {
+  const project = useUserStore((st) => st.currentProject?.name) ?? '';
+  return usePipelineStore((st) => planFromGraph(st.nodes.find((n) => n.id === node.id) ?? node, st.nodes, st.edges, { project: project || undefined }));
+}
+
 export function GenerateCardFace({ node, active }: { node: PipelineNode; active?: NodeVariant }) {
-  const face = useFaceModel(node);
+  const face0 = useFaceModel(node);
+  const plan = usePlan(node);
+  // R16 FIX K5 (ADV-01/11): the names the next run REALLY writes (server-checked against the Library).
+  const checked = useCheckedNames(plan, node.params);
+  const face = React.useMemo(
+    () => (checked ? { ...face0, output: outputLine(plan, node.params ?? {}, checked) } : face0),
+    [face0, checked, plan, node.params],
+  );
   const imageVersions = node.variants.filter((v) => v.image).length;
   const failed = node.status === 'error' && !!node.error;
 

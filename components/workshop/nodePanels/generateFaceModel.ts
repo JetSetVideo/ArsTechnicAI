@@ -67,20 +67,38 @@ export function faceSentence(plan: FacePlan, params: Record<string, unknown>): F
 }
 
 export interface FaceStatus {
-  /** question = S4 (something to wire / fill, neutral grey); batch = more than one run (formula). */
-  kind: 'question' | 'batch';
+  /**
+   * question = S4 (something to wire / fill, neutral grey); batch = more than one run (formula); waits = R16 FIX K4:
+   * not ready only because the cards feeding it have not run yet — they run first (never "set up first").
+   */
+  kind: 'question' | 'batch' | 'waits';
   text: string;
   title: string;
   field: GenerateFaceField;
 }
 
-/** Line 2: what is missing (as a question) or how many runs a batch makes. Null for a plain single run. */
-export function faceStatus(plan: FacePlan): FaceStatus | null {
+/** "Waits for Prompt (runs first)" / "Waits for Prompt and Sketch (runs first)" — the toolbar's words (K4). */
+export function waitsForText(titles: readonly string[]): string {
+  const list = titles.length <= 1 ? (titles[0] ?? '') : `${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}`;
+  return `Waits for ${list} (runs first)`;
+}
+
+/**
+ * Line 2: what is missing (as a question) or how many runs a batch makes. Null for a plain single run.
+ * `waitsFor` = titles of the wired cards that run first (runQuote's `QuoteNode.waitsFor`): a plan blocked only because
+ * they have no output yet waits for them instead of asking the user to set something up (R16 FIX K4).
+ */
+export function faceStatus(plan: FacePlan, waitsFor: readonly string[] = []): FaceStatus | null {
+  if (plan.blockers.length && waitsFor.length) {
+    const text = waitsForText(waitsFor);
+    return { kind: 'waits', text, title: `${text}: Run selection runs ${waitsFor.length === 1 ? 'it' : 'them'} before this card.`, field: 'inputs' };
+  }
   if (plan.blockers.length) {
     const short = Array.isArray(plan.blockerShort) ? plan.blockerShort[0] : plan.blockerShort;
     const text = short || plan.blockers[0];
     const more = plan.blockers.length > 1 ? ` (+${plan.blockers.length - 1} more in the inspector)` : '';
-    return { kind: 'question', text: `${text}${more}`, title: plan.blockers.join(' · '), field: 'inputs' };
+    // R16 FIX K4 (ADV-07): the tooltip repeats the same short fix as toolbar + subtitle; long reasons stay in the inspector.
+    return { kind: 'question', text: `${text}${more}`, title: `${text}${more}`, field: 'inputs' };
   }
   if ((plan.counts?.runs ?? 1) > 1) {
     return { kind: 'batch', text: plan.formula, title: `${plan.formula} — pictures × list values × how many each`, field: 'variantCount' };
@@ -94,8 +112,8 @@ export interface FaceModel {
   output: OutputLine;
 }
 
-export function faceModel(plan: FacePlan, params: Record<string, unknown>): FaceModel {
-  return { words: faceSentence(plan, params), status: faceStatus(plan), output: outputLine(plan, params) };
+export function faceModel(plan: FacePlan, params: Record<string, unknown>, waitsFor: readonly string[] = []): FaceModel {
+  return { words: faceSentence(plan, params), status: faceStatus(plan, waitsFor), output: outputLine(plan, params) };
 }
 
 // ── Word → field request (PANEL listens; DOM fallback in the face) ─────────────────────────────────────────
@@ -120,4 +138,28 @@ export function fieldSelector(field: GenerateFaceField): string {
   if (field === 'inputs') return '[data-gen-inputs], [data-gen-add-input], [data-gen-blocker]';
   if (field === 'nameTemplate') return '[data-gen-param="nameTemplate"], [data-gen-names]';
   return `[data-gen-param="${field}"]`;
+}
+
+// ── R16 FIX K5 / ADV-10: the selected card is never under the inspector ─────────────────────────────────────
+
+export interface ScreenRect { left: number; top: number; right: number; bottom: number }
+
+/** Screen px kept free between a revealed card and the inspector / film dock. */
+export const UNCOVER_PAD = 24;
+
+/**
+ * Pure: the smallest pan (screen px, zoom unchanged) that brings `card` inside `view` (the canvas minus the
+ * inspector and the film dock), or null when it is already fully shown. A card wider / taller than the view keeps
+ * its left / top edge (title, inputs, the start of the output line) in view.
+ */
+export function uncoverShift(card: ScreenRect, view: ScreenRect, pad = UNCOVER_PAD): { dx: number; dy: number } | null {
+  const axis = (lo: number, hi: number, vLo: number, vHi: number): number => {
+    let d = 0;
+    if (hi > vHi - pad) d = vHi - pad - hi;
+    if (lo + d < vLo + pad) d = vLo + pad - lo;
+    return Math.round(d);
+  };
+  const dx = axis(card.left, card.right, view.left, view.right);
+  const dy = axis(card.top, card.bottom, view.top, view.bottom);
+  return dx || dy ? { dx, dy } : null;
 }

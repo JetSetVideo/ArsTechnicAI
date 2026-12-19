@@ -23,7 +23,7 @@ import { pictureForGenerator } from '@/lib/pipeline/layers';
 import { formatUsd } from '@/lib/usage/pricing';
 import { useUserStore } from '@/stores/userStore';
 import { apiErrorFrom, clearModelFailure, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
-import type { AssetLayer, NodeVariant } from '@/types/pipeline';
+import type { AssetLayer, NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 
 export type RunScope = 'first' | 'all';
 
@@ -51,7 +51,7 @@ export function confirmLimit(params: Record<string, unknown>): number {
   return Number.isFinite(v) && v >= 0 ? v : 1;
 }
 
-/** Items a scope runs: the very first run, or all of them. */
+/** Items a scope runs: the very first run, or all of them. (R16 FIX K2: pendingRun's 'first' = the first item NOT made yet.) */
 export function itemsFor(plan: GeneratePlan, scope: RunScope): PlanItem[] {
   return scope === 'first' ? plan.items.slice(0, 1) : plan.items;
 }
@@ -67,15 +67,47 @@ export function hashKey(text: string): string {
   return `${(h >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
 }
 
+/** What one item SENDS (no run number: How many 3 → 1 keeps copy 1 of each combination = the same call). */
+function itemContent(plan: GeneratePlan, item: PlanItem): string {
+  return hashKey(JSON.stringify([
+    item.setLabel ?? '', item.vars, item.copy, item.prompt,
+    item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), plan.call,
+  ]));
+}
+
+/** Every item key of a plan, once per plan: the k-th identical item (a list with "red" twice) gets `~k`. */
+const PLAN_KEYS = new WeakMap<GeneratePlan, Map<PlanItem, string>>();
+function planItemKeys(plan: GeneratePlan): Map<PlanItem, string> {
+  let m = PLAN_KEYS.get(plan);
+  if (m) return m;
+  m = new Map();
+  const seen = new Map<string, number>();
+  for (const it of plan.items) {
+    const base = itemContent(plan, it);
+    const k = (seen.get(base) ?? 0) + 1;
+    seen.set(base, k);
+    m.set(it, k === 1 ? base : `${base}~${k}`);
+  }
+  PLAN_KEYS.set(plan, m);
+  return m;
+}
+
 /**
  * R16 H6 (SEC-01): what one run SENDS — same key = the same paid call. The file name, title, project name, format and
  * Save to are NOT in it (renaming never re-pays); neither is the seed (no Generate model takes one, H5).
+ * R16 FIX K1 (BRK-02): nor the run number `n` — narrowing a batch (How many 3 → 1, one list value less) keeps the keys
+ * of the items that stay, so they are done (0 calls). Keys made by d807c11 (with `n`) are still read (`r16v1ItemKey`).
  */
 export function itemKey(plan: GeneratePlan, item: PlanItem): string {
-  return memoItemKey(item, () => hashKey(JSON.stringify([
+  return memoItemKey(item, () => planItemKeys(plan).get(item) ?? itemContent(plan, item));
+}
+
+/** The d807c11 key (run number inside): only read, so pictures made with it still count as made. */
+function r16v1ItemKey(plan: GeneratePlan, item: PlanItem): string {
+  return hashKey(JSON.stringify([
     item.n, item.setLabel ?? '', item.vars, item.copy, item.prompt,
     item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), plan.call,
-  ])));
+  ]));
 }
 
 /** The R10–R15 key (stem, ext and seed inside): only read, so batches saved before R16 still count as done. */
@@ -116,20 +148,48 @@ function legacyBatchKeyOf(plan: GeneratePlan, scope: RunScope, params: Record<st
 }
 
 export interface PendingRun {
-  /** Items this click would pay for (all of them, or only the ones not saved yet when resuming). */
+  /** Items this click would pay for (all of them, or only the ones not made yet). */
   items: PlanItem[];
   usd: number;
-  /** Items of the same batch already saved (not paid again). */
+  /** Items of the plan already made and still on the card (not paid again). */
   saved: number;
-  /** Same batch as the newest versions and not finished → only the rest runs. */
+  /** Some items are made, the rest runs. */
   resuming: boolean;
-  /** Same batch, every item saved, inputs and params unchanged → nothing to do for Run pipeline. */
+  /** Every item is made and still on the card → nothing to do for Run pipeline. */
   upToDate: boolean;
   batchKey: string;
-  /** Run id to stamp on the new versions (kept when resuming). */
+  /** Run id to stamp on the new versions (kept when resuming the newest batch). */
   batchRun: string;
-  /** R16 STAB-01: item keys (R16 format) of this batch already saved — the runner carries them on in `meta.doneItems`. */
+  /** R16 STAB-01: item keys of this plan already made — the runner carries them on in `meta.doneItems`. */
   doneItems: string[];
+  /**
+   * R16 FIX K1: of `items`, how many were made before (in the card's ledger `params.__made`) and whose picture is no
+   * longer on the card (undo, deleted version) — running them PAYS AGAIN, so it always asks first (R15 D1).
+   */
+  again: number;
+  againUsd: number;
+}
+
+/** R16 FIX K1: the node-level ledger of made item keys (outside versions: survives undo, deletes and the 24 cap). */
+export const MADE_PARAM = '__made';
+/** Oldest keys drop first past this many (≈ 30 bytes each). */
+export const MADE_CAP = 2000;
+
+/** The card's ledger (only when it was written for THIS card: a duplicated / pasted card starts empty). */
+export function madeKeys(node: { id: string; params?: Record<string, unknown> }): string[] {
+  const raw = node.params?.[MADE_PARAM] as { of?: unknown; keys?: unknown } | undefined;
+  if (!raw || raw.of !== node.id || !Array.isArray(raw.keys)) return [];
+  return raw.keys.filter((k): k is string => typeof k === 'string');
+}
+
+/** The ledger with `keys` added (same object when nothing is new). Capped by count, oldest dropped. */
+export function withMade(node: { id: string; params: Record<string, unknown> }, keys: readonly string[]): Record<string, unknown> {
+  const have = madeKeys(node);
+  const set = new Set(have);
+  const add = keys.filter((k) => typeof k === 'string' && k && !set.has(k) && (set.add(k), true));
+  if (!add.length) return node.params;
+  const all = [...have, ...add];
+  return { ...node.params, [MADE_PARAM]: { of: node.id, keys: all.length > MADE_CAP ? all.slice(all.length - MADE_CAP) : all } };
 }
 
 const metaStr = (v: NodeVariant | undefined, k: string): string | undefined =>
@@ -140,46 +200,57 @@ const metaList = (v: NodeVariant | undefined, k: string): string[] => {
   return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
 };
 
+/** Item keys whose picture is on the card: each kept version's own key + the `doneItems` it carries (24-cap safe). */
+function onCardKeys(variants: readonly NodeVariant[]): Set<string> {
+  const on = new Set<string>();
+  for (const v of variants) {
+    const k = metaStr(v, 'itemKey');
+    if (k) on.add(k);
+    for (const d of metaList(v, 'doneItems')) on.add(d);
+  }
+  return on;
+}
+
 /**
- * What a Run (scope) would do now, given the node's saved versions. Pure: panel, runner and Run pipeline share it.
- * R16 STAB-01/STR-01: "done" no longer depends on the versions the card KEEPS (24): the newest version of a batch
- * carries `meta.doneItems` = every item of that batch saved so far, so a 30-item batch is up to date after 30 saves.
+ * What a Run (scope) would do now. Pure: card, toolbar quote and runner share it.
+ * R16 FIX K1 (BRK-01/02/03): freshness is per ITEM, across every batch on the card — an item whose key is on a kept
+ * version (or in the doneItems a kept version carries, for batches past the 24 cap) is made: 0 calls. Changing a
+ * setting and changing it back, or lowering How many, therefore pays nothing. An item in the card's ledger whose
+ * picture is gone (undo, delete) is `again`: it runs only after a confirm.
+ * K2: scope 'first' = the first item not made yet (Try 1 first); the full run then pays only the rest.
  */
 export function pendingRun(node: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }, plan: GeneratePlan, scope: RunScope, now = Date.now()): PendingRun {
-  const all = itemsFor(plan, scope);
-  const batchKey = batchKeyOf(plan, scope, node.params);
+  const all = plan.items;
+  const batchKey = batchKeyOf(plan, 'all', node.params);
   const variants = node.variants ?? [];
+  const on = onCardKeys(variants);
+  const isDone = (it: PlanItem): boolean => on.has(itemKey(plan, it))
+    || (on.size > 0 && (on.has(r16v1ItemKey(plan, it)) || on.has(legacyItemKey(plan, it))));
+  const left = on.size ? all.filter((it) => !isDone(it)) : all;
+  const leftSet = new Set(left);
+  const doneItems = left.length === all.length ? [] : all.filter((it) => !leftSet.has(it)).map((it) => itemKey(plan, it));
+  // A resumed batch keeps the newest run id (one Film entry / one batch); a new batch gets its own.
   const newest = variants.find((v) => metaStr(v, 'batchKey'));
   const lastRun = metaStr(newest, 'batchRun');
-  const fresh = (): PendingRun => ({
-    items: all, usd: all.reduce((s, it) => s + it.usd, 0), saved: 0, resuming: false, upToDate: false,
-    batchKey, batchRun: `${node.id}-${now.toString(36)}`, doneItems: [],
-  });
-  if (!newest || !lastRun) return fresh();
-  // A batch saved before R16 carries the old key (file name inside): still recognised, never re-paid for that.
-  let legacy: string | undefined;
-  const sameBatch = (v: NodeVariant): boolean => {
-    const k = metaStr(v, 'batchKey');
-    if (k === batchKey) return true;
-    legacy ??= legacyBatchKeyOf(plan, scope, node.params);
-    return k === legacy;
-  };
-  if (!sameBatch(newest)) return fresh();
-  const done = new Set<string>(metaList(newest, 'doneItems'));
-  for (const v of variants) {
-    if (metaStr(v, 'batchRun') !== lastRun || !sameBatch(v)) continue;
-    const k = metaStr(v, 'itemKey');
-    if (k) done.add(k);
-    for (const d of metaList(v, 'doneItems')) done.add(d);
+  const sameBatch = !!lastRun && (metaStr(newest, 'batchKey') === batchKey
+    || metaStr(newest, 'batchKey') === legacyBatchKeyOf(plan, 'all', node.params));
+  const freshRun = `${node.id}-${now.toString(36)}`;
+  if (left.length === 0) {
+    // Up to date. A deliberate Run again (toolbar, confirmed) re-makes the whole batch as a new one.
+    const items = itemsFor(plan, scope);
+    return {
+      items, usd: items.reduce((sum, it) => sum + it.usd, 0), saved: all.length, resuming: false, upToDate: true,
+      batchKey, batchRun: freshRun, doneItems, again: 0, againUsd: 0,
+    };
   }
-  const isDone = (it: PlanItem): boolean => done.has(itemKey(plan, it)) || (legacy !== undefined && done.has(legacyItemKey(plan, it)));
-  const left = all.filter((it) => !isDone(it));
-  const leftSet = new Set(left);
-  const doneItems = all.filter((it) => !leftSet.has(it)).map((it) => itemKey(plan, it));
-  if (left.length === 0) return { ...fresh(), upToDate: true, saved: all.length, doneItems };
+  const items = scope === 'first' ? left.slice(0, 1) : left;
+  const ledger = new Set(madeKeys(node));
+  const again = ledger.size ? items.filter((it) => ledger.has(itemKey(plan, it))) : [];
   return {
-    items: left, usd: left.reduce((s, it) => s + it.usd, 0), saved: all.length - left.length, resuming: true,
-    upToDate: false, batchKey, batchRun: lastRun, doneItems,
+    items, usd: items.reduce((sum, it) => sum + it.usd, 0), saved: all.length - left.length,
+    resuming: left.length < all.length, upToDate: false, batchKey,
+    batchRun: left.length < all.length && sameBatch ? lastRun! : freshRun, doneItems,
+    again: again.length, againUsd: again.reduce((sum, it) => sum + it.usd, 0),
   };
 }
 
@@ -225,7 +296,12 @@ export interface GenerateDeps {
   now?: () => number;
   /** R16 STR-02: false once the card was deleted — the batch stops before the next paid call. */
   alive?: (nodeId: string) => boolean | Promise<boolean>;
+  /** R16 FIX K3: the card's batch key as it is NOW (undefined = deleted / unknown) — edits during a run are reported. */
+  liveBatchKey?: (nodeId: string) => string | undefined | Promise<string | undefined>;
 }
+
+/** R16 FIX K3 (BRK-09): the card's note when it was edited while it ran. */
+export const CHANGED_DURING_RUN = 'changed during the run — applies next run (this run used the settings it started with)';
 
 /** R16 STR-07: an answer that says the model does not exist / is not served — every later item fails the same way. */
 export const MODEL_GONE_RE = /not found|not supported|no longer available|is not available|unknown model|model .*does not exist/i;
@@ -288,13 +364,21 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
   if (!approval && usd > limit) {
     throw new Error(`Not run: ${plan.formula} ≈ ${formatUsd(usd)} is over your ${formatUsd(limit)} limit. Open Generate and press Run all to confirm — nothing was sent or spent.`);
   }
+  // R16 FIX K1: pictures made before and taken off the card (undo, delete) are only made again after a confirm.
+  if (!approval && pending.again > 0) {
+    throw new Error(`Not run: ${pending.again === 1 ? '1 picture was' : `${pending.again} pictures were`} made before and taken off the card — making ${pending.again === 1 ? 'it' : 'them'} again pays again. Press Run again in the toolbar to confirm — nothing was sent or spent.`);
+  }
   // The graph changed between the click (or the Run pipeline quote) and the run: never spend past what was approved.
   if (approval && usd > approval.usd * 1.05 + 0.005) {
     throw new Error(`Not run: the batch grew to ≈ ${formatUsd(usd)} since you confirmed ≈ ${formatUsd(approval.usd)}. Check it and press Run again — nothing was sent.`);
   }
 
+  // R16 FIX K1: every picture is already on the card — only a confirmed Run again (approval) makes the batch again.
+  if (pending.upToDate && !approval) throw new Error('Nothing to make: every picture of this batch is already on the card — nothing was sent or spent.');
   const items = pending.items;
-  const batchTotal = itemsFor(plan, scope).length;
+  const batchTotal = plan.items.length;
+  /** R16 FIX K3 (BRK-09): what the card asks for when the run starts — an edit made during the run applies next run. */
+  const startKey = batchKeyOf(plan, 'all', node.params);
   const params0 = node.params;
   const saveTo0 = String(paramOf<string>(params0, 'saveTo') ?? 'project');
   // R16 SEC-07/STR-03: ask the server BEFORE the first paid call whether it can save there (owner-only folders,
@@ -459,6 +543,11 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
   }
   const before = pending.saved;
   if (switchNote) problems.unshift(switchNote);
+  // R16 FIX K3 (BRK-09): the batch ran on the settings it started with (that is what was priced and approved).
+  if (deps.liveBatchKey && saved > 0) {
+    const live = await Promise.resolve(deps.liveBatchKey(node.id)).catch(() => undefined);
+    if (live && live !== startKey) problems.push(CHANGED_DURING_RUN);
+  }
   if (saved === 0) throw new Error(problems.join('\n') || 'Nothing was generated');
   if (problems.length) ctx.warn?.(`${before + saved} of ${batchTotal} saved · ${problems.join(' · ')}`);
 }
@@ -491,7 +580,34 @@ export function browserGenerateDeps(): GenerateDeps {
       const { usePipelineStore } = await import('@/stores/pipelineStore');
       return usePipelineStore.getState().nodes.some((n) => n.id === nodeId);
     },
+    liveBatchKey: async (nodeId) => {
+      const { usePipelineStore } = await import('@/stores/pipelineStore');
+      const st = usePipelineStore.getState();
+      const live = st.nodes.find((n) => n.id === nodeId);
+      return live ? batchKeyOf(facePlan(live, st.nodes, st.edges), 'all', live.params) : undefined;
+    },
   };
+}
+
+/** R16 FIX K4: titles of the wired cards that run and have nothing yet (the Generate runs after them). */
+export function waitsForOf(node: { id: string }, nodes: readonly PipelineNode[], edges: readonly PipelineEdge[]): string[] {
+  const out: string[] = [];
+  for (const e of edges) {
+    if (e.to !== node.id) continue;
+    const src = nodes.find((n) => n.id === e.from);
+    if (!src || src.variants.length > 0) continue;
+    const exec = PIPELINE_NODE_DEFS[src.type]?.execution;
+    const runs = !!exec && exec !== 'author' && exec !== 'import'
+      || (src.type === 'prompt' && typeof src.params?.generationMode === 'string' && src.params.generationMode !== 'hand');
+    if (runs && !out.includes(src.title)) out.push(src.title);
+  }
+  return out;
+}
+
+/** "waits for Generate 1 (runs first)" — the card subtitle and the toolbar share it. */
+export const WAITS_PREFIX = 'waits for ';
+export function waitsLine(titles: readonly string[]): string {
+  return `${WAITS_PREFIX}${titles.join(', ')} (runs first)`;
 }
 
 /** R16 H3: the plan the card face already built (same project → same planCache entry, no second plan per key). */
@@ -504,7 +620,10 @@ registerRunner('generate', (ctx) => runGenerate(ctx, browserGenerateDeps()), {
   // own Generate branch first, so the toolbar quote is unchanged.
   blocker: (node, nodes, edges) => {
     const plan = facePlan(node, nodes, edges);
-    return plan.blockers.length ? (plan.blockerShort ?? plan.blockers[0]) : undefined;
+    if (!plan.blockers.length) return undefined;
+    // R16 FIX K4: inputs that run first are not a set-up problem — "waits for <card> (runs first)".
+    const waits = waitsForOf(node, nodes, edges);
+    return waits.length ? waitsLine(waits) : (plan.blockerShort ?? plan.blockers[0]);
   },
   estimate: (node, nodes, edges) => {
     const plan = facePlan(node, nodes, edges);

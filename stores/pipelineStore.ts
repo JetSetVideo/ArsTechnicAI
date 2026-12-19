@@ -46,7 +46,7 @@ import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
 import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, nodeRunEstimate, quoteRun, RAN_KEY_META, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
 import { cardEditLabel, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
-import { approveGenerateRun, pendingRun } from '@/lib/pipeline/runners/generate';
+import { approveGenerateRun, madeKeys, MADE_PARAM, pendingRun, withMade, type RunScope } from '@/lib/pipeline/runners/generate';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
 import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { loopRefusal, wouldCloseLoop } from '@/lib/pipeline/wireGesture';
@@ -352,7 +352,7 @@ interface PipelineState {
    * `needs-confirm` when the total is over the project limit and `approvedUsd` (the total the user confirmed) does
    * not cover it, skips done + unchanged nodes, and does nothing while any node runs (`busy`).
    */
-  runAll: (apiKey: string, opts?: { approvedUsd?: number; only?: readonly string[]; again?: boolean }) => Promise<RunAllOutcome>;
+  runAll: (apiKey: string, opts?: { approvedUsd?: number; only?: readonly string[]; again?: boolean; first?: boolean }) => Promise<RunAllOutcome>;
   stopRun: () => void;
   /** Drops errors left by retired Gemini ids so the node can be run again. */
   clearRetiredModelErrors: () => void;
@@ -781,11 +781,57 @@ function settleRunning(nodes: PipelineNode[]): PipelineNode[] {
   return nodes.map((n) => (n.status === 'running' && !running.has(n.id) ? { ...n, status: 'idle', progress: undefined } : n));
 }
 
+/**
+ * R16 FIX K1: undo/redo restore cards as they were, but what was PAID stays paid — each Generate keeps the made-item
+ * ledger it has now (`params.__made`), so an undone batch is "made before" (Run again asks first), never new.
+ */
+function carryMade(nodes: PipelineNode[]): PipelineNode[] {
+  const now = new Map(usePipelineStore.getState().nodes.map((n) => [n.id, n]));
+  let changed = false;
+  const out = nodes.map((n) => {
+    const cur = now.get(n.id);
+    if (n.type !== 'generate' || !cur || cur.params?.[MADE_PARAM] === n.params?.[MADE_PARAM]) return n;
+    const keys = madeKeys(cur);
+    if (!keys.length) return n;
+    const params = withMade(n, keys);
+    if (params === n.params) return n;
+    changed = true;
+    return { ...n, params };
+  });
+  return changed ? out : nodes;
+}
+
+/** R16 FIX K3 (BRK-04): the running card whose versions `entry` would change (undo/redo is refused while it runs). */
+function runningCardTouched(entry: UndoEntry): PipelineNode | null {
+  const st = usePipelineStore.getState();
+  const running = new Set([...st.runningNodeIds, ...ACTIVE_RUNS]);
+  if (!running.size) return null;
+  for (const id of running) {
+    const cur = st.nodes.find((n) => n.id === id);
+    if (!cur) continue;
+    const then = entry.nodes.find((n) => n.id === id);
+    if (!then) return cur;
+    if (then.variants.length !== cur.variants.length || then.variants.some((v, i) => v.id !== cur.variants[i]?.id)) return cur;
+  }
+  return null;
+}
+
+/** R16 FIX K3: "Stop the run first" — one toast, not a pile of them. */
+function refuseWhileRunning(card: PipelineNode, what: 'Undo' | 'Redo') {
+  const toasts = useToastStore.getState();
+  const title = 'Stop the run first';
+  toasts.toasts.filter((t) => t.title === title).forEach((t) => toasts.removeToast(t.id));
+  toasts.addToast({
+    type: 'warning', title, duration: 6000,
+    message: `${card.title || 'Generate'} is running. ${what} would take paid pictures off the card while it is still making them — press Stop, then ${what.toLowerCase()}. Nothing was changed.`,
+  });
+}
+
 function applyUndo(entry: UndoEntry) {
   restoringUndo = true;
   usePipelineStore.setState({
     ...entry,
-    nodes: settleRunning(entry.nodes),
+    nodes: carryMade(settleRunning(entry.nodes)),
     pendingEdge: null,
   });
   restoringUndo = false;
@@ -1263,8 +1309,10 @@ export const usePipelineStore = create<PipelineState>()(
           updatedAt: now,
           version: variant.version ?? nextVersion,
         };
+        // R16 FIX K1: a Generate item made = its key in the card's ledger (outside versions: undo/delete/cap never lose it).
+        const made = node?.type === 'generate' && typeof v.meta?.itemKey === 'string' ? [v.meta.itemKey] : null;
         const addTo = (n: PipelineNode): PipelineNode => (n.id === nodeId
-          ? { ...n, variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
+          ? { ...n, ...(made ? { params: withMade(n, made) } : {}), variants: [v, ...n.variants].slice(0, variantCap(n)), activeVariantId: v.id }
           : n);
         // R16 STAB-03: a version from a running Generate batch joins that batch's ONE undo step.
         const run = typeof v.meta?.batchRun === 'string' ? v.meta.batchRun : undefined;
@@ -1284,7 +1332,9 @@ export const usePipelineStore = create<PipelineState>()(
             }
             if (undoGroup) undoGroup.baseline = inject(undoGroup.baseline);
             for (const item of redoStack) item.entry = inject(item.entry);
+            const oldLabel = undoLabels[at];
             undoLabels[at] = batchStepLabel(step);
+            useLogStore.getState().relabel?.(oldLabel, undoLabels[at]);
             restoringUndo = true; // no step of its own; autosave still sees it
             try { set((s) => ({ nodes: s.nodes.map(addTo) })); } finally { restoringUndo = false; }
             publishUndo();
@@ -2644,7 +2694,9 @@ export const usePipelineStore = create<PipelineState>()(
         const modelBlock = (n: PipelineNode) => (modelBlocked(n, apiKey) ? 'model unavailable to your key' : undefined);
         // R15 RP-1 (D1): `again` = the user asked to run done + unchanged cards again; a paid re-run needs approval.
         const again = opts?.again === true;
-        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock, again });
+        // R16 FIX K2: "Try 1 first" = the selected Generate's first item not made yet, through the same quote + approval.
+        const first = opts?.first === true && !!opts.only?.length;
+        const quote = quoteRun(get().nodes, get().edges, { project, hasKey: !!apiKey, stageOrder, only: opts.only, modelBlock, again, first });
         if (quote.needsConfirm && !approvalCovers(opts.approvedUsd, quote.usd)) return { status: 'needs-confirm', quote };
         set({ isRunning: true });
         // R15 FIX BRK-01: cards refused because their price grew past the approval, and everything downstream of them
@@ -2665,9 +2717,10 @@ export const usePipelineStore = create<PipelineState>()(
               if (node.type === 'generate') {
                 // Re-check now that upstream ran: an unchanged, complete batch is not paid again.
                 const plan = generatePlan(node, runInputsFromGraph(id, now.nodes, now.edges), { project, hasKey: !!apiKey, graph: { nodes: now.nodes, edges: now.edges } });
-                if (!q.again && pendingRun(node, plan, 'all').upToDate) return;
+                const scope: RunScope = first && opts.only!.includes(id) ? 'first' : 'all';
+                if (!q.again && pendingRun(node, plan, scope).upToDate) return;
                 // The quoted price is the approval: the runner refuses a batch that grew past it.
-                approveGenerateRun(id, 'all', q.usd);
+                approveGenerateRun(id, scope, q.usd);
               } else if (q.paid && !q.again && isUpToDate(node, now.nodes, now.edges)) {
                 return;
               }
@@ -2710,6 +2763,10 @@ export const usePipelineStore = create<PipelineState>()(
           clearTimeout(undoGroup.timer);
           commitUndoGroup();
         }
+        // R16 FIX K3 (BRK-04): never take a running card's versions off it (they are paid; the batch still runs).
+        const peek = undoStack[undoStack.length - 1];
+        const busy = peek ? runningCardTouched(peek) : null;
+        if (busy) { refuseWhileRunning(busy, 'Undo'); return; }
         const entry = undoStack.pop();
         if (!entry) return;
         const label = undoLabels.pop() ?? 'Edited the pipeline';
@@ -2729,6 +2786,9 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       redo: () => {
+        const peek = redoStack[redoStack.length - 1];
+        const busy = peek ? runningCardTouched(peek.entry) : null;
+        if (busy) { refuseWhileRunning(busy, 'Redo'); return; }
         const next = redoStack.pop();
         if (!next) return;
         if (undoGroup) commitUndoGroup();

@@ -65,6 +65,9 @@ import { useParentScripts, useTagPicker } from './useParentScripts';
 import styles from './WorkshopFlow.module.css';
 import { assetFormatLabel, isImportPictureNode, requestImport } from './import/ImportPictures';
 import importStyles from './import/ImportPictures.module.css';
+import { VERSIONS_TAB } from './inspector/tabs';
+import { usableCanvasRect } from './flow/useViewGlide';
+import { uncoverShift } from './nodePanels/generateFaceModel';
 
 // R15.2 SP-2: the fit toggle writes through the pipeline store (one undo step per press, labelled with the card name).
 bindFitStore(
@@ -208,6 +211,53 @@ function importDisplayTitle(
     title: custom ? node.title : isLegacyImportType(node.type) ? displayTitle(node) : `Import .${format.toLowerCase()}`,
     subtitle: baseName || `Bring your own .${format.toLowerCase()}`,
   };
+}
+
+// ── R16 FIX K5 / ADV-10: reveal the selected card when the inspector covers it ───────────────────────────────
+/** Pointer buttons held anywhere (one capture listener): a reveal never pans the view under a drag. */
+let pointersHeld = 0;
+let pointerWatch = false;
+function watchPointers(): void {
+  if (pointerWatch || typeof window === 'undefined') return;
+  pointerWatch = true;
+  window.addEventListener('pointerdown', () => { pointersHeld += 1; }, true);
+  const up = () => { pointersHeld = Math.max(0, pointersHeld - 1); };
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
+  window.addEventListener('blur', () => { pointersHeld = 0; });
+}
+// Installed at load: the press that selects the card must already be counted.
+watchPointers();
+/** Inspector mount + slide. setTimeout, not rAF (a hidden tab never fires rAF). */
+const UNCOVER_WAIT_MS = 280;
+
+/**
+ * When `on` becomes true (the card was just selected), wait for the inspector, then pan — zoom unchanged — just
+ * enough that the card sits inside the free canvas (not under the inspector or the film dock). Waits for any held
+ * pointer to be released first, so a press-and-drag on the card is never disturbed. Viewport only: no undo step.
+ */
+function useUncoverSelected(on: boolean, nodeId: string, cardRef: React.RefObject<HTMLElement>): void {
+  useEffect(() => {
+    if (!on || typeof window === 'undefined') return undefined;
+    watchPointers();
+    let timer = 0;
+    let tries = 0;
+    const check = () => {
+      tries += 1;
+      if (pointersHeld > 0 && tries < 100) { timer = window.setTimeout(check, 120); return; }
+      const el = cardRef.current;
+      const root = el?.closest<HTMLElement>('[aria-roledescription="canvas"]');
+      if (!el || !root) return;
+      const panel = root.parentElement?.querySelector('[data-inspector-panel]');
+      if (!panel && tries < 4) { timer = window.setTimeout(check, UNCOVER_WAIT_MS); return; }
+      const shift = uncoverShift(el.getBoundingClientRect(), usableCanvasRect(root));
+      if (!shift) return;
+      const { viewport, setViewport } = usePipelineStore.getState();
+      setViewport({ ...viewport, x: viewport.x + shift.dx, y: viewport.y + shift.dy });
+    };
+    timer = window.setTimeout(check, UNCOVER_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [on, nodeId, cardRef]);
 }
 
 /** `:focus-visible` (keyboard focus) on browsers that know it; true elsewhere. */
@@ -405,6 +455,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
 
   const cardRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  // R16 FIX K5 / ADV-10: a selected Generate is never left under the inspector (its output line names the next file).
+  useUncoverSelected(isSelected && node.type === 'generate', node.id, cardRef);
   const dragRef = useRef<{
     startX: number; startY: number; origX: number; origY: number; moved: boolean; x: number; y: number;
     /** W7 D7: every card that moves with this one (null = single-card drag). */
@@ -1310,8 +1362,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   className={`${styles.previewBadge} ${node.variants.filter((v) => v.image).length > 1 ? styles.previewBadgeTop : ''}`}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
-                  title={`${versionsLabel(node.variants.length)} — open Layers & versions in the inspector`}
-                  aria-label={`${versionsLabel(node.variants.length)} — open Layers & versions`}
+                  // R16 FIX ADV-06 (H10): the tab is "Versions" — say the tab's own name.
+                  title={`${versionsLabel(node.variants.length)} — open ${VERSIONS_TAB.label} in the inspector`}
+                  aria-label={`${versionsLabel(node.variants.length)} — open ${VERSIONS_TAB.label}`}
                 >
                   <Layers size={12} aria-hidden />
                   {versionsLabel(node.variants.length)}
@@ -1328,8 +1381,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   data-deck
                   className={styles.variantBadge}
                   onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
-                  title="Open Layers & Versions in Inspector"
-                  aria-label={`Layers & versions (${node.variants.length})`}
+                  title={`Open ${VERSIONS_TAB.label} in the inspector`}
+                  aria-label={`${versionsLabel(node.variants.length)} — open ${VERSIONS_TAB.label}`}
                 >
                   <Layers size={10} />
                   {node.variants.length > 0 ? node.variants.length : '+'}

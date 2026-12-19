@@ -25,8 +25,16 @@ import { isBlockedFolder } from './saveFolder';
 // them BEFORE paying; this server keeps refusing with the same rules.
 export { checkSaveFolder, isBlockedFolder } from './saveFolder';
 
-/** Server folder guard: the old expand blocklist + ~/Library, /private, dot-folders (lib/files/saveFolder.ts). */
-const offLimits = (folder: string): boolean => isSystemPath(folder) || isBlockedFolder(folder, os.homedir());
+/**
+ * R16 FIX K7: the app's own checkout (process.cwd(): code, public/, .ars-data) and ARS_DATA_DIR are never an
+ * "Another folder" target. The library (public/generated) is written only through its own branch.
+ */
+export function appRoots(): string[] {
+  return [process.cwd(), process.env.ARS_DATA_DIR ?? ''].filter((r) => r.trim().length > 0);
+}
+
+/** Server folder guard: the old expand blocklist + ~/Library, /private, dot-folders, the app (lib/files/saveFolder.ts). */
+const offLimits = (folder: string): boolean => isSystemPath(folder) || isBlockedFolder(folder, os.homedir(), appRoots());
 
 // ── R16 SEC-04/05: real paths, not typed paths ───────────────────────────────
 // The typed path is only half the story: `/Volumes/Macintosh HD` links to `/`, a folder can be a symlink into
@@ -59,7 +67,8 @@ export async function realPathOf(abs: string): Promise<string | null> {
 export async function assertRealFolder(folder: string): Promise<string> {
   const real = await realPathOf(folder);
   const home = await fs.realpath(os.homedir()).catch(() => os.homedir());
-  if (!real || isSystemPath(real) || isBlockedFolder(real, home)) throw new SaveOutputError('System folders are off limits');
+  const roots = await Promise.all(appRoots().map((r) => fs.realpath(r).then(macAlias).catch(() => r)));
+  if (!real || isSystemPath(real) || isBlockedFolder(real, home, [...appRoots(), ...roots])) throw new SaveOutputError('System folders are off limits');
   return real;
 }
 
@@ -197,6 +206,12 @@ export function resolveOutputFolder(req: Pick<SaveOutputRequest, 'saveTo' | 'fol
     if (typeof req.originPath === 'string' && req.originPath.trim()) {
       try { dir = path.dirname(cleanUserPath(req.originPath)); } catch { dir = ''; }
     }
+    // R16 FIX K7: a picture that already lives in the library (its outputPath is in public/generated, inside the
+    // app checkout) saves beside itself = into the library, by the library's rules (flat, owner sidecar).
+    const lib = path.resolve(generatedDir());
+    if (dir && (path.resolve(dir) === lib || path.resolve(dir).startsWith(`${lib}${path.sep}`))) {
+      return { folder: generatedDir(), library: true, fellBack: false };
+    }
     if (dir) {
       const folder = saveTo === 'subfolder' ? path.join(dir, sub || 'generated') : dir;
       if (offLimits(folder)) throw new SaveOutputError('System folders are off limits');
@@ -331,6 +346,52 @@ export async function saveOutput(req: SaveOutputRequest): Promise<SaveOutputResu
     ...(version !== undefined ? { version } : {}),
     ...(req.lossless === true && req.kind === 'image' && ext === 'webp' ? { lossless: true } : {}),
   };
+}
+
+// ── R16 FIX K5 (lane SAFE): the names the next saves into the LIBRARY will really get ───────────────────────────
+const NAME_EXTS = /\.(webp|png|jpg|jpeg|txt|json|md)$/i;
+const MAX_NAMES = 500;
+
+/** "hero_{v}.png" → { stem: 'hero_{v}', ext: 'png' }; a bare stem is a picture (webp, the save default). */
+function splitName(raw: string): { stem: string; ext: string } {
+  const s = String(raw ?? '');
+  const m = NAME_EXTS.exec(s);
+  if (!m) return { stem: s, ext: 'webp' };
+  const ext = m[1].toLowerCase();
+  return { stem: s.slice(0, -m[0].length), ext: ext === 'jpeg' ? 'jpg' : ext };
+}
+
+/**
+ * Read-only: the file names the next `count` saves into the project library (public/generated) would get, in order.
+ * Each entry of `stems` is a stem the runner sends (`{v}` kept) with or without its extension (`.webp|png|jpg|txt|
+ * json|md`; none = webp). Entries are used in order and cycle when `count` > stems.length (default count =
+ * stems.length, max 500). Same rules as saveOutput: library cleaning (`libraryStem(sanitizeStem())`), `{v}` = next free
+ * version for that name against the folder, a taken name → `_2`, `_3`… Each answer counts as taken for the next one,
+ * exactly like consecutive saves. Writes nothing; a missing folder = nothing taken.
+ */
+export async function nextFreeNames(stems: string[], count?: number): Promise<string[]> {
+  const list = Array.isArray(stems) ? stems.filter((s) => typeof s === 'string') : [];
+  if (!list.length) return [];
+  const n = Math.max(0, Math.min(MAX_NAMES, Math.floor(Number.isFinite(count as number) ? (count as number) : list.length)));
+  let names: string[] = [];
+  try { names = await fs.readdir(generatedDir()); } catch { /* no library yet */ }
+  const taken = new Set(names);
+  const out: string[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const { stem: raw, ext } = splitName(list[i % list.length]);
+    const stem = libraryStem(sanitizeStem(raw));
+    let name: string;
+    if (hasVersionToken(stem)) {
+      let v = nextVersion(stem, taken);
+      name = `${withVersion(stem, v)}.${ext}`;
+      while (taken.has(name)) { v += 1; name = `${withVersion(stem, v)}.${ext}`; }
+    } else {
+      name = uniqueName(stem, ext, (f) => taken.has(f));
+    }
+    taken.add(name);
+    out.push(name);
+  }
+  return out;
 }
 
 const PREVIEW_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };

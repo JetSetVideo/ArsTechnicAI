@@ -23,6 +23,9 @@ import dynamic from 'next/dynamic';
 import { effectiveTab, fieldDomId, hasPictureOutput, inspectorTabsFor, nextTabIndex, type InspectorTab } from './inspector/tabs';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { displayTitle } from '@/lib/pipeline/nodeDisplay';
+import { titleFieldValue } from '@/lib/canvas/typing';
+import { BIBLE_NODE_TYPE } from '@/lib/bible/model';
+import { inspectorFamilyStyle } from '@/lib/pipeline/typeFamily';
 import { LinkedAssetsPanel } from './inspector/LinkedAssetsPanel';
 import { InspectorPreview } from './inspector/InspectorPreview';
 import insp from './inspector/Inspector.module.css';
@@ -248,6 +251,24 @@ const FieldWidget: React.FC<{
 const parseTags = (text: string) => text.split(',').map((t) => t.trim()).filter(Boolean);
 
 /**
+ * R16 K10 (ADV-03): the inspector title of every card but a Character (whose field edits its bible name). Live rename
+ * as before, but the field shows the RAW text being typed — `displayTitle` trims, so a typed space vanished.
+ */
+function NodeTitleInput({ node, className }: { node: PipelineNode; className?: string }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => { setDraft(null); }, [node.id]);
+  return (
+    <input
+      className={className}
+      aria-label="Node title"
+      value={titleFieldValue(draft, node.title, displayTitle(node))}
+      onChange={(e) => { setDraft(e.target.value); usePipelineStore.getState().renameNode(node.id, e.target.value); }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+}
+
+/**
  * R14 FIX (ADVOCATE-15): the field shows what the user TYPES (spaces, a trailing comma) and stores the parsed list;
  * it re-syncs from the stored value only when that value changes to something the text does not already say.
  */
@@ -392,14 +413,16 @@ export const NodeInspector: React.FC<Props> = ({ node, apiKey }) => {
       className={styles.inspector}
       data-canvas-overlay
       data-inspector-panel
-      style={{ ['--stage-color' as string]: stage.color }}
+      style={inspectorFamilyStyle(node) /* R16 K9 (ADV-04): family colour of what the card makes; stage = text label only */}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
       <div className={styles.inspectorHeader}>
         <span className={styles.nodeIcon}>{nodeIcon(def.icon, 13)}</span>
         {/* R15.2 CH-13: a Character's title is its bible name + the same "#EBE7" chip as its card (lane CARD2). */}
-        <InspectorTitleField node={node} className={styles.inspectorTitleInput} />
+        {node.type === BIBLE_NODE_TYPE
+          ? <InspectorTitleField node={node} className={styles.inspectorTitleInput} />
+          : <NodeTitleInput node={node} className={styles.inspectorTitleInput} />}
         {/* D11: Close stands alone; Delete node lives in ⋯ behind a confirm (⌘Z undoes it). */}
         <button className={styles.inspectorClose} title="Close inspector" aria-label="Close inspector" onClick={() => select(null)}>
           <X size={15} />

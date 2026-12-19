@@ -48,15 +48,45 @@ export function hasAtLeast(roles: string[], required: string): boolean {
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-// Headers only a proxy adds. Next itself fills x-forwarded-for/-host with the
-// socket address and Host when absent (base-server.js `??=`), so those two are
-// compared against the socket instead of rejected outright.
-const PROXY_ONLY_HEADERS = ['x-real-ip', 'forwarded', 'cf-connecting-ip', 'x-client-ip'];
+
+// ── R16 FIX K6 (BRK-05): owner = this machine only ──────────────────────────
+// A request is the owner's only when the socket peer is loopback, the Host is loopback AND it carries no proxy
+// marker of any kind. Exact header names only a proxy / CDN / tunnel adds:
+const PROXY_HEADERS = new Set([
+  'forwarded', 'forwarded-for', 'x-real-ip', 'via', 'true-client-ip', 'cf-connecting-ip', 'cf-ray', 'cf-visitor',
+  'cf-ipcountry', 'x-client-ip', 'client-ip', 'x-cluster-client-ip', 'fastly-client-ip', 'x-proxyuser-ip',
+  'x-originating-ip', 'x-remote-ip', 'x-remote-addr', 'x-host', 'x-proxy-id', 'x-amzn-trace-id', 'x-azure-clientip',
+  'x-appengine-user-ip', 'x-arr-clientcert', 'x-arr-log-id', 'x-envoy-external-address', 'x-tailscale-user-login',
+  'ngrok-skip-browser-warning', 'x-ngrok-request-id',
+]);
+// …and header-name prefixes (any X-Forwarded-*, X-Original-*, Cloudflare, Envoy, Tailscale…).
+const PROXY_PREFIXES = ['x-forwarded-', 'x-original-', 'cf-', 'x-envoy-', 'x-tailscale-', 'x-ngrok-', 'x-vercel-', 'x-amzn-', 'x-azure-'];
+// Next 14 fills these four itself on `req.headers` when absent (base-server.js `??=`); `req.rawHeaders` (what the
+// socket really sent) never has them, so a real request is judged on rawHeaders. Without rawHeaders (pure callers,
+// tests) the four are compared with what Next would have written.
+const NEXT_FILLED = new Set(['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-proto']);
+
+export const isProxyHeader = (name: string): boolean => {
+  const n = String(name ?? '').trim().toLowerCase();
+  return PROXY_HEADERS.has(n) || PROXY_PREFIXES.some((p) => n.startsWith(p));
+};
+
+/** A deliberate reverse-proxy setup (owner behind their own proxy) must say so: ARS_OWNER_BEHIND_PROXY=1. */
+export function ownerProxyOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = String(env.ARS_OWNER_BEHIND_PROXY ?? '').toLowerCase();
+  return flag === '1' || flag === 'true';
+}
 
 type HeaderBag = Record<string, string | string[] | undefined>;
 export interface LoopbackInput {
   remoteAddress?: string | null;
   headers: HeaderBag;
+  /** `req.rawHeaders` (name, value, name, value…): what the client really sent, before Next added anything. */
+  rawHeaders?: string[];
+  /** `req.httpVersion`: nginx's default proxy_pass speaks HTTP/1.0; browsers and curl speak 1.1+. */
+  httpVersion?: string;
+  /** ARS_OWNER_BEHIND_PROXY=1: proxy markers allowed (socket + Host must still be loopback). */
+  allowProxy?: boolean;
 }
 
 function header(h: HeaderBag, name: string): string | undefined {
@@ -70,6 +100,12 @@ function hostnameOf(hostHeader: string): string {
   return h.split(':')[0];
 }
 
+function portOf(hostHeader: string): string | undefined {
+  const h = hostHeader.trim();
+  const m = h.startsWith('[') ? /\]:(\d+)$/.exec(h) : /:(\d+)$/.exec(h);
+  return m?.[1];
+}
+
 export function loopbackTrustEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const flag = (env.ARS_TRUST_LOOPBACK || 'auto').toLowerCase();
   if (flag === '1' || flag === 'true') return true;
@@ -77,18 +113,45 @@ export function loopbackTrustEnabled(env: NodeJS.ProcessEnv = process.env): bool
   return env.NODE_ENV !== 'production';
 }
 
-/** Pure check, unit-tested in tests/lib/requestAuth.test.ts. */
+/** True when the request carries any proxy marker (see PROXY_HEADERS / PROXY_PREFIXES). */
+export function hasProxyMarker(input: LoopbackInput): boolean {
+  if (input.httpVersion === '1.0') return true;
+  if (Array.isArray(input.rawHeaders) && input.rawHeaders.length) {
+    for (let i = 0; i < input.rawHeaders.length; i += 2) if (isProxyHeader(input.rawHeaders[i])) return true;
+    return false;
+  }
+  const h = input.headers ?? {};
+  const host = header(h, 'host') ?? '';
+  for (const name of Object.keys(h)) {
+    const n = name.toLowerCase();
+    if (!isProxyHeader(n)) continue;
+    if (!NEXT_FILLED.has(n)) return true;
+    const v = String(header(h, n) ?? '').trim();
+    // Exactly what Next writes for a direct client; anything else came from a proxy.
+    if (n === 'x-forwarded-for' && v !== input.remoteAddress) return true;
+    if (n === 'x-forwarded-host' && v.toLowerCase() !== host.trim().toLowerCase()) return true;
+    if (n === 'x-forwarded-proto' && v !== 'http') return true;
+    if (n === 'x-forwarded-port' && !(/^\d+$/.test(v) && (portOf(host) === undefined || portOf(host) === v))) return true;
+  }
+  return false;
+}
+
+/** Pure check, unit-tested in tests/lib/security.test.ts + tests/lib/r16-fix-safe.test.ts. */
 export function isTrustedLoopback(input: LoopbackInput): boolean {
   if (!input.remoteAddress || !LOOPBACK_ADDRS.has(input.remoteAddress)) return false;
-  if (PROXY_ONLY_HEADERS.some((name) => header(input.headers, name) !== undefined)) return false;
 
   const host = header(input.headers, 'host');
   if (!host || !LOOPBACK_HOSTS.has(hostnameOf(host))) return false;
 
-  const xff = header(input.headers, 'x-forwarded-for');
-  if (xff !== undefined && xff.trim() !== input.remoteAddress) return false;
-  const xfh = header(input.headers, 'x-forwarded-host');
-  if (xfh !== undefined && xfh.trim().toLowerCase() !== host.trim().toLowerCase()) return false;
+  if (input.allowProxy) {
+    // Opt-in proxy: XFF / X-Forwarded-Host must still name this machine.
+    const xff = header(input.headers, 'x-forwarded-for');
+    if (xff !== undefined && !xff.split(',').every((a) => LOOPBACK_ADDRS.has(a.trim()))) return false;
+    const xfh = header(input.headers, 'x-forwarded-host');
+    if (xfh !== undefined && !LOOPBACK_HOSTS.has(hostnameOf(xfh))) return false;
+  } else if (hasProxyMarker(input)) {
+    return false;
+  }
 
   const site = header(input.headers, 'sec-fetch-site');
   if (site && site !== 'same-origin' && site !== 'none') return false;
@@ -184,7 +247,13 @@ export async function authenticate(
 }
 
 function localPrincipalIfTrusted(req: NextApiRequest, opts: AuthOptions): Principal | null {
-  if (opts.allowLocal && loopbackTrustEnabled() && isTrustedLoopback({ remoteAddress: req.socket?.remoteAddress, headers: req.headers })) {
+  if (opts.allowLocal && loopbackTrustEnabled() && isTrustedLoopback({
+    remoteAddress: req.socket?.remoteAddress,
+    headers: req.headers,
+    rawHeaders: Array.isArray(req.rawHeaders) ? req.rawHeaders : undefined,
+    httpVersion: typeof req.httpVersion === 'string' ? req.httpVersion : undefined,
+    allowProxy: ownerProxyOptIn(),
+  })) {
     return { kind: 'local' };
   }
   return null;

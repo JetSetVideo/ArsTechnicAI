@@ -273,6 +273,49 @@ export const GenerateInputList: React.FC<Props> = ({ node, inputs, plan, sketchF
 
 // ── Add input chips ─────────────────────────────────────────────────────────
 
+/** How long the new card's outline pulse lasts (2 beats). */
+export const ADDED_PULSE_MS = 1400;
+
+/**
+ * R16 FIX K11: after an Add-input chip made a card, give the selection back to the card being set up (spawnLinkedNode
+ * selects the new one) and pulse the new card so the eye finds it. Selection is not an undo step (only the add is).
+ */
+export function keepSetupSelected(setupId: string, madeId: string, then?: () => void): void {
+  const st = usePipelineStore.getState();
+  if (st.selectedId !== setupId) st.select(setupId);
+  pulseCard(madeId);
+  // revealMadeCard (60 + 60 ms) focuses an off-screen new card, and a focused Prompt text selects its card: while the
+  // reveal settles, a selection that jumps to the NEW card is handed back (once per jump); a click elsewhere is kept.
+  const stop = usePipelineStore.subscribe((now, prev) => {
+    if (now.selectedId === madeId && prev.selectedId === setupId) now.select(setupId);
+  });
+  setTimeout(() => { then?.(); }, KEEP_AFTER_REVEAL_MS);
+  setTimeout(stop, KEEP_WATCH_MS);
+}
+
+/** Focus the new row after revealMadeCard's own focus (RENDER_WAIT 60 + REVEAL_WAIT 60 ms + a tick). */
+export const KEEP_AFTER_REVEAL_MS = 220;
+/** How long a jump of the selection to the new card is undone (covers throttled timers in a background tab). */
+export const KEEP_WATCH_MS = 1500;
+
+/** Outline pulse on a card (Web Animations: no stylesheet needed); a still outline under reduced motion. */
+export function pulseCard(id: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  window.setTimeout(() => {
+    const el = document.querySelector<HTMLElement>(`[aria-roledescription="canvas"] [data-node][data-node-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.setAttribute('data-just-added', '');
+    window.setTimeout(() => el.removeAttribute('data-just-added'), ADDED_PULSE_MS);
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const ring = (a: number) => `0 0 0 ${a ? 4 : 0}px rgba(251, 191, 36, ${a})`;
+    if (typeof el.animate !== 'function') return;
+    el.animate(reduce
+      ? [{ boxShadow: ring(0.9) }, { boxShadow: ring(0.9) }]
+      : [{ boxShadow: ring(0) }, { boxShadow: ring(0.95), offset: 0.25 }, { boxShadow: ring(0) }, { boxShadow: ring(0.95), offset: 0.75 }, { boxShadow: ring(0) }],
+    { duration: ADDED_PULSE_MS, easing: 'ease-in-out' });
+  }, 90);
+}
+
 export const AddInputChips: React.FC<{ node: PipelineNode }> = ({ node }) => {
   const nodes = usePipelineStore((st) => st.nodes);
   const edges = usePipelineStore((st) => st.edges);
@@ -285,15 +328,15 @@ export const AddInputChips: React.FC<{ node: PipelineNode }> = ({ node }) => {
     const list = el.closest('[data-w10-panel]');
     const id = addMakerCard(node.id, c.port, c.maker);
     if (!id) return;
-    // The store selects the new card (its inspector opens: fill the Prompt / pick the pictures next). Keep the
-    // keyboard off <body>: on the new row when this panel is still shown, else on the new card itself.
-    window.setTimeout(() => {
+    // R16 FIX K11 (ADV-09): the Generate being set up stays selected (the toolbar keeps quoting IT, this panel stays);
+    // the new card pulses and is announced (addMakerCard), and focus lands on its new row here.
+    keepSetupSelected(node.id, id, () => {
       const row = list?.isConnected
         ? list.querySelector<HTMLElement>(`[data-gen-input][data-source="${CSS.escape(id)}"] [data-gen-input-source]`)
         : null;
       if (row) row.focus({ preventScroll: true });
       else focusCard(document.querySelector<HTMLElement>('[aria-roledescription="canvas"]'), id);
-    }, 30);
+    });
   };
   return (
     <details className={gs.addInput} data-gen-add-input open={open}

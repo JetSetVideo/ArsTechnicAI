@@ -34,7 +34,21 @@ const HOME_DOT_BLOCKED = [
   '.ssh', '.gnupg', '.aws', '.azure', '.config', '.kube', '.docker', '.local', '.npm', '.cargo', '.rustup',
   '.oh-my-zsh', '.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile', '.gitconfig', '.git', '.vscode',
   '.Trash',
+  // R16 FIX K7 (BRK-08): folders coding agents READ (skills, agents, prompts) — a text output saved there would be
+  // loaded as instructions next session. ~/.hermes/cache/scratch stays open (vitest TMPDIR, agent scratch).
+  '.claude', '.codex', '.cursor', '.continue', '.gemini', '.hermes', '.aider', '.windsurf', '.codeium', '.copilot',
+  '.github', '.opencode', '.openhands', '.roo', '.cline', '.zed', '.ollama',
 ].map((d) => d.toLowerCase());
+
+/** Sub-folders of a blocked dot-folder that stay open (home-relative, lower case, trailing slash). */
+const HOME_DOT_ALLOWED = ['.hermes/cache/scratch/'];
+
+/** True when `abs` is `root` or inside it (case-insensitive: the Mac disk is). */
+function isInside(abs: string, root: string): boolean {
+  const a = `${normalise(abs).toLowerCase().replace(/\/+$/, '')}/`;
+  const r = `${normalise(root).toLowerCase().replace(/\/+$/, '')}/`;
+  return r !== '/' && a.startsWith(r);
+}
 
 /** POSIX-style normalise without node:path ("a/./b/../c" → "a/c"; never climbs above the root). */
 function normalise(p: string): string {
@@ -70,8 +84,10 @@ export function fullPathOf(raw: unknown): string | null {
  * True for a folder nobody should write generated files into. `home` (server: os.homedir()) lets absolute
  * paths under the home folder be checked like "~/…"; without it, /Users/<name>/ and /home/<name>/ are matched.
  */
-export function isBlockedFolder(abs: string, home?: string): boolean {
+export function isBlockedFolder(abs: string, home?: string, appRoots: readonly string[] = []): boolean {
   if (typeof abs !== 'string' || !abs.trim()) return true;
+  // R16 FIX K7: the app's own checkout and data folder (.ars-data) — code and state the app/agents load.
+  if (appRoots.some((r) => typeof r === 'string' && r.trim() && isInside(abs.trim(), r.trim()))) return true;
   let p = normalise(abs.trim());
   if (p === '~' || p.startsWith('~/')) p = `/~home${p.slice(1)}`;
   else if (home) {
@@ -88,7 +104,8 @@ export function isBlockedFolder(abs: string, home?: string): boolean {
   // Home folders (as "~", or a literal /Users/<x>, /home/<x>): Library and the dot-folders that hold keys,
   // shell and tool config (.ssh, .config…). Other dot-folders (app caches, scratch dirs) stay allowed.
   const homeRest = /^\/~home\/(.*)$/.exec(lower)?.[1] ?? /^\/(?:volumes\/[^/]+\/)?(?:users|home)\/[^/]+\/(.*)$/.exec(lower)?.[1];
-  if (homeRest !== undefined && (/^library\//.test(homeRest) || HOME_DOT_BLOCKED.some((d) => homeRest.startsWith(`${d}/`)))) return true;
+  if (homeRest !== undefined && (/^library\//.test(homeRest)
+    || (HOME_DOT_BLOCKED.some((d) => homeRest.startsWith(`${d}/`)) && !HOME_DOT_ALLOWED.some((a) => homeRest.startsWith(a))))) return true;
   return false;
 }
 
@@ -103,7 +120,7 @@ function dirOf(p: string): string {
  * The save-folder check, shared by plan (panel), runner (before paying) and server (save-output).
  * Returns null when the folder is fine, else one plain sentence. Project folder never fails.
  */
-export function checkSaveFolder(input: SaveFolderInput, opts: { home?: string } = {}): string | null {
+export function checkSaveFolder(input: SaveFolderInput, opts: { home?: string; appRoots?: readonly string[] } = {}): string | null {
   const saveTo = typeof input.saveTo === 'string' && input.saveTo ? input.saveTo : 'project';
   const sub = cleanSubfolderText(input.subfolder);
   if (saveTo === 'folder') {
@@ -112,7 +129,7 @@ export function checkSaveFolder(input: SaveFolderInput, opts: { home?: string } 
     const full = fullPathOf(raw);
     if (!full) return `Save to: “${raw.slice(0, 80)}” is not a full path — use one starting with / or ~ (or Choose folder…). ${NOTHING}`;
     const target = sub ? `${full}/${sub}` : full;
-    if (isBlockedFolder(target, opts.home)) return `Save to: “${full}” is a system folder — pick a folder of your own. ${NOTHING}`;
+    if (isBlockedFolder(target, opts.home, opts.appRoots)) return `Save to: “${full}” is a system folder — pick a folder of your own. ${NOTHING}`;
     return null;
   }
   if ((saveTo === 'same' || saveTo === 'subfolder') && typeof input.originPath === 'string' && input.originPath.trim()) {
@@ -120,7 +137,7 @@ export function checkSaveFolder(input: SaveFolderInput, opts: { home?: string } 
     if (!full) return null; // no usable folder → the server saves to the project folder (fellBack)
     const dir = dirOf(full);
     const target = saveTo === 'subfolder' ? `${dir}/${sub || 'generated'}` : dir;
-    if (isBlockedFolder(target, opts.home)) return `Save to: the picture sits in a system folder (${dir}) — save to the project folder instead. ${NOTHING}`;
+    if (isBlockedFolder(target, opts.home, opts.appRoots)) return `Save to: the picture sits in a system folder (${dir}) — save to the project folder instead. ${NOTHING}`;
   }
   return null;
 }

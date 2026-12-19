@@ -207,12 +207,33 @@ export function absoluteTime(timestamp: number, locale?: string): string {
   });
 }
 
+/** Data keys the store uses for itself — never printed as a detail line. */
+export const HIDDEN_DETAIL_KEYS: ReadonlySet<string> = new Set(['undone', 'discarded', 'samples']);
+
+/**
+ * R16 FIX ADV-05: a Generate batch is ONE undo step whose label grows with the batch ("Generated 1 picture with X" →
+ * "… 3 pictures …"); the History line was written at the first picture and kept the old count. Rename the newest
+ * still-applied workshop edit of the project that reads `from` (the step's old label) to `to`. Same array when
+ * nothing matches (store setters can skip the write).
+ */
+export function relabelEntry<T extends { type: string; description: string; projectId?: string; data?: Record<string, unknown> }>(
+  entries: T[], projectId: string | undefined, from: string, to: string,
+): T[] {
+  if (!from || from === to) return entries;
+  const at = entries.findIndex((e) => e.type === 'workshop_edit' && e.projectId === projectId && e.data?.undone !== true && e.description === from);
+  if (at < 0) return entries;
+  const next = entries.slice();
+  next[at] = { ...entries[at], description: to };
+  return next;
+}
+
 /** Up to `limit` compact "key: value" details for an entry's data (camelCase keys read as words). */
 export function entryDetails(data: Record<string, unknown> | undefined, limit = 4): string[] {
   if (!data) return [];
   const details: string[] = [];
   for (const [key, value] of Object.entries(data)) {
-    if (value === undefined || value === null || key === 'undone' || key === 'samples') continue;
+    // R16 FIX ADV-05: undo bookkeeping (`undone`, `discarded` = redo branch dropped) is state, not a detail to print.
+    if (value === undefined || value === null || HIDDEN_DETAIL_KEYS.has(key)) continue;
     const readableKey = key.replace(/([A-Z])/g, ' $1').toLowerCase().trim();
     details.push(`${readableKey}: ${detailValue(value)}`);
     if (details.length === limit) break;

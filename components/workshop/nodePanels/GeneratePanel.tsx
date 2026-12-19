@@ -29,6 +29,7 @@ import wf from '../WorkshopFlow.module.css';
 import s from './GeneratePanel.module.css';
 import { registerNodePanel, type NodePanelProps } from './registry';
 import { GenerateCardFace } from './GenerateCardFace';
+import { useCheckedNames } from './nextNames';
 import { currentGenerateField, subscribeGenerateField, type GenerateFaceField } from './generateFaceModel';
 import { ModelFixNote, useGenerateRunState, useModelFixFocus, useModelOptionNotes } from './GenerateRunState';
 import rs from './GenerateRunState.module.css';
@@ -150,6 +151,7 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const setParam = usePipelineStore((st) => st.setParam);
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const { plan, inputs } = usePlan(node, apiKey);
+  const checkedNames = useCheckedNames(plan, node.params);
   const [picking, setPicking] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
   // R12 R1/R3: the same run state as the card; the card's "Fix model" focuses the Model field here.
@@ -174,7 +176,8 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const model = modelIdOf(node.params);
   const saveTo = String(val(node, 'saveTo') ?? 'project');
   const first = plan.items[0];
-  const out = outputLine(plan, node.params);
+  // R16 FIX K5 (ADV-01/11): the names the next run really writes (server-checked; the plan's guess until then).
+  const out = outputLine(plan, node.params, checkedNames);
 
   const folderProblem = saveFolderProblem(plan, node.params);
   const blockers = planBlockers(plan, node.params);

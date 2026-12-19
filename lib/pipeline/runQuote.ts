@@ -21,6 +21,7 @@ import { planFromGraph } from '@/lib/pipeline/planCache';
 import { confirmLimit, hashKey, pendingRun } from '@/lib/pipeline/runners/generate';
 import { estimatePlanUsd, isNb3PlannedType, MASK_PARAMS, planNb3Node } from '@/lib/nb3/nodeOps';
 import { estimateUsd } from '@/lib/nb3/estimate';
+import { isModelUnavailableMessage } from '@/lib/pipeline/runState';
 import { normalizeImageSize } from '@/lib/pipeline/bananaModels';
 import { isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { runnerOptions } from '@/lib/pipeline/runners';
@@ -222,6 +223,8 @@ export interface QuoteNode {
   short?: string;
   /** R16 STR-09: not set up yet, but upstream cards that run first will fill it — their titles (it runs after them). */
   waitsFor?: string[];
+  /** R16 FIX K1: of `runs`, how many re-make pictures made before (taken off the card). */
+  againRuns?: number;
 }
 
 export type BlockKind = 'setup' | 'model' | 'loop';
@@ -399,6 +402,22 @@ export interface QuoteContext {
    * even under the limit: never re-pay silently. A selection still only adds upstream cards that are NOT up to date.
    */
   again?: boolean;
+  /**
+   * R16 FIX K2 "Try 1 first": the Generate cards in `only` quote ONE item (the first not made yet) instead of the rest
+   * of their batch. Same approval path: runAll passes it on, the runner gets scope 'first'.
+   */
+  first?: boolean;
+}
+
+/** R16 FIX K1: items made before and taken off the card (undo, delete) — making them again pays again. */
+export const MADE_GONE = 'made before, taken off the card — paid again';
+/** R16 FIX K4: the card's last run failed — running it again pays again (never "up to date"). */
+export const LAST_FAILED = 'last run failed — paid again';
+
+/** A failed last run (or a reloaded card that kept a model failure): never up to date. */
+function lastRunFailed(node: PipelineNode): boolean {
+  if (node.status === 'running') return false;
+  return node.status === 'error' || (node.status !== 'done' && !!node.error && isModelUnavailableMessage(node.error));
 }
 
 export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: QuoteContext = {}): RunQuote {
@@ -427,10 +446,14 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
       } else if (node.type === 'generate') {
         // R16 PERF-02 (P-RUN-1/2): the same plan object the card face built (planCache; never what is paid).
         const plan = planFromGraph(node, nodes, edges, { project: ctx.project, hasKey: ctx.hasKey });
-        const pending = pendingRun(node, plan, 'all');
+        const scope = ctx.first && ctx.only?.includes(id) ? 'first' : 'all';
+        const pending = pendingRun(node, plan, scope);
         if (pending.upToDate && again && plan.ok) {
           // R15 RP-1: the whole batch again (the runner starts a fresh batch for an up-to-date one).
           q.usd = plan.usdTotal; q.runs = plan.items.length; q.again = true; q.why = RUN_AGAIN;
+        } else if (!upstreamChanges && pending.upToDate && plan.ok && lastRunFailed(node)) {
+          // R16 FIX K4: a failed Run again is never "up to date" — it is a re-pay (asks first; a model block names the fix).
+          q.usd = plan.usdTotal; q.runs = plan.items.length; q.again = true; q.why = LAST_FAILED;
         } else if (!upstreamChanges && pending.upToDate) { q.action = 'skip'; q.why = 'done, nothing changed'; }
         else if (!plan.ok && !upstreamChanges) {
           q.usd = 0; q.runs = 0; q.why = plan.blockers[0]; q.blocker = plan.blockers[0]; q.blockKind = 'setup';
@@ -443,7 +466,11 @@ export function quoteRun(nodes: PipelineNode[], edges: PipelineEdge[], ctx: Quot
           if (!plan.ok) q.waitsFor = edges.filter((e) => e.to === id && changes.has(e.from)).map((e) => byId.get(e.from)?.title ?? e.from)
             .filter((t, i, all) => all.indexOf(t) === i);
         }
-        else { q.usd = pending.usd; q.runs = pending.items.length; q.resuming = pending.resuming; }
+        else {
+          q.usd = pending.usd; q.runs = pending.items.length; q.resuming = pending.resuming;
+          // R16 FIX K1: pictures made before whose versions are gone are paid again — always confirmed (R15 D1).
+          if (pending.again > 0) { q.again = true; q.why = MADE_GONE; q.againRuns = pending.again; }
+        }
       } else if (!again && !upstreamChanges && isUpToDate(node, nodes, edges)) {
         q.action = 'skip'; q.why = 'done, nothing changed';
       } else {

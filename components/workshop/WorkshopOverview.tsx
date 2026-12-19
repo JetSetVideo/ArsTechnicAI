@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSettingsStore } from '@/stores';
-import { STAGES, STAGE_ORDER } from '@/lib/pipeline/catalog';
+import { STAGE_ORDER } from '@/lib/pipeline/catalog';
 import { usePipelineStore, nodePosition, nodeSize, NODE_W, NODE_H, NODE_GAP, LANE_WIDTH, LANE_HEADER, LANE_PAD_X } from '@/stores/pipelineStore';
 import type { PipelineEdge, PipelineNode, PipelineStageId, PipelineViewport } from '@/types/pipeline';
 import { COLLAPSED_HEADER, collapsedClusterSize, collapsedStack, visibleLaneFrames } from './laneFrames';
@@ -8,7 +8,7 @@ import { ensureFrameContains, plateAround } from '@/lib/pipeline/clusterLayout';
 import { PORT_COLORS } from './geometry';
 import { formatBytes, payloadStats } from '@/lib/pipeline/ingest';
 import styles from './WorkshopFlow.module.css';
-import { knownStage } from '@/lib/pipeline/stageGuard';
+import { cardFamilies, NEUTRAL_UI } from '@/lib/pipeline/typeFamily';
 
 interface WorkshopOverviewProps {
   nodes: PipelineNode[];
@@ -245,7 +245,9 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
   }, [canvasRef]);
 
   const layout = useMemo(() => {
-    const colorOf = (stage: PipelineStageId) => stageLaneColors?.[stage] || STAGES[knownStage(stage)].color;
+    // R16 K9 (ADV-04): a mark shows a CARD → its family colour; a lane/plate shows a stage → neutral (stage = name only).
+    const colorOf = (_stage: PipelineStageId) => NEUTRAL_UI.lane;
+    const markColor = (node: PipelineNode) => cardFamilies(node).color;
     const frames = visibleLaneFrames(nodes, {
       collapsed: collapsedStages,
       pinned: openStages,
@@ -268,7 +270,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
             y: frame.y + COLLAPSED_HEADER + prevLip,
             w: NODE_W,
             h: Math.max(1, card.lip - prevLip),
-            color: colorOf(node.stage),
+            color: markColor(node),
           };
         }
         const pos = nodePosition(node);
@@ -279,7 +281,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
           y: pos.y + (pushed ? NODE_H + NODE_GAP : 0),
           w: NODE_W,
           h: NODE_H,
-          color: colorOf(node.stage),
+          color: markColor(node),
         };
       });
       return {
@@ -300,7 +302,7 @@ export const WorkshopOverview: React.FC<WorkshopOverviewProps> = ({
       .map((node) => {
         const pos = nodePosition(node);
         const sz = nodeSize(node);
-        return { id: node.id, x: pos.x, y: pos.y, w: sz.w, h: sz.h, color: colorOf(node.stage) };
+        return { id: node.id, x: pos.x, y: pos.y, w: sz.w, h: sz.h, color: markColor(node) };
       });
     const clusterMembers = new Map<string, PipelineNode[]>();
     for (const node of nodes) {

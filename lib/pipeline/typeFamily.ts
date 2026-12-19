@@ -146,6 +146,36 @@ export function familyDotStyle(f: TypeFamily): Record<string, string> {
   }
 }
 
+// ── R16 FIX LOOK · K9: stage colour leftovers (ADV-04) ─────────────────────
+// Stage hues collided with family hues (MOODBOARD amber = Pictures, WORLD green = Audio, inspector/minimap purple).
+// Rule: a colour means a data family; a stage is only a NAME. Surfaces that show a card (inspector, minimap mark,
+// Add-menu item icon) take that card's family colour; surfaces that show a stage (Add-menu group, minimap lane or
+// plate) take a neutral.
+
+/** Neutral workshop greys for stage chrome (group headers, lane boxes). ≥ 4.5:1 on the menu #222228 as text. */
+export const NEUTRAL_UI = {
+  /** Group name text. */
+  text: '#e4e4ec',
+  /** Group icon / secondary label. */
+  icon: '#b9b9c9',
+  /** A stage's box tint in the minimap (lines, not text). */
+  lane: '#8a8aa0',
+} as const;
+
+/** The family colour of what a card of this TYPE makes with its default params (Add-menu item icons). */
+export function typeFamilyColor(type: string): string {
+  return cardFamilies({ type, params: {} }).color;
+}
+
+/** The family colour + gradient of a card as CSS custom properties for a panel that shows it (inspector). */
+export function inspectorFamilyStyle(node: PortNode & { type: string }): Record<string, string> {
+  const c = cardFamilies(node);
+  // `--stage-color` is what the inspector's CSS (and the panels inside it) already read: it now carries the family.
+  const style: Record<string, string> = { '--stage-color': c.color, '--family-color': c.color };
+  if (c.gradient) style['--family-gradient'] = c.gradient;
+  return style;
+}
+
 // ── contrast helpers (tests + audits) ──────────────────────────────────────
 
 function channel(v: number): number {

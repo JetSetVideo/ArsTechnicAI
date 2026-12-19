@@ -11,7 +11,7 @@
 .list li { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; }
 /* R15: a long detail ("already done — paid again · 1 run · ≈ $0.07") wraps under the card name instead of cutting it. */
 .list li span:first-child { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.list li span:last-child { flex: none; margin-left: auto; color: rgba(232, 232, 238, 0.85); }
+.list li span:last-child { flex: none; max-width: 100%; margin-left: auto; text-align: right; color: rgba(232, 232, 238, 0.85); } /* R16 FIX: a long reason wraps, never clips the price */
 .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
 /* R12 R2 — refusal list with per-card Fix model. */
@@ -29,6 +29,13 @@
   width: auto; min-width: 8.5rem; max-width: 18rem; justify-content: flex-start;
   padding-top: 0.2rem; padding-bottom: 0.2rem; min-height: 2rem;
 }
+/* R16 FIX K2: "Try 1 first · ≈ $x" — the quiet outlined twin of Run (same height, hugs its text). */
+.tryFirst {
+  width: auto; min-width: 0; margin-left: 6px; justify-content: flex-start; padding: 0.2rem 0.6rem; min-height: 2rem;
+  background: rgba(0, 212, 170, 0.08); border: 1px solid rgba(0, 212, 170, 0.75); color: #b8fff0; box-shadow: none;
+}
+.tryFirst:hover { background: rgba(0, 212, 170, 0.18); color: #e6fffa; }
+.tryFirst[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .labels { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; line-height: 1.12; text-align: left; }
 .labelMain { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .labelSub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.6875rem; font-weight: 600; opacity: 0.92; }

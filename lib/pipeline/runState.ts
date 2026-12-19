@@ -20,6 +20,7 @@ import { GENERATE_MODELS, TEXT_MODEL, type GenerateModel } from '@/lib/pipeline/
 import { BANANA_TEXT_MODEL_NAMES, BANANA_TEXT_MODELS, textModelOf } from '@/lib/pipeline/bananaModels';
 import { familyOf, MODEL_FAMILIES, type ModelFamily } from '@/lib/usage/providers';
 import type { ModelFailure } from './modelError';
+import { keyModelsFor } from '@/lib/ai/keyModels';
 
 export type RunState = 'idle' | 'needs-setup' | 'ready' | 'running' | 'done' | 'failed:model' | 'failed:other';
 export type ModelReadiness = 'ready' | 'unchecked' | 'unavailable' | 'no-key';
@@ -196,6 +197,12 @@ export function modelChoices(
   ctx: { failure?: Pick<ModelFailure, 'tried'>; apiKey?: string; hasPicture?: boolean; served?: readonly string[] | null; worked?: readonly string[] } = {},
 ): ModelChoice[] {
   const tried = new Set(ctx.failure?.tried ?? []);
+  // R16 FIX K4: a caller that passes no `served` still gets what the free probe knows about the key (sync snapshot) —
+  // so the Fix model note never offers a model the key does not serve.
+  if (ctx.served === undefined && ctx.apiKey) {
+    const k = keyModelsFor(ctx.apiKey);
+    ctx = { ...ctx, served: k.served, worked: ctx.worked ?? k.worked };
+  }
   // R16 H2: what the free probe / earlier runs know about the key (keyModels.ts `useKeyModels(apiKey)`).
   const known = (apiModel: string) => ({
     ...(ctx.served ? { listed: ctx.served.includes(apiModel) } : {}),
@@ -222,7 +229,8 @@ export function modelParamOf(node: Pick<PipelineNode, 'type' | 'params'>): strin
 /** The choices worth offering instead of the card's current model: not tried, not the current one. */
 export function untriedAlternatives(node: Pick<PipelineNode, 'type' | 'params'>, choices: ModelChoice[]): ModelChoice[] {
   const current = cardModel(node)?.apiModel;
-  return choices.filter((c) => !c.tried && c.apiModel !== current);
+  // R16 FIX K4: never suggest a model the key is known NOT to serve (probe lists others and it never worked).
+  return choices.filter((c) => !c.tried && c.apiModel !== current && !(c.listed === false && !c.worked));
 }
 
 /**
@@ -352,6 +360,11 @@ export function cardSubtitle(ctx: {
       return { text: `Running${pct}… · ${named}`, title: `Running${pct} on ${sentence}`, tone: 'busy' };
     }
     case 'needs-setup':
+      // R16 FIX K4: inputs that run first are not a set-up problem — "Waits for <card> (runs first)".
+      if (ctx.blocker && /^waits for /i.test(ctx.blocker)) {
+        const line = ctx.blocker.charAt(0).toUpperCase() + ctx.blocker.slice(1);
+        return { text: `${line} · ${named}`, title: `${line} — Run selection runs it first · ${sentence}`, tone: 'plain' };
+      }
       // R16 H3 (Generate): the face already asks what is missing — the subtitle stays short so the model never clips.
       if (ctx.price !== undefined) {
         return { text: `Set up first · ${named}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };

@@ -133,8 +133,9 @@
   gap: 2px;
   padding: 6px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--stage-color) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--stage-color) 28%, transparent);
+  /* R16 K9 (ADV-04): a stage group is a NAME, not a colour — neutral chrome; colour = data family only. */
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
 }
 .addMenuStageTitle {
   display: flex;
@@ -144,15 +145,15 @@
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.04em;
-  color: var(--stage-color);
+  color: #e4e4ec;
   padding: 6px 8px;
   border: none;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--stage-color) 16%, transparent);
+  background: rgba(255, 255, 255, 0.06);
   cursor: pointer;
   text-align: left;
 }
-.addMenuStageTitle:hover { background: color-mix(in srgb, var(--stage-color) 26%, transparent); }
+.addMenuStageTitle:hover { background: rgba(255, 255, 255, 0.11); }
 .addMenuStageTitle > span:nth-child(2) { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
 .addMenuGroupName { text-transform: uppercase; letter-spacing: 0.06em; }
 .addMenuOpen { margin-left: auto; font-size: 0.58rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.85; }
@@ -164,21 +165,23 @@
   padding: 6px 8px;
   border: none;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--stage-color) 8%, transparent);
+  background: rgba(255, 255, 255, 0.025);
   color: #d9d9e8;
   font-size: 0.75rem;
   cursor: pointer;
   text-align: left;
   transition: background 0.1s;
 }
-.addMenuItem:hover { background: color-mix(in srgb, var(--stage-color) 20%, transparent); }
-.addMenuItemSub { font-size: 0.62rem; color: #71718a; }
+.addMenuItem:hover { background: rgba(255, 255, 255, 0.08); }
+/* R16 K9: was #71718a (3.3:1 on the menu) → ≥ 4.5:1. */
+.addMenuItemSub { font-size: 0.62rem; color: #9b9bb0; }
 .addMenuStageIcon,
 .addMenuItemIcon {
   display: inline-flex;
   flex: none;
-  color: var(--stage-color);
+  color: #b9b9c9;
 }
+.addMenuItemIcon { color: var(--item-family, #b9b9c9); }
 .addMenuItemCopy { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
 /* Phones and portrait tablets: one column, groups stacked. */
 @media (max-width: 760px), (max-width: 1080px) and (orientation: portrait) {
@@ -291,6 +294,9 @@
   position: relative;
   pointer-events: auto;
 }
+/* R16 K9: the ghosted map (Settings ▸ Map opacity) reads at full strength while the pointer is on it. */
+.mapFrame:hover .minimap,
+.mapFrame:focus-within .minimap { opacity: 1 !important; }
 .mapClose,
 .mapReopen {
   pointer-events: auto;
@@ -372,7 +378,8 @@
 .minimapNode {
   position: absolute;
   border-radius: 2px;
-  opacity: 0.82;
+  /* R16 K9: marks wear the card's family colour at full strength (the map's own Map-opacity setting ghosts it). */
+  opacity: 1;
   pointer-events: none;
 }
 .minimapWindow {
