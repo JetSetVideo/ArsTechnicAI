@@ -26,10 +26,13 @@ import type { AssetLayer, NodeVariant, PipelineEdge, PipelineNode } from '@/type
 import type { LineageRef, RunInput } from '@/lib/pipeline/runners';
 import { PIPELINE_NODE_DEFS, describeReferencePictures } from '@/lib/pipeline/catalog';
 import { findPort, portPicture } from '@/lib/pipeline/nodePorts';
-import { BANANA_TEXT_MODEL_NAMES, textModelOf } from '@/lib/pipeline/bananaModels';
-import { MODEL_OPTIONS, backgroundFor, ratioFor, sizeFor, thinkingFor, type GenerateModelId, type ModelBackground, type ModelThinking } from '@/lib/pipeline/generateModels';
-import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
-import { estimateUsd } from '@/lib/nb3/estimate';
+import { BANANA_TEXT_MODEL_NAMES, normalizeAspectRatio, textModelOf } from '@/lib/pipeline/bananaModels';
+import {
+  GENERATE_MODEL_IDS, GROUNDING_LABELS, MODEL_OPTIONS, STRIP_RATIOS, backgroundFor, callThinking, groundingFor, modelByApiId, modelIdOf, ratioFor,
+  safetyFor, sizeFor, type GenerateModelId, type ModelBackground, type ModelGrounding, type ModelSafety, type ModelSize, type ModelThinking,
+} from '@/lib/pipeline/generateModels';
+import { MODEL_PRICES, SEARCH_PRICE_USD } from '@/lib/usage/pricing';
+import { THINKING_TOKENS, estimateUsd } from '@/lib/nb3/estimate';
 import { fillTemplate, promptPayload, replaceTags, wiredPromptVars } from '@/lib/pipeline/promptVars';
 import { missingTagIds, promptBrief } from '@/lib/pipeline/promptTags';
 import {
@@ -62,13 +65,13 @@ const ROLE_PHRASE: Record<PictureRole, string> = {
 };
 
 /**
- * Plain-language model names (no "banana2 / NB3" jargon alone). R16 (H1): derived from MODEL_OPTIONS — both models make
- * pictures from words, so `needsPicture` is false for both (kept for old readers).
+ * Plain-language model names (no "banana2 / NB3" jargon alone). R16 (H1): derived from MODEL_OPTIONS — every model makes
+ * pictures from words, so `needsPicture` is false (kept for old readers). R17 (GX-9): every documented Google image
+ * model (GOOGLE-OPTIONS §1), in MODEL_OPTIONS order (the model menu reads this).
  */
-export const GENERATE_MODELS: Record<GenerateModel, { label: string; apiModel: string; needsPicture: boolean }> = {
-  nb2: { label: MODEL_OPTIONS.nb2.label, apiModel: MODEL_OPTIONS.nb2.apiModel, needsPicture: !MODEL_OPTIONS.nb2.makesFromWords },
-  nb3: { label: MODEL_OPTIONS.nb3.label, apiModel: MODEL_OPTIONS.nb3.apiModel, needsPicture: !MODEL_OPTIONS.nb3.makesFromWords },
-};
+export const GENERATE_MODELS = Object.fromEntries(GENERATE_MODEL_IDS.map((id) => [id, {
+  label: MODEL_OPTIONS[id].label, apiModel: MODEL_OPTIONS[id].apiModel, needsPicture: !MODEL_OPTIONS[id].makesFromWords,
+}])) as Record<GenerateModel, { label: string; apiModel: string; needsPicture: boolean }>;
 export const TEXT_MODEL = { label: 'Gemini 3.8 Flash · reads pictures and documents', apiModel: 'gemini-3.8-flash' };
 /** R12 LK4: label of the text model a Generate card picked (params.textModel). */
 export const textModelLabel = (params: Record<string, unknown>): string => {
@@ -114,7 +117,7 @@ export interface PlanCall {
   kind: 'image' | 'image-edit' | 'text' | 'edit';
   model: string;
   aspectRatio?: string;
-  imageSize?: '1K' | '2K' | '4K' | '8K';
+  imageSize?: ModelSize;
   /** Nano Banana 3: the change regions of the annotated picture become a hard mask (outside stays pixel-identical). */
   masked: boolean;
   /**
@@ -123,6 +126,62 @@ export interface PlanCall {
    */
   thinking?: ModelThinking;
   background?: ModelBackground;
+  /**
+   * R17 (GX-9) — every key below is present ONLY when set (so existing cards keep their item keys, L11):
+   * thinking on the generateContent models ≠ the model's unset level (NB2/Lite: ≠ 'minimal'; NB 2.1: ≠ 'medium');
+   * Google Search grounding ('web' | 'web-image') [IG][REF-IX]; one safety threshold ≠ 'default' [REF-IX][REF-GC].
+   */
+  grounding?: Exclude<ModelGrounding, 'off'>;
+  safety?: Exclude<ModelSafety, 'default'>;
+}
+
+/**
+ * R17 → R16 call (L11). Only two stored NB2 values were IGNORED by R16 and are sent now: a strip shape (R16 snapped it to
+ * the 10 shapes) and a thinking level (R16 sent none). For such a card the runner may also accept the R16 key as "made"
+ * (proposal: runners/generate.ts isDone) so it is not paid again. Same object when nothing differs.
+ */
+export function r16CallOf(call: PlanCall): PlanCall {
+  if (call.route !== 'generate' || call.kind === 'text' || call.model !== MODEL_OPTIONS.nb2.apiModel) return call;
+  const strip = !!call.aspectRatio && (STRIP_RATIOS as readonly string[]).includes(call.aspectRatio);
+  if (!strip && !call.thinking && call.imageSize !== '512') return call;
+  const { thinking: _t, ...rest } = call;
+  return {
+    ...rest,
+    ...(strip ? { aspectRatio: normalizeAspectRatio(call.aspectRatio) } : {}),
+    ...(call.imageSize === '512' ? { imageSize: '1K' as const } : {}),
+  };
+}
+
+/**
+ * R17: the request fields of a call beyond prompt/pictures/shape/size, per route — the runner spreads them into the
+ * body (`/api/pipeline/generate`: thinking, grounding, safety; `/api/nb3/run` op: grounding, safety — NB3 thinking and
+ * background already travel in the op). Empty for every R16 card.
+ */
+export function callBodyExtras(call: PlanCall): { thinking?: ModelThinking; grounding?: PlanCall['grounding']; safety?: PlanCall['safety'] } {
+  if (call.kind === 'text') return {};
+  return {
+    ...(call.route === 'generate' && call.thinking ? { thinking: call.thinking } : {}),
+    ...(call.grounding ? { grounding: call.grounding } : {}),
+    ...(call.safety ? { safety: call.safety } : {}),
+  };
+}
+
+/**
+ * R17 integrate (40 ms/key gate): the file stem of an item does not depend on the prompt, yet every upstream keystroke
+ * re-plans every wired Generate (50 cards × N pictures). Same inputs → same stem, so it is memoised — except when the
+ * name has a date/time token or the caller pins `now` (those depend on the clock). Bounded; pure otherwise.
+ */
+const STEM_MEMO = new Map<string, string>();
+function itemStem(template: unknown, t: Parameters<typeof renderOutputStem>[1], saveAs: string, subfolder: unknown): string {
+  const key = JSON.stringify([template, t.project, t.node, t.name, t.n, t.vars, saveAs, subfolder]);
+  // A {date}/{time} anywhere (template, or a list value renderName reads after substitution) follows the clock.
+  if (t.now !== undefined || /\{(date|time)\}/.test(key)) return finalStem(renderOutputStem(template, t), saveAs, subfolder);
+  const hit = STEM_MEMO.get(key);
+  if (hit !== undefined) return hit;
+  const stem = finalStem(renderOutputStem(template, t), saveAs, subfolder);
+  if (STEM_MEMO.size > 20000) STEM_MEMO.clear();
+  STEM_MEMO.set(key, stem);
+  return stem;
 }
 
 export interface PlanItem {
@@ -409,15 +468,26 @@ export function runUsd(call: PlanCall, promptChars: number, pictures: number, ed
     // R16 (H1): from words, every picture is an extra input (no base picture is billed inside estimateUsd).
     const base = editsBase ? 1 : 0;
     const extra = Math.max(0, pictures - base) * IMAGE_INPUT_TOKENS + promptTokens;
-    return estimateUsd('edit', size, 1, call.thinking ?? 'minimal', call.masked, base) + (extra * MODEL_PRICES['gemini-nano-banana-3'].input) / 1e6;
+    return estimateUsd('edit', size === '512' ? '1K' : size, 1, call.thinking ?? 'minimal', call.masked, base) + (extra * MODEL_PRICES['gemini-nano-banana-3'].input) / 1e6
+      + (call.grounding ? SEARCH_PRICE_USD : 0);
   }
   if (call.kind === 'text') {
     const p = MODEL_PRICES[TEXT_MODEL.apiModel];
     return ((promptTokens + pictures * IMAGE_INPUT_TOKENS) * p.input + TEXT_OUTPUT_TOKENS * p.outputText) / 1e6;
   }
-  const p = MODEL_PRICES[GENERATE_MODELS.nb2.apiModel];
-  const out = NB3_IMAGE_TOKENS[call.imageSize === '8K' ? '4K' : call.imageSize ?? '1K'];
-  return ((promptTokens + pictures * IMAGE_INPUT_TOKENS) * p.input + out * (p.outputImage ?? 0)) / 1e6;
+  // R17 (GOOGLE-OPTIONS §4.9, gap 10): each model's OWN output tokens per size [PR] + model cards — NB2 4K = 2,520 (R16
+  // used NB3's 3,780 → +50 %), NB2 512 = 747, Pro 1K = 2K = 1,120 / 4K = 2,000, Pro input picture = 560 tokens.
+  const m = modelByApiId(call.model) ?? MODEL_OPTIONS.nb2;
+  const p = MODEL_PRICES[m.apiModel] ?? MODEL_PRICES[MODEL_OPTIONS.nb2.apiModel];
+  const size = (call.imageSize && m.outTokens[call.imageSize] !== undefined ? call.imageSize : m.defaultSize) as ModelSize;
+  const out = m.outTokens[size] ?? 0;
+  // Thinking is billed at the text-output rate [IG]: the level sent, else what the model does unasked (NB 2.1 medium;
+  // Pro always thinks — estimated as medium). NB2 / Lite with nothing sent think 'minimal' (0, the R16 price).
+  const level: ModelThinking | undefined = call.thinking ?? (m.id === 'pro' ? 'medium' : m.thinkingUnset);
+  const think = level ? THINKING_TOKENS[level] : 0;
+  const search = call.grounding ? SEARCH_PRICE_USD : 0;  // ≤ 1 search per call assumed; the 5,000 free a month are not counted
+  return ((promptTokens + pictures * m.inputImageTokens) * p.input + think * p.outputText + out * (p.outputImage ?? 0)) / 1e6
+    + (p.perImage ?? 0) + search;
 }
 
 // ── The plan ─────────────────────────────────────────────────────────────────
@@ -427,7 +497,9 @@ export interface PlanNode { id: string; title: string; params: Record<string, un
 export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContext = {}): GeneratePlan {
   const params = node.params ?? {};
   const mode: GenerateMode = paramOf<string>(params, 'mode') === 'text' ? 'text' : 'image';
-  const model: GenerateModel = paramOf<string>(params, 'model') === 'nb3' ? 'nb3' : 'nb2';
+  // R17: the STORED model (every documented one); missing / unknown → LEGACY_MODEL = what R16 ran (never the def's
+  // new-card default — that would move old cards' item keys).
+  const model: GenerateModel = modelIdOf(params);
   const blockers: string[] = [];
   const shorts: string[] = [];
   /** Every blocker with its short "what to do" (CONTRACT blockerShort). */
@@ -541,13 +613,13 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const cast: GeneratePlan['cast'] = [];
   const charWires = by('characters');
   const bibleWires = charWires.filter((i) => i.source.type === CHARACTER_TYPE && hasStoredBible(i.source));
-  const charModel = mode === 'image' && paramOf<string>(params, 'model') === 'nb3' ? GENERATE_MODELS.nb3 : GENERATE_MODELS.nb2;
-  const capOf = charModel === GENERATE_MODELS.nb3 ? MAX_PICTURES.nb3 : MAX_PICTURES.generate;
+  // R17: the card model's own cap (NB3 13, NB2 / 2.1 / Pro 14, Lite / 2.5 3); text mode = the generate route's.
+  const capOf = mode === 'image' ? MODEL_OPTIONS[model].maxPictures : MAX_PICTURES.generate;
   const charRoom = Math.max(bibleWires.length, capOf - 1 - by('sketch').length);
   const bibleText = new Map<string, string>();
   bibleWires.forEach((i, k) => {
     const share = Math.floor(charRoom / bibleWires.length) + (k < charRoom % bibleWires.length ? 1 : 0);
-    const r = bibleFor(i.source, { budget: share, model: charModel.apiModel });
+    const r = bibleFor(i.source, { budget: share, model: mode === 'image' ? MODEL_OPTIONS[model].apiModel : GENERATE_MODELS.nb2.apiModel });
     const who = r.name.trim() || i.source.title;
     bibleText.set(i.source.id, r.prompt);
     const variantId = i.variant?.id ?? `${i.source.id}-bible`;
@@ -600,12 +672,25 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const aspectRatio = shaped.ratio;
   if (mode === 'image' && sized.changed) warnings.push(`${MODEL_OPTIONS[model].short} has no ${str(paramOf<string>(params, 'imageSize'))} size — ${sizeParam} is sent.`);
   if (mode === 'image' && shaped.changed && aspectRatio) warnings.push(`${MODEL_OPTIONS[model].short} has no ${str(paramOf<string>(params, 'aspectRatio'))} shape — the closest, ${aspectRatio}, is sent.`);
-  const thinking = model === 'nb3' ? thinkingFor(model, params.thinking) : undefined;
+  // Thinking / background go in the call only when ≠ what an empty call means (`callThinking`): R16 cards keep their keys.
+  const thinking = callThinking(model, params.thinking);
   const background = model === 'nb3' ? backgroundFor(model, params.background) : undefined;
   const nb3Extras = {
-    ...(thinking && thinking !== MODEL_OPTIONS.nb3.thinking![0] ? { thinking } : {}),
+    ...(model === 'nb3' && thinking ? { thinking } : {}),
     ...(background && background !== MODEL_OPTIONS.nb3.background![0] ? { background } : {}),
   };
+  // R17 (GX-9): grounding + safety — appended AFTER the R16 keys and only when set (unset = nothing sent, same keys).
+  const grounded = groundingFor(model, params.grounding);
+  const safety = safetyFor(params.safety);
+  const r17Extras = {
+    ...(grounded.grounding !== 'off' ? { grounding: grounded.grounding as Exclude<ModelGrounding, 'off'> } : {}),
+    ...(safety !== 'default' ? { safety: safety as Exclude<ModelSafety, 'default'> } : {}),
+  };
+  if (mode === 'image' && grounded.changed) {
+    warnings.push(grounded.grounding === 'off'
+      ? `${MODEL_OPTIONS[model].short} cannot search Google — the picture is made without searching.`
+      : `${MODEL_OPTIONS[model].short} searches the web only — ${GROUNDING_LABELS.web.toLowerCase()} is sent.`);
+  }
   // Regions are drawn on ONE picture: they go to every batch item of the same size (or that very picture), as a hard
   // mask when Nano Banana 3 edits and there is a change region; otherwise as words, never promising pixel identity.
   const annSize = sizeOf(annotatedPic);
@@ -622,12 +707,25 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
   const call: PlanCall = mode === 'text'
     ? { route: 'generate', kind: 'text', model: textModelOf(params), masked: false }  // R12 LK4: params.textModel
     : model === 'nb3'
-      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked, ...nb3Extras }  // any item masked (see PlanItem.masked)
-      : { route: 'generate', kind: hasBase ? 'image-edit' : 'image', model: GENERATE_MODELS.nb2.apiModel, aspectRatio, imageSize: sizeParam, masked: false };
+      ? { route: 'nb3', kind: 'edit', model: GENERATE_MODELS.nb3.apiModel, aspectRatio, imageSize: sizeParam, masked, ...nb3Extras, ...r17Extras }  // any item masked (see PlanItem.masked)
+      : {
+        route: 'generate', kind: hasBase ? 'image-edit' : 'image', model: MODEL_OPTIONS[model].apiModel, aspectRatio,
+        // NB 2.5 has one size and no size field (GOOGLE-OPTIONS §2): nothing is sent.
+        imageSize: MODEL_OPTIONS[model].sendsSize ? sizeParam : undefined, masked: false,
+        ...(thinking ? { thinking } : {}), ...r17Extras,
+      };
+  // R17 (L9): masked edits come back at 2K (OBSERVED in a live run; Google documents only the 2K patch budget of the
+  // BASE picture — GOOGLE-OPTIONS §4.5). Say it instead of clamping silently (ops.ts still asks 2K).
+  if (call.route === 'nb3' && masked && (sizeParam === '4K' || sizeParam === '8K')) {
+    warnings.push(`Masked edits run at 2K — ${sizeParam} is asked, the picture comes back at 2K.`);
+  }
+  if (mode === 'image' && backgroundFor(model, params.background) === 'transparent' && outputFormat(paramOf<string>(params, 'format')) === 'jpg') {
+    warnings.push('JPEG has no transparency — the transparent background is lost. Save as PNG or WebP to keep it.');
+  }
   // R16 (H1): Nano Banana 3 makes pictures from words too (Google docs) — no base picture is no longer a blocker. With
   // no Subject, every wired picture (sketch, reference, character…) goes as a labelled extra, never as the edit base.
   // Nano Banana 3 from words: no source picture, so every picture is a ref (ops.ts: refs ≤ 12).
-  const cap = call.route === 'nb3' && !hasBase ? MODEL_OPTIONS.nb3.maxPictures - 1 : MAX_PICTURES[call.route];
+  const cap = call.route === 'nb3' && !hasBase ? MODEL_OPTIONS.nb3.maxPictures - 1 : mode === 'image' ? MODEL_OPTIONS[model].maxPictures : MAX_PICTURES[call.route];
 
   // 5. Text mode task.
   const preset = (TEXT_PRESETS[paramOf<string>(params, 'textPreset') as TextPreset] ? paramOf<string>(params, 'textPreset') : 'describe') as TextPreset;
@@ -798,7 +896,7 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
           prompt = parts.join('\n');
         }
         const name = it.label ?? node.title;
-        const stem = finalStem(renderOutputStem(template, { project: ctx.project, node: node.title, name, n, vars, now: ctx.now }), saveAs, params.subfolder);
+        const stem = itemStem(template, { project: ctx.project, node: node.title, name, n, vars, now: ctx.now }, saveAs, params.subfolder);
         const from: LineageRef[] = sent.map((p) => ({ nodeId: p.nodeId, variantId: p.variantId, port: p.port }));
         items.push({
           n, setIndex: axis ? setIndex : undefined, setLabel: axis ? it.label : undefined, vars, copy, prompt,

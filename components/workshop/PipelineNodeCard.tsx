@@ -29,11 +29,11 @@ import {
 } from '@/lib/pipeline/runState';
 import { cardRuns } from '@/lib/pipeline/runQuote';
 import { runnerOptions } from '@/lib/pipeline/runners';
-import { formatUsd } from '@/lib/usage/pricing';
 import {
-  bindFitStore, clearFitMemory, faceFitSize, faceNeedsFit, fitChangesSomething, fitToggleView, fitWithoutOverlap, isCardFitted, markFitted,
-  nudgeNeighbours, relabelFit, toggleCardFit, type Rect,
+  bindFitStore, clearFitMemory, faceFitSize, fitChangesSomething, fitWithoutOverlap, markFitted,
+  nudgeNeighbours, pictureFitSize, relabelFit, resizeKeepingPicture, type PictureLock, type Rect,
 } from '@/lib/pipeline/cardFit';
+import { foldedSocketCount, FOLDED_SOCKET_Y } from '@/lib/pipeline/nodeSizing';
 import { AddSlotChooser, announceLanding, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
 import promptStyles from './prompt/PromptComposition.module.css';
 import { PromptUnrolled } from './prompt/PromptText';
@@ -176,6 +176,85 @@ function portLook(
   return compatible ? styles.portReady : styles.portDim;
 }
 
+/**
+ * R17 L3 (GX-4): a folded card's two sockets — every input wire ends at ONE socket on the left edge, every output wire
+ * starts at ONE on the right, at header mid-height (geometry.ts `foldedSocketPos` draws the wire ends there). The
+ * input socket takes a dropped wire like the add slot (a free compatible input, else the Connect-to chooser); a plain
+ * click unfolds the card. The output socket starts a wire from the card's first output.
+ */
+function FoldedSockets({ node, title, edges, outputs, wire, beginWire, moveWire, endWire, cancelWire }: {
+  node: PipelineNode; title: string; edges: ReadonlyArray<{ from: string; to: string }>;
+  outputs: ReadonlyArray<{ id: string; type: string; label: string }>; wire: WireHint | null;
+  beginWire: (e: React.PointerEvent, side: 'in' | 'out', portId: string, portType: string) => void;
+  moveWire: (e: React.PointerEvent) => void; endWire: (e: React.PointerEvent) => void; cancelWire: (e: React.SyntheticEvent) => void;
+}) {
+  const nIn = foldedSocketCount(node.id, edges, 'in');
+  const nOut = foldedSocketCount(node.id, edges, 'out');
+  const out = outputs[0];
+  const top = FOLDED_SOCKET_Y - 6;
+  const ready = wire?.picking && wire.side === 'out' && wire.nodeId !== node.id;
+  const inText = `${nIn} in`;
+  return (
+    <>
+      <div
+        data-port
+        data-folded-socket="in"
+        data-node-id={node.id}
+        data-port-id={ADD_SLOT_PORT_ID}
+        data-port-side="in"
+        data-port-type="any"
+        data-port-wired={nIn > 0 ? 'true' : 'false'}
+        role="button"
+        tabIndex={-1}
+        className={`${styles.port} ${styles.portIn} ${styles.foldedSocket} ${nIn > 0 ? styles.portOn : ''} ${ready ? styles.portReady : ''}`}
+        style={{ top, ['--port-color' as string]: '#a1a1aa' }}
+        aria-label={`${nIn} input link${nIn === 1 ? '' : 's'} of ${title} (folded) — drop a link here, or click to unfold`}
+        title={`${nIn ? `${nIn} link${nIn === 1 ? '' : 's'} in` : 'No links in'} — ${title} is folded. Drop a link here, or click to unfold.`}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          // A pending output wire finishes here (click-to-connect); otherwise the click unfolds.
+          if (usePipelineStore.getState().pendingEdge?.origin === 'output') beginWire(e, 'in', ADD_SLOT_PORT_ID, 'any');
+        }}
+        onPointerMove={moveWire}
+        onPointerUp={endWire}
+        onPointerCancel={cancelWire}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (usePipelineStore.getState().pendingEdge || e.detail >= 2) return;
+          usePipelineStore.getState().toggleCardFold(node.id);
+        }}
+      >
+        {nIn > 0 && <span className={styles.portLabel} data-folded-count>{inText}</span>}
+      </div>
+      <AddSlotChooser nodeId={node.id} top={FOLDED_SOCKET_Y + 10} />
+      {out && (
+        <div
+          data-port
+          data-folded-socket="out"
+          data-node-id={node.id}
+          data-port-id={out.id}
+          data-port-side="out"
+          data-port-type={out.type}
+          data-port-wired={nOut > 0 ? 'true' : 'false'}
+          role="button"
+          tabIndex={-1}
+          className={`${styles.port} ${styles.portOut} ${styles.foldedSocket} ${portLook(wire, node.id, 'out', out.id, out.type, nOut > 0)}`}
+          style={{ top, ['--port-color' as string]: PORT_COLORS[out.type] ?? '#8a8aa2' }}
+          aria-label={`${out.label} output of ${title} (folded)${nOut ? ` · ${nOut} link${nOut === 1 ? '' : 's'} out` : ''}`}
+          title={`${out.label}${nOut ? ` — ${nOut} link${nOut === 1 ? '' : 's'} out` : ''}. Drag to connect an input.`}
+          onPointerDown={(e) => beginWire(e, 'out', out.id, out.type)}
+          onPointerMove={moveWire}
+          onPointerUp={endWire}
+          onPointerCancel={cancelWire}
+          onContextMenu={cancelWire}
+        >
+          <span className={styles.portLabel}>{nOut > 0 ? `${nOut} out` : out.label}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function nodeIcon(name: string, size = 13): React.ReactNode {
   const Icon = ICONS[name] ?? Sparkles;
   return <Icon size={size} />;
@@ -273,8 +352,9 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
   // R16 STAB-02 (P-WIRE-3): only a run the store is really doing counts — an undone delete brings back `status: 'running'`.
   const running = usePipelineStore((st) => st.runningNodeIds.includes(node.id));
   const blocker = usePipelineStore((st) => runnerOptions(node.type).blocker?.(node, st.nodes, st.edges));
-  // R16 H3: Generate's subtitle = status · model · price (the toolbar's number, via the runner's estimate).
-  const usd = usePipelineStore((st) => (node.type === 'generate' ? runnerOptions(node.type).estimate?.(node, st.nodes, st.edges)?.usd ?? 0 : undefined));
+  // R17 L1: Generate's subtitle = status · model, never a price. `pending` (something left to pay = the toolbar would
+  // send something) only decides Ready vs Done — a boolean selector, so a price change never re-renders the subtitle.
+  const pending = usePipelineStore((st) => (node.type === 'generate' ? (runnerOptions(node.type).estimate?.(node, st.nodes, st.edges)?.runs ?? 0) > 0 : undefined));
   React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
   const runs = cardRuns(node);
   const model = runs ? cardModel(node) : undefined;
@@ -286,7 +366,7 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
   const sub = cardSubtitle({
     base, state, model, answered: state === 'done' ? answeredBy(node, model) : undefined, blocker,
     error: failure?.message ?? node.error, progress: typeof node.progress === 'number' ? node.progress : undefined,
-    price: usd === undefined ? undefined : usd > 0 ? `≈ ${formatUsd(usd)}` : '',
+    pending,
   });
   return (
     <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title !== sub.text ? sub.title : undefined}
@@ -300,39 +380,42 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
 }
 
 /**
- * R15.2 SP-2 (E5): the card icon IS the fit toggle — press = fit the card to its content, press again = back to the
- * user's own size (`node.sizeBeforeFit`). Raised when free, pressed-in when fitted (same look as the group fold icon).
- * aria-disabled (not disabled: it stays focusable and explains itself) when nothing is cut and the card is free.
+ * R17 L3 (GX-4, reverses R15.2 SP-2): the card's top-left icon FOLDS the card to its header and unfolds it again —
+ * on every card, like the group plates' fold icon. State on the icon: raised when open, pressed-in when folded
+ * (`aria-expanded`). One undo step per press, labelled "Folded <card>" / "Unfolded <card>" (store `toggleCardFold`).
+ * The fit moved to the corner double-click (and the inspector's Fit button).
  */
-function FitIconButton({ nodeId, icon, size, prompt = false, fitted, canFit, onMeasure }: {
-  nodeId: string; icon: string; size: number; prompt?: boolean; fitted: boolean; canFit: boolean;
-  /** F5: re-measure "would a fit change anything" (neighbours may have moved since the last render). */
-  onMeasure?: () => void;
+export function foldIconText(name: string, folded: boolean): { label: string; title: string } {
+  return folded
+    ? { label: `Unfold ${name}`, title: `Unfold ${name} — show the whole card again` }
+    : { label: `Fold ${name} to its header`, title: `Fold ${name} to its header — its links stay connected` };
+}
+
+function FoldIconButton({ nodeId, name, icon, size, prompt = false, cardFolded }: {
+  nodeId: string; name: string; icon: string; size: number; prompt?: boolean; cardFolded: boolean;
 }) {
-  const view = fitToggleView({ fitted, canFit });
+  const text = foldIconText(name, cardFolded);
   return (
     <button
       type="button"
-      data-card-fit={fitted ? 'fitted' : 'free'}
-      data-fit-can={canFit ? 'true' : 'false'}
-      className={`${prompt ? styles.scriptNodeIcon : styles.nodeIcon} ${styles.fitIconBtn}`}
-      aria-pressed={view.pressed}
-      aria-disabled={view.disabled ? 'true' : undefined}
-      aria-label={view.label}
-      title={view.title}
-      // ⇧ / ⌘-press = pick the card (the card's capture handler), never a fit (C11: a shift-pick on the icon fitted it).
+      data-card-fold={cardFolded ? 'folded' : 'open'}
+      className={`${prompt ? styles.scriptNodeIcon : styles.nodeIcon} ${styles.foldIconBtn}`}
+      aria-expanded={!cardFolded}
+      aria-label={text.label}
+      title={text.title}
+      // ⇧ / ⌘-press = pick the card (the card's capture handler), never a fold (C11).
       onPointerDown={(e) => { if (!e.shiftKey && !e.metaKey) e.stopPropagation(); }}
-      onPointerEnter={onMeasure}
-      onFocus={onMeasure}
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
-        // The 2nd click of a double-click would undo the fit it just made.
-        if (view.disabled || e.shiftKey || e.metaKey || e.detail >= 2) return;
-        toggleCardFit(nodeId);
+        // The 2nd click of a double-click would unfold what the first click folded.
+        if (e.shiftKey || e.metaKey || e.detail >= 2) return;
+        usePipelineStore.getState().toggleCardFold(nodeId);
+        announce(`${cardFolded ? 'Unfolded' : 'Folded'} ${name}.`);
       }}
     >
       {nodeIcon(icon, size)}
+      <span className={styles.foldMark} aria-hidden data-fold-mark>{cardFolded ? '▸' : '▾'}</span>
     </button>
   );
 }
@@ -429,15 +512,19 @@ interface Props {
   onPickedChange?: (ids: string[]) => void;
 }
 
+/** R17 L4: below this picture-box height (scene px) the first picture of a run refits the card (J03: 3 px). */
+const FIRST_PICTURE_MIN_BOX = 96;
+/** R17 L4: a corner drag keeps a picture whole; a double-click fits the card to its picture (or to its content). */
+const CORNER_LABEL = 'Drag corner to resize · Double-click to fit the card to its picture (or its content)';
 const RESIZE_HANDLES: { id: ResizeHandle; corner?: boolean; label: string }[] = [
   { id: 'n', label: 'Drag top edge to resize' },
   { id: 's', label: 'Drag bottom edge to resize' },
   { id: 'e', label: 'Drag right edge to resize' },
   { id: 'w', label: 'Drag left edge to resize' },
-  { id: 'nw', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
-  { id: 'ne', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
-  { id: 'sw', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
-  { id: 'se', corner: true, label: 'Drag corner to resize · Shift locks ratio · Double-click to fit content' },
+  { id: 'nw', corner: true, label: CORNER_LABEL },
+  { id: 'ne', corner: true, label: CORNER_LABEL },
+  { id: 'sw', corner: true, label: CORNER_LABEL },
+  { id: 'se', corner: true, label: CORNER_LABEL },
 ];
 
 export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNodeCard({
@@ -469,10 +556,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     orig: { x: number; y: number; w: number; h: number };
     rect: { x: number; y: number; w: number; h: number };
     moved: boolean;
+    /** R17 L4: the picture to keep whole during a corner drag (null = free resize). */
+    lock?: PictureLock | null;
   } | null>(null);
   const [dragging, setDragging] = React.useState(false);
   const [resizing, setResizing] = React.useState(false);
-  const [hasOverflow, setHasOverflow] = React.useState(false);
   const [peekVariantId, setPeekVariantId] = React.useState<string | null>(null);
   // R15 PT-1: a collapsePorts card unrolls its folded inputs while hovered or while focus is inside it.
   const [hovered, setHovered] = React.useState(false);
@@ -508,58 +596,46 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   const isCharacter = node.type === BIBLE_NODE_TYPE;
   const shortId = useShortCardId(node.id);
   const waitingPictures = useWaitingPictures(node);
-  // F5: measured — a memory exists AND going back would change the size or return a nudged neighbour.
-  const fitted = usePipelineStore((st) => !!node.sizeBeforeFit && isCardFitted(
-    st.nodes.find((n) => n.id === node.id) ?? node,
-    (n) => nodeSize(n as PipelineNode),
-    (id) => st.nodes.find((n) => n.id === id),
-  ));
+  // R17 L3: folded to its header (a card inside a folded GROUP deck draws the deck instead — deck wins).
+  const cardFolded = !!node.cardFolded && foldIndex == null;
   // CH-8: the open connector popover must sit above the cards around this one.
   const connectorOpen = useAddSlotChooser((st) => st.nodeId === node.id);
 
-  // Detect whether full content overflows the current container so the expand
-  // option only appears when content actually exceeds its card dimensions.
-  const measureOverflow = useCallback(() => {
-    const root = cardRef.current;
-    if (!root) { setHasOverflow(false); return; }
-    // R15 A11: a face card fits its FACE (not its hero picture) — offer ⤢ only while the face is cut.
-    if (faceCard) { setHasOverflow(faceNeedsFit({ w: size.w, h: size.h })); return; }
-    if (isScriptNode) {
-      const box = root.querySelector<HTMLElement>('[role="textbox"]');
-      if (!box) { setHasOverflow(false); return; }
-      setHasOverflow(box.scrollHeight > box.clientHeight + 2 || box.scrollWidth > box.clientWidth + 2);
-      return;
-    }
-    if (active?.image && imgRef.current) {
-      const img = imgRef.current;
-      const box = img.parentElement;
-      if (box && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        const exceeds = img.naturalWidth > box.clientWidth + 24 || img.naturalHeight > box.clientHeight + 24;
-        setHasOverflow(exceeds && (size.w < 460 || size.h < 400));
-        return;
-      }
-    }
-    if (active?.text) {
-      const txt = root.querySelector<HTMLElement>(`.${styles.previewText}`);
-      if (txt) {
-        setHasOverflow(txt.scrollHeight > txt.clientHeight + 2 || txt.scrollWidth > txt.clientWidth + 2);
-        return;
-      }
-    }
-    setHasOverflow(false);
-  }, [isScriptNode, faceCard, active?.image, active?.text, size.w, size.h]);
-
-  useEffect(() => {
-    measureOverflow();
-    const root = cardRef.current;
-    if (!root || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureOverflow());
-    ro.observe(root);
-    return () => ro.disconnect();
-  }, [measureOverflow, scriptRawText, scriptParents.length]);
-
   const fitRafRef = useRef<number>(0);
+  /** R17 integrate: true while the first-picture auto-fit writes into the run's batch undo step (one ⌘Z = run + fit). */
+  const joinRunRef = useRef(false);
   useEffect(() => () => { if (fitRafRef.current) cancelAnimationFrame(fitRafRef.current); }, []);
+
+  /**
+   * R17 L4: what a picture-keeping fit / resize needs — the picture's natural size (loaded img, else the version's
+   * meta) and the card chrome around its picture box, MEASURED in layout px (offset sizes ignore the canvas zoom).
+   * Generate draws the picture in its face (`[data-gen-face-picture]`, else the face's largest img); Import in the
+   * card's own preview img. null = no whole-picture card / no picture / not drawn.
+   */
+  const pictureLock = useCallback((): PictureLock | null => {
+    if (!WHOLE_PICTURE_TYPES.has(node.type) || !active?.image || node.cardFolded) return null;
+    const root = cardRef.current;
+    if (!root) return null;
+    const face = root.querySelector<HTMLElement>('[data-gen-face]');
+    let pic: HTMLImageElement | null = null;
+    if (face) {
+      pic = face.querySelector<HTMLImageElement>('img[data-gen-face-picture]');
+      if (!pic) {
+        let best = 0;
+        face.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+          const a = img.offsetWidth * Math.max(1, img.offsetHeight);
+          if (a > best) { best = a; pic = img; }
+        });
+      }
+    } else pic = imgRef.current;
+    if (!pic) return null;
+    const img = pic as HTMLImageElement;
+    const metaW = typeof active.meta?.width === 'number' ? active.meta.width : typeof active.meta?.originalWidth === 'number' ? active.meta.originalWidth : 0;
+    const metaH = typeof active.meta?.height === 'number' ? active.meta.height : typeof active.meta?.originalHeight === 'number' ? active.meta.originalHeight : 0;
+    const natural = img.naturalWidth > 0 && img.naturalHeight > 0 ? { w: img.naturalWidth, h: img.naturalHeight } : { w: metaW, h: metaH };
+    if (!(natural.w > 0 && natural.h > 0) || root.offsetWidth <= 0) return null;
+    return { natural, chromeW: root.offsetWidth - img.offsetWidth, chromeH: root.offsetHeight - img.offsetHeight };
+  }, [node.type, node.cardFolded, active?.image, active?.meta]);
 
   /**
    * R15.2 FIX F5: the fit is PLANNED first (pure read of the card + its neighbours), so the header icon can say whether
@@ -567,9 +643,19 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
    * `rect` = the first write (text cards settle their exact height one frame later); `moves` = neighbours a face fit
    * nudges; `reset` = no content → back to the default size.
    */
-  const planFit = useCallback((): { rect: { x: number; y: number; width: number; height: number }; moves: { id: string; x: number; y: number }[]; mode: 'face' | 'image' | 'text' | 'reset' } | null => {
+  const planFit = useCallback((): { rect: { x: number; y: number; width: number; height: number }; moves: { id: string; x: number; y: number }[]; mode: 'face' | 'picture' | 'image' | 'text' | 'reset' } | null => {
     const store = usePipelineStore.getState();
     const root = cardRef.current;
+    // R17 L4 (GX-3): a card that shows a WHOLE picture (Generate face, Import) fits so its picture box takes the
+    // picture's natural ratio (no bands); the chrome around the box is measured, the cards in the way are nudged.
+    const lock = pictureLock();
+    if (lock) {
+      const want = pictureFitSize({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: size, min: minNodeSize(node) });
+      const target = { x: pos.x, y: pos.y, w: want.w, h: want.h };
+      const others = store.nodes.filter((n) => n.id !== node.id).map((n) => ({ id: n.id, ...nodePosition(n), ...nodeSize(n) }));
+      const moves = nudgeNeighbours({ x: pos.x, y: pos.y, w: size.w, h: size.h }, target, others);
+      return { rect: { x: pos.x, y: pos.y, width: want.w, height: want.h }, moves, mode: 'picture' };
+    }
     /** R15 A11: every fit stops before the neighbouring cards (never grows over them). */
     const fitRect = (w: number, h: number) => {
       const others: Rect[] = store.nodes.filter((n) => n.id !== node.id).map((n) => ({ ...nodePosition(n), ...nodeSize(n) }));
@@ -622,15 +708,35 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       textScrollHeight: el ? el.scrollHeight : 180,
     });
     return { rect: fitRect(Math.min(440, opt.w), opt.h), moves: [], mode: 'text' };
-  }, [isScriptNode, faceCard, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, size.w, size.h]);
+  }, [isScriptNode, faceCard, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, size.w, size.h, pictureLock]);
 
-  /** F5: would pressing the icon change the card (measured from the plan)? Re-read on hover / focus of the icon. */
-  const [canFit, setCanFit] = React.useState(false);
-  const measureCanFit = useCallback(() => {
-    const plan = planFit();
-    setCanFit(!!plan && fitChangesSomething(size, { w: plan.rect.width, h: plan.rect.height }, plan.moves));
-  }, [planFit, size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { measureCanFit(); }, [measureCanFit, hasOverflow]);
+  /**
+   * R17 L4: frame 2 of a picture fit — the face's words may re-wrap at the new width, so the chrome is measured again
+   * and the height corrected once (same undo group, label kept) until the picture box ratio is within 1 px.
+   */
+  const settlePictureFit = useCallback((w: number, h: number, relabel = true) => {
+    if (fitRafRef.current) cancelAnimationFrame(fitRafRef.current);
+    const settle = (left: number) => {
+      fitRafRef.current = requestAnimationFrame(() => {
+        fitRafRef.current = 0;
+        const lock = pictureLock();
+        if (!lock) { joinRunRef.current = false; return; }
+        const want = pictureFitSize({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: { w, h }, min: minNodeSize(node) });
+        if (Math.abs(want.w - w) < 1 && Math.abs(want.h - h) < 1) { joinRunRef.current = false; return; }
+        const store = usePipelineStore.getState();
+        const write = () => usePipelineStore.getState().setNodeRect(node.id, { width: want.w, height: want.h });
+        // R17 integrate: the first-picture auto-fit stays inside the run's undo step (its settle frames too).
+        if (!(joinRunRef.current && store.joinRunStep(node.id, write))) {
+          write();
+          if (relabel) relabelFit(node.id, 'picture');
+        }
+        w = want.w; h = want.h;
+        if (left > 0) settle(left - 1);
+        else joinRunRef.current = false;
+      });
+    };
+    settle(2);
+  }, [pictureLock, node]);
 
   const fitToContent = useCallback(() => {
     if (fitRafRef.current) {
@@ -639,16 +745,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     }
     const plan = planFit();
     // F5 / ADV2-16: a fit that changes nothing writes nothing (no step, no "fitted" state).
-    if (!plan || !fitChangesSomething(size, { w: plan.rect.width, h: plan.rect.height }, plan.moves)) { setCanFit(false); return; }
+    if (!plan || !fitChangesSomething(size, { w: plan.rect.width, h: plan.rect.height }, plan.moves)) return;
     const store = usePipelineStore.getState();
     // R15.2 SP-2: remember the free size before this fit (the header icon toggles back to it).
     const before = { width: node.width, height: node.height };
-    if (plan.mode === 'face') {
+    if (plan.mode === 'face' || plan.mode === 'picture') {
       // Both writes land inside one 160 ms undo group; the nudged neighbours are remembered for "Back to your size".
       const byId = new Map(store.nodes.map((n) => [n.id, n]));
       store.setNodeRect(node.id, plan.rect);
       if (plan.moves.length) usePipelineStore.getState().moveNodes(Object.fromEntries(plan.moves.map((m) => [m.id, { x: m.x, y: m.y }])));
-      markFitted(node.id, before, plan.moves.map((m) => ({ id: m.id, from: { x: byId.get(m.id)?.x, y: byId.get(m.id)?.y }, to: { x: m.x, y: m.y } })));
+      markFitted(node.id, before, plan.moves.map((m) => ({ id: m.id, from: { x: byId.get(m.id)?.x, y: byId.get(m.id)?.y }, to: { x: m.x, y: m.y } })), plan.mode === 'picture' ? 'picture' : 'content');
+      if (plan.mode === 'picture') settlePictureFit(plan.rect.width, plan.rect.height);
       return;
     }
     if (plan.mode === 'reset') {
@@ -690,9 +797,39 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         usePipelineStore.getState().setNodeRect(node.id, fitRect(first.width, exactH));
         relabelFit(node.id);
       }
-      requestAnimationFrame(() => measureOverflow());
     });
-  }, [planFit, isScriptNode, node, pos.x, pos.y, size.w, size.h, measureOverflow]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [planFit, isScriptNode, node, pos.x, pos.y, size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * R17 L4 (before-shot J03): the first picture of a run landing on a card whose picture box is a sliver (default size:
+   * the face's words take the height → a 3-px preview) fits the card to that picture once — its own labelled step,
+   * "Fitted <card> to its picture". Only on the no-picture → picture transition while the card is on screen (a loaded
+   * draft is never rewritten), and only when the user's size leaves the picture under FIRST_PICTURE_MIN_BOX px.
+   */
+  const firstPictureRef = useRef<'none' | 'waiting' | 'had'>(active?.image ? 'had' : 'none');
+  const tryFirstPictureFit = useCallback(() => {
+    if (firstPictureRef.current !== 'waiting') return;
+    const lock = pictureLock();
+    if (!lock) return; // not drawn / not loaded yet — onLoad tries again
+    firstPictureRef.current = 'had';
+    if (size.h - lock.chromeH >= FIRST_PICTURE_MIN_BOX) return;
+    // R17 integrate (parent decision): the fit joins the run's batch step when nothing was edited since the first
+    // picture landed, so ONE ⌘Z undoes the run and its fit; otherwise it stays its own labelled step.
+    joinRunRef.current = true;
+    if (!usePipelineStore.getState().joinRunStep(node.id, fitToContent)) {
+      joinRunRef.current = false;
+      fitToContent();
+    } else if (!fitRafRef.current) joinRunRef.current = false; // no settle frame scheduled
+  }, [pictureLock, size.h, fitToContent, node.id]);
+  useEffect(() => {
+    if (!faceCard || !WHOLE_PICTURE_TYPES.has(node.type)) return;
+    if (!active?.image) { if (firstPictureRef.current === 'waiting') firstPictureRef.current = 'none'; return; }
+    if (firstPictureRef.current === 'none') firstPictureRef.current = 'waiting';
+    if (firstPictureRef.current !== 'waiting') return;
+    const id = requestAnimationFrame(() => tryFirstPictureFit());
+    return () => cancelAnimationFrame(id);
+  }, [faceCard, node.type, active?.image, tryFirstPictureFit]);
+  const onPictureLoad = useCallback(() => { tryFirstPictureFit(); }, [tryFirstPictureFit]);
 
   useEffect(() => {
     const onFit = (ev: Event) => {
@@ -709,10 +846,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     e.preventDefault();
     usePipelineStore.getState().select(node.id);
     const orig = { x: pos.x, y: pos.y, w: size.w, h: size.h };
-    resizeRef.current = { handle, startX: e.clientX, startY: e.clientY, orig, rect: orig, moved: false };
+    // R17 L4: a corner drag on a card that shows a whole picture keeps the picture's ratio (measured once, at press).
+    const lock = handle.length === 2 ? pictureLock() : null;
+    resizeRef.current = { handle, startX: e.clientX, startY: e.clientY, orig, rect: orig, moved: false, lock };
     setResizing(true);
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
-  }, [node.id, panKeyRef, pos.x, pos.y, size.w, size.h]);
+  }, [node.id, panKeyRef, pos.x, pos.y, size.w, size.h, pictureLock]);
 
   const handleResizeMove = useCallback((e: React.PointerEvent) => {
     const r = resizeRef.current;
@@ -722,7 +861,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     const dy = (e.clientY - r.startY) / zoom;
     if (!r.moved && Math.hypot(dx, dy) < 2) return;
     r.moved = true;
-    const next = computeResizedRect(r.orig, r.handle, dx, dy, minNodeSize(node), e.shiftKey);
+    // ⇧ = free resize (the escape from the picture lock; it locks the card's own ratio as before on other cards).
+    const next = r.lock && !e.shiftKey
+      ? resizeKeepingPicture(r.orig, r.handle, dx, dy, minNodeSize(node), r.lock)
+      : computeResizedRect(r.orig, r.handle, dx, dy, minNodeSize(node), e.shiftKey && !r.lock);
     r.rect = next;
     setDragPreview(node.id, next.x, next.y, next.w, next.h);
   }, [node, zoom]);
@@ -742,9 +884,11 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       });
       // R15.2 SP-2: a manual resize ends the fitted state (same undo step as the resize).
       clearFitMemory(node.id);
+      // R17 L4: the face's words re-wrap at the new width (chrome changes) — re-measure and keep the picture whole.
+      if (r.lock) settlePictureFit(r.rect.w, r.rect.h, false);
     }
     clearDragPreview();
-  }, [node.id]);
+  }, [node.id, settlePictureFit]);
 
   /** ⇧-press toggles this card in the pick and starts no drag (P-ux-1 rule 3). */
   const togglePick = useCallback(() => {
@@ -783,7 +927,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (!e.shiftKey || e.button !== 0 || !onPickedChange) return;
     const target = e.target as HTMLElement;
     // C11: the header icon is a button, but a ⇧-press on it picks the card (the icon itself ignores ⇧-clicks).
-    if (target.closest('[data-port], [data-resize-handle], button, select, a') && !target.closest('[data-card-fit]')) return;
+    if (target.closest('[data-port], [data-resize-handle], button, select, a') && !target.closest('[data-card-fold]')) return;
     const editable = target.closest<HTMLElement>('input, textarea, [contenteditable="true"]');
     if (editable && editable.contains(document.activeElement)) return;
     e.preventDefault();
@@ -1062,7 +1206,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   };
 
   // Buried versions sit under the front card; expand fans the whole list.
-  const buriedVariants = folded
+  const buriedVariants = folded || cardFolded
     ? []
     : node.variants.filter((v) => v.id !== (active?.id ?? node.activeVariantId));
   const stackOpen = !!node.deckOpen && buriedVariants.length > 0;
@@ -1094,6 +1238,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       data-node-id={node.id}
       data-family={cardFamilies(node).accent}
       data-folded-card={folded ? '' : undefined}
+      data-card-folded={cardFolded ? 'true' : undefined}
       data-stack-open={stackOpen ? 'true' : undefined}
       className={[
         styles.nodeWrap,
@@ -1104,6 +1249,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         node.status === 'error' ? styles.nodeError : '',
         dragging || resizing ? styles.dragging : '',
         folded ? styles.nodeFolded : '',
+        cardFolded ? styles.nodeCardFolded : '',
         noCardRun ? styles.nodeNoRun : '',
         faceCard ? styles.nodeFaceCard : '',
       ].join(' ')}
@@ -1193,7 +1339,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         {isScriptNode ? (
           <>
             <div className={styles.scriptNodeHeader}>
-              <FitIconButton nodeId={node.id} icon={def.icon} size={12} prompt fitted={fitted} canFit={canFit} onMeasure={measureCanFit} />
+              <FoldIconButton nodeId={node.id} name={cardTitle} icon={def.icon} size={12} prompt cardFolded={cardFolded} />
               <input
                 type="text"
                 data-node-title-input
@@ -1235,8 +1381,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               </button>
             </div>
 
-            {(() => { const CardNote = folded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
-            <div className={styles.scriptNodeBody}>
+            {(() => { const CardNote = folded || cardFolded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
+            {!cardFolded && <div className={styles.scriptNodeBody}>
               {node.status === 'error' && (
                 <div className={styles.scriptErrorBanner}>{friendlyNodeError(node.error)}</div>
               )}
@@ -1256,12 +1402,13 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   onDisconnectParent={(parentId) => untagCard(node.id, parentId)}
                 />
               )}
-            </div>
+            </div>}
           </>
         ) : (
           <>
             <div className={styles.nodeHeader}>
-              <FitIconButton nodeId={node.id} icon={def.icon} size={13} fitted={fitted} canFit={canFit && !folded} onMeasure={measureCanFit} />
+              {!folded && <FoldIconButton nodeId={node.id} name={cardTitle} icon={def.icon} size={13} cardFolded={cardFolded} />}
+              {folded && <div className={styles.nodeIcon}>{nodeIcon(def.icon, 13)}</div>}
               <div className={styles.nodeTitleBox}>
                 <div className={styles.nodeTitle} data-card-title>
                   {isCharacter ? (
@@ -1299,9 +1446,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </span>
               )}
             </div>
-            {(() => { const CardNote = folded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
+            {(() => { const CardNote = folded || cardFolded ? undefined : cardNoteFor(node.type); return CardNote ? <CardNote node={node} /> : null; })()}
 
-            <div className={styles.nodePreview}>
+            {!cardFolded && <div className={styles.nodePreview}>
               {/* R13 DF8: the Film face draws everything; no "Not generated yet" / cut-list text behind it. */}
               {node.type === 'film' ? null : emptyPicture ? (
                 <div className={importStyles.cardEmpty} data-import-empty>
@@ -1319,11 +1466,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
               ) : active?.image ? (
                 <>
                   {/* Import / Generate show the WHOLE picture (portraits were cropped to a band across the eyes). */}
-                  <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={measureOverflow}
+                  <img ref={imgRef} src={active.image} alt={node.title} draggable={false} onLoad={onPictureLoad}
                     data-fit={WHOLE_PICTURE_TYPES.has(node.type) ? 'contain' : undefined}
                     style={WHOLE_PICTURE_TYPES.has(node.type) ? { objectFit: 'contain' } : undefined} />
                   <LayerOverlay variant={active} />
-                  {!folded && <VersionScrubber node={node} active={active} />}
+                  {/* R17 FACE (L7): the Generate face draws its own results strip (GenerateVersionStrip). */}
+                  {!folded && node.type !== 'generate' && <VersionScrubber node={node} active={active} />}
                   {picture && (
                     <button type="button" className={importStyles.cardAdd} title="Add more pictures or a folder (in the inspector)"
                       onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>
@@ -1370,7 +1518,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   {versionsLabel(node.variants.length)}
                 </button>
               )}
-            </div>
+            </div>}
 
             {!picture && !noCardRun && (
               <div className={styles.nodeFooter}>
@@ -1391,7 +1539,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             )}
           </>
         )}
-        {picture && node.variants.length > 1 && (
+        {picture && node.variants.length > 1 && !cardFolded && (
           <button
             data-deck
             className={styles.pictureDeck}
@@ -1404,7 +1552,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         )}
 
         {/* 8 edge & corner resize handles (corner double-click fits optimal content size) */}
-        {!folded && RESIZE_HANDLES.map((h) => (
+        {!folded && !cardFolded && RESIZE_HANDLES.map((h) => (
           <div
             key={h.id}
             data-resize-handle={h.id}
@@ -1420,8 +1568,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           />
         ))}
 
+        {cardFolded && <FoldedSockets node={node} title={cardTitle} edges={edges} outputs={ports.outputs} wire={wire}
+          beginWire={beginWire} moveWire={moveWire} endWire={endWire} cancelWire={cancelWire} />}
         {/* Ports — R12 A1: adaptive cards draw wired inputs + one add slot (+ compatible ones while a wire is out). */}
-        {inRows.map((row, i) => {
+        {!cardFolded && inRows.map((row, i) => {
           if (row.kind === 'add') {
             const slot = addSlotText(row, collapse);
             return (
@@ -1499,7 +1649,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             </div>
           );
         })}
-        {ports.outputs.map((port, i) => {
+        {!cardFolded && ports.outputs.map((port, i) => {
           const wiredOut = portConnected('out', port.id);
           const look = portLook(wire, node.id, 'out', port.id, port.type, wiredOut);
           return (

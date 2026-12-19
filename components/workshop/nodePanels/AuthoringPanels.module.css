@@ -175,3 +175,16 @@ button.accept:disabled { opacity: 0.5; }
 .cardPinStatic { flex: none; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 999px; font-size: 9.5px; font-weight: 800; color: #071a16; font-variant-numeric: tabular-nums; }
 .regionWho { display: flex; align-items: center; gap: 8px; }
 .regionWho select { flex: 1 1 auto; min-width: 0; }
+
+/* R17 LOOK (L10): a button that cannot act yet stays READABLE (aria-disabled + a title saying why) instead of the
+   global `.tbtn:disabled` 40 % fade, which put the Prompt's Save under 4.5:1. Muted text, dashed edge, no lift. */
+.softOff[aria-disabled='true'],
+.softOff[aria-disabled='true']:hover {
+  opacity: 1;
+  color: #a3a3ba;
+  background: rgba(255, 255, 255, 0.03);
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.16);
+  cursor: not-allowed;
+  transform: none;
+}

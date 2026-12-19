@@ -39,6 +39,7 @@ const quoteNow = (again = false, only?: string[]) => quoteRun(st().nodes, st().e
 /** One Generate, 2 runs at 1K (≈ $0.13 — under the $1 limit). */
 function oneGenerate(what = 'a red kite', count = 2): string {
   const id = st().addNode('generate')!.id;
+  st().setParam(id, 'model', 'nb2'); // R17 OPTIONS (GX-9/L6): new cards default to NB3 (other route); these tests fake the NB2 route
   st().setParam(id, 'instruction', what);
   st().setParam(id, 'variantCount', count);
   return id;

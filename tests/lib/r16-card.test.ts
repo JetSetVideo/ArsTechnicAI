@@ -40,18 +40,21 @@ describe('GN-6 outputLine — one truth for card + panel (H9)', () => {
 });
 
 describe('H3 face sentence — every option word opens its field', () => {
-  it('image: Make ‹N pictures› ‹shape› ‹size›, defaults dim (S3)', () => {
+  // R17 L2 (GX-2): a 4th word names the model — the face draws it as the ModelChip.
+  it('image: Make ‹N pictures› ‹shape› ‹size› with ‹model›, defaults dim (S3)', () => {
     const w = faceSentence(plan(), {});
     expect(w.map((x) => [x.lead ?? '', x.text, x.field, !!x.dim])).toEqual([
       ['Make', '1 picture', 'variantCount', true], ['', 'square', 'aspectRatio', true], ['', '1K', 'imageSize', true],
+      ['with', 'Nano Banana 2', 'model', true],
     ]);
-    const set = faceSentence(plan({ counts: { sets: 1, lists: 1, count: 2, runs: 2 }, items: [{ pictures: [{}] }] }), { variantCount: 2, aspectRatio: 'source', imageSize: '2K' });
-    expect(set.map((x) => x.text)).toEqual(['2 pictures', 'shape of the picture', '2K']);
+    const set = faceSentence(plan({ counts: { sets: 1, lists: 1, count: 2, runs: 2 }, items: [{ pictures: [{}] }], modelLabel: 'Nano Banana 3 · words or pictures → picture' }), { variantCount: 2, aspectRatio: 'source', imageSize: '2K', model: 'nb3' });
+    expect(set.map((x) => x.text)).toEqual(['2 pictures', 'shape of the picture', '2K', 'Nano Banana 3']);
     expect(faceSentence(plan(), { aspectRatio: '16:9' })[1]).toMatchObject({ text: '16:9', dim: false });
   });
-  it('text: Write ‹task› as ‹format›', () => {
-    const w = faceSentence(plan({ mode: 'text' }), { textPreset: 'alt', textFormat: 'json' });
-    expect(w.map((x) => `${x.lead} ${x.text}`)).toEqual(['Write alt text', 'as JSON fields']);
+  it('text: Write ‹task› as ‹format› with ‹text model›', () => {
+    const w = faceSentence(plan({ mode: 'text', modelLabel: 'Gemini 3 Flash · reads pictures and documents' }), { textPreset: 'alt', textFormat: 'json' });
+    expect(w.map((x) => `${x.lead} ${x.text}`)).toEqual(['Write alt text', 'as JSON fields', 'with Gemini 3 Flash']);
+    expect(w[2].field).toBe('textModel');
   });
   it('every word has an accessible name ending in "change it"', () => {
     for (const w of faceSentence(plan(), {})) expect(w.label).toMatch(/— change it$/);
@@ -65,7 +68,7 @@ describe('H3 face sentence — every option word opens its field', () => {
   it('faceModel joins sentence + status + output line', () => {
     const m = faceModel(plan(), { saveTo: 'project' });
     expect(m.output.text).toBe('Library · Paris_Generate_1.webp');
-    expect(m.words).toHaveLength(3);
+    expect(m.words).toHaveLength(4);
   });
   it('field requests reach subscribers; selectors target the panel fields', () => {
     let seen = 0;

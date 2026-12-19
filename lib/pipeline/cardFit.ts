@@ -26,6 +26,10 @@ export function faceFitSize(current: Size, min: Size): Size {
   };
 }
 
+/** R17 GX-3 / L4 — the card size whose picture box has the picture's natural ratio. Implemented by GEO (pure, in
+ * nodeSizing); re-exported here because the SPEC contract names it in cardFit. */
+export { pictureFitSize, resizeKeepingPicture, type PictureLock } from './nodeSizing';
+
 /** Does the face card need a fit at all (the ⤢ button shows only then)? */
 export function faceNeedsFit(current: Size): boolean {
   return current.w < FACE_FIT_W - 1 || current.h < FACE_FIT_H - 1;
@@ -192,7 +196,9 @@ export function bindFitStore(store: FitStore, names: (id: string) => string): vo
  * fit (`before`; a re-fit of a fitted card keeps the first one) and the neighbours the fit nudged (`moved`, F5: "Back to
  * your size" returns them too), and name the undo step "Fitted <name> to its content".
  */
-export function markFitted(nodeId: string, before: { width?: number; height?: number }, moved: FitMove[] = []): void {
+export function markFitted(
+  nodeId: string, before: { width?: number; height?: number }, moved: FitMove[] = [], what: 'content' | 'picture' = 'content',
+): void {
   if (!fitStore) return;
   const { nodes } = fitStore.getState();
   let changed = false;
@@ -216,12 +222,12 @@ export function markFitted(nodeId: string, before: { width?: number; height?: nu
     return { ...n, sizeBeforeFit: mem };
   });
   if (changed) fitStore.setState({ nodes: next });
-  fitStore.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its content`);
+  fitStore.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its ${what}`);
 }
 
 /** Re-apply the fit label after a late (next-frame) fit write in the same undo group. */
-export function relabelFit(nodeId: string): void {
-  fitStore?.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its content`);
+export function relabelFit(nodeId: string, what: 'content' | 'picture' = 'content'): void {
+  fitStore?.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its ${what}`);
 }
 
 /** A manual resize ends the fitted state (call right after the resize's own write: same undo step). */

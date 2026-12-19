@@ -46,8 +46,8 @@ describe('generatePlan — batch = sets × list values × count', () => {
     expect(plan.counts).toEqual({ sets: 40, lists: 5, count: 1, runs: 200 });
     expect(plan.formula).toBe('40 × 5 × 1 = 200 runs');
     expect(plan.items).toHaveLength(200);
-    expect(plan.names.first).toBe('SKU101_white.webp');
-    expect(plan.names.last).toBe('SKU1040_slate.webp');
+    expect(plan.names.first).toBe('SKU101_white.png'); // R17 OPTIONS (L6/GX-6): unstored format = the new default, PNG
+    expect(plan.names.last).toBe('SKU1040_slate.png');
     expect(plan.items[1].prompt).toContain('on a marble background');
     expect(plan.items[0].prompt).toContain('Avoid: changing the label.');
     expect(plan.items[0].pictures[0]).toMatchObject({ role: 'subject', label: 'SKU101_front.png', src: '/generated/imp-0.webp' });

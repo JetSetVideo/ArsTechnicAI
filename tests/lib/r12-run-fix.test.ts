@@ -228,14 +228,12 @@ describe('model choices', () => {
   });
   // R16 H1: Nano Banana 3 makes pictures from words, so no choice "needs a picture" any more.
   it('image mode marks tried models; no model needs a picture', () => {
-    const g = mk('generate', 'g1');
+    // R17 OPTIONS (GX-9/L6): every documented Google image model is a choice (menu order: NB3 first); this card is an NB2 card.
+    const g = mk('generate', 'g1', { params: { model: 'nb2' } });
     const choices = modelChoices(g, { failure: { tried: ['gemini-3.1-flash-image'] }, hasPicture: false });
-    expect(choices).toEqual([
-      expect.objectContaining({ id: 'nb2', tried: true }),
-      expect.objectContaining({ id: 'nb3', tried: false }),
-    ]);
-    expect(choices[1].needs).toBeUndefined();
-    expect(untriedAlternatives(g, choices).map((c) => c.id)).toEqual(['nb3']);
+    expect(choices.map((c) => [c.id, c.tried])).toEqual([['nb3', false], ['nb21', false], ['nb2', true], ['lite', false], ['pro', false], ['nb25', false]]);
+    expect(choices.every((c) => c.needs === undefined)).toBe(true);
+    expect(untriedAlternatives(g, choices).map((c) => c.id)).toEqual(['nb3', 'nb21', 'lite', 'pro', 'nb25']);
     expect(modelChoices(g, { hasPicture: true })[1].needs).toBeUndefined();
     expect(modelChoices(mk('resize', 'r1'))).toEqual([]);
   });
@@ -310,6 +308,7 @@ describe('store guards', () => {
     const b = usePipelineStore.getState().addNode('generate')!.id;
     usePipelineStore.getState().setParam(a, 'instruction', 'blocked one');
     usePipelineStore.getState().setParam(b, 'instruction', 'free one');
+    usePipelineStore.getState().setParam(a, 'model', 'nb2'); // R17 OPTIONS (GX-9/L6): new cards default to NB3; this test is about an NB2 card
     noteModelFailure(a, modelFailureOf(apiErrorFrom('/x', 502, { error: 'Model unavailable (gemini-3.1-flash-image).', code: 'model-unavailable', tried: ['gemini-3.1-flash-image'] }))!, 'k');
     // The key failed on Nano Banana 2, so every nb2 card is blocked for this key (LK9): b asks the text model instead.
     usePipelineStore.getState().setParam(b, 'mode', 'text');

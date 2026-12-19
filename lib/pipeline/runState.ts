@@ -20,7 +20,12 @@ import { GENERATE_MODELS, TEXT_MODEL, type GenerateModel } from '@/lib/pipeline/
 import { BANANA_TEXT_MODEL_NAMES, BANANA_TEXT_MODELS, textModelOf } from '@/lib/pipeline/bananaModels';
 import { familyOf, MODEL_FAMILIES, type ModelFamily } from '@/lib/usage/providers';
 import type { ModelFailure } from './modelError';
-import { keyModelsFor } from '@/lib/ai/keyModels';
+import { keyModelsFor, servedFirst } from '@/lib/ai/keyModels';
+import {
+  MODEL_OPTIONS, RATIO_HINTS, THINKING_LABELS, BACKGROUND_LABELS, isGenerateModel, ratioFor, sizeFor, groundingFor,
+  type GenerateModelId, type ModelOptionSet,
+} from '@/lib/pipeline/generateModels';
+import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
 
 export type RunState = 'idle' | 'needs-setup' | 'ready' | 'running' | 'done' | 'failed:model' | 'failed:other';
 export type ModelReadiness = 'ready' | 'unchecked' | 'unavailable' | 'no-key';
@@ -109,9 +114,16 @@ export interface CardModel {
   provider: { id: ModelFamily; label: string; color: string };
 }
 
+// R17 MODEL: every Google picture model has a name users know (the menu lists all six, GOOGLE-OPTIONS §1), then
+// whatever the Generate table selects (MODEL_OPTIONS — the OPTIONS lane may add models there; read generically).
 const SHORT_NAMES: Record<string, string> = {
+  'gemini-nano-banana-2.1': 'Nano Banana 2.1',
+  'gemini-3.1-flash-lite-image': 'Nano Banana 2 Lite',
+  'gemini-3-pro-image': 'Nano Banana Pro',
+  'gemini-2.5-flash-image': 'Nano Banana (legacy)',
   [GENERATE_MODELS.nb2.apiModel]: 'Nano Banana 2',
   [GENERATE_MODELS.nb3.apiModel]: 'Nano Banana 3',
+  ...Object.fromEntries(Object.values(MODEL_OPTIONS).map((m) => [m.apiModel, m.short])),
   ...BANANA_TEXT_MODEL_NAMES,
 };
 
@@ -142,8 +154,8 @@ export function cardModel(node: Pick<PipelineNode, 'type' | 'params'>): CardMode
   }
   if (node.type === 'generate') {
     if ((node.params?.mode ?? 'image') === 'text') return cardModelFor(textModelOf(node.params));
-    const id = String(node.params?.model ?? 'nb2') as GenerateModel;
-    const m = GENERATE_MODELS[id] ?? GENERATE_MODELS.nb2;
+    // R17 MODEL: read the per-model table, so a model the OPTIONS lane adds is named right (unknown → nb2, as before).
+    const m: ModelOptionSet = isGenerateModel(node.params?.model) ? MODEL_OPTIONS[node.params!.model as GenerateModelId] : MODEL_OPTIONS.nb2;
     return cardModelFor(m.apiModel, m.label);
   }
   // R14 (VOICE P3): Dialogue / VO speaks — the local macOS voice calls no model, else its Gemini TTS model.
@@ -167,9 +179,9 @@ export function cardModel(node: Pick<PipelineNode, 'type' | 'params'>): CardMode
 /** Generate models the key may still reach: the param options whose model was NOT among the ones tried. */
 export function modelAlternatives(failure: Pick<ModelFailure, 'tried'> | undefined, current: GenerateModel): { id: GenerateModel; label: string }[] {
   const tried = new Set(failure?.tried ?? []);
-  return (Object.keys(GENERATE_MODELS) as GenerateModel[])
-    .filter((id) => id !== current && !tried.has(GENERATE_MODELS[id].apiModel))
-    .map((id) => ({ id, label: GENERATE_MODELS[id].label }));
+  return Object.values(MODEL_OPTIONS)
+    .filter((m) => m.id !== current && !tried.has(m.apiModel))
+    .map((m) => ({ id: m.id as GenerateModel, label: m.label }));
 }
 
 /** A model a card can switch to, for the Fix model note and the Model select (R12 LK4/LK6/PWR-7/A11). */
@@ -213,11 +225,11 @@ export function modelChoices(
   if (node.type === 'prompt') return textChoices();
   if (node.type !== 'generate') return [];
   if ((node.params?.mode ?? 'image') === 'text') return textChoices();
-  return (Object.keys(GENERATE_MODELS) as GenerateModel[]).map((id) => ({
-    id, apiModel: GENERATE_MODELS[id].apiModel, label: GENERATE_MODELS[id].label, tried: wasTried(GENERATE_MODELS[id].apiModel),
-    ...known(GENERATE_MODELS[id].apiModel),
-    // R16 H1: no Generate model needs a picture any more (needsPicture false) — kept for a future words-less model.
-    ...(GENERATE_MODELS[id].needsPicture && ctx.hasPicture === false ? { needs: 'needs a picture wired first' } : {}),
+  return Object.values(MODEL_OPTIONS).map((m) => ({
+    id: m.id, apiModel: m.apiModel, label: m.label, tried: wasTried(m.apiModel),
+    ...known(m.apiModel),
+    // R16 H1: no Generate model needs a picture any more — kept for a future words-less model.
+    ...(!m.makesFromWords && ctx.hasPicture === false ? { needs: 'needs a picture wired first' } : {}),
   }));
 }
 
@@ -341,12 +353,20 @@ export function cardSubtitle(ctx: {
   error?: string;
   progress?: number;
   /**
-   * R16 H3 (Generate only): "≈ $0.04" — the toolbar's own number ('' = nothing to pay). When set (even ''), the subtitle
-   * reads status · model · price; other cards never pass it (R15 D6: no price, model only).
+   * R17 L1 (Generate only): something is left to pay — a new, changed or stopped batch (`estimate.runs > 0`). When
+   * set (true OR false) the subtitle reads status · model ("Ready · Nano Banana 3" / "Done · Nano Banana 3"); other
+   * cards never pass it (R15 D6: model only). The price itself lives on the toolbar Run/confirm and the model menu.
+   */
+  pending?: boolean;
+  /**
+   * @deprecated R16 H3 — replaced by `pending` (R17 L1). Accepted during the R17 wave and NEVER printed:
+   * `price: '≈ $x'` reads as pending, `price: ''` as nothing left to pay.
    */
   price?: string;
 }): CardSubtitle {
   const { model, answered } = ctx;
+  // R17 L1: status · model, never a price. `pending` wins; the old `price` arg only says whether something is left.
+  const pending: boolean | undefined = ctx.pending !== undefined ? ctx.pending : ctx.price !== undefined ? !!ctx.price : undefined;
   const named = model ? (answered ? `${answered.short} (fallback)` : model.short) : ctx.base;
   const sentence = model
     ? answered
@@ -366,7 +386,7 @@ export function cardSubtitle(ctx: {
         return { text: `${line} · ${named}`, title: `${line} — Run selection runs it first · ${sentence}`, tone: 'plain' };
       }
       // R16 H3 (Generate): the face already asks what is missing — the subtitle stays short so the model never clips.
-      if (ctx.price !== undefined) {
+      if (pending !== undefined) {
         return { text: `Set up first · ${named}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
       }
       return { text: `Set up first: ${ctx.blocker ?? 'open the inspector'}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
@@ -379,12 +399,11 @@ export function cardSubtitle(ctx: {
     case 'failed:other':
       return { text: `Last run failed · ${named}`, title: `Last run failed${ctx.error ? `: ${ctx.error}` : ''} · ${sentence}. ${where}`, tone: 'bad' };
     default: {
-      if (ctx.price === undefined) return { text: named, title: model ? `Runs on ${sentence}. ${where}` : sentence, tone: answered ? 'fallback' : 'plain' };
-      // R16 H3: Generate = status · model · price. Something left to pay (new, changed or a stopped batch) = Ready + its
-      // price; "Done" only when the toolbar would have nothing to send.
-      const status = ctx.price || ctx.state !== 'done' ? 'Ready' : 'Done';
-      const priced = ctx.price ? ` · ${ctx.price}` : '';
-      return { text: `${status} · ${named}${priced}`, title: `${status} · runs on ${sentence}${priced}. ${where}`, tone: answered ? 'fallback' : 'plain' };
+      if (pending === undefined) return { text: named, title: model ? `Runs on ${sentence}. ${where}` : sentence, tone: answered ? 'fallback' : 'plain' };
+      // R17 L1 (reverses R16 H3): Generate = status · model. Something left to pay (new, changed or a stopped batch) =
+      // Ready; "Done" only when the toolbar would have nothing to send. No price on the card.
+      const status = pending || ctx.state !== 'done' ? 'Ready' : 'Done';
+      return { text: `${status} · ${named}`, title: `${status} · runs on ${sentence}. ${where}`, tone: answered ? 'fallback' : 'plain' };
     }
   }
 }
@@ -489,4 +508,246 @@ export function cardEditLabel(prev: PipelineNode, node: PipelineNode): string | 
     return `Updated ${title}`;
   }
   return null;
+}
+
+
+// ── R17 MODEL (GX-2 / L1 / L2): the model menu behind the ModelChip — pure, shared by card + panel ─────────────────
+// One row per Google picture model GOOGLE-OPTIONS documents (Dec 2026), served-by-the-key first. A row is pickable only
+// when Generate can send to it (it is in MODEL_OPTIONS — the OPTIONS lane adds models there; read generically) AND the
+// key is not known to refuse it. Prices live HERE (to choose) and on the toolbar Run/confirm — never on card/subtitle.
+
+/** Google's picture models in the order GOOGLE-OPTIONS §1 lists them (newest first). */
+export const GOOGLE_IMAGE_MODELS = [
+  'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image',
+] as const;
+
+interface ImageModelFacts {
+  /** Pictures one request may carry (documented); null = not stated. */
+  max: number | null;
+  /** The people/objects split Google documents, in plain words. */
+  limits: string;
+  sizes: readonly string[];
+  shapes: number;
+  special: readonly string[];
+}
+/** Documented facts (GOOGLE-OPTIONS §2) — used for models Generate cannot send to yet, and for the people/objects split. */
+const IMAGE_MODEL_FACTS: Record<string, ImageModelFacts> = {
+  'gemini-nano-banana-3': { max: 14, limits: 'up to 10 objects + 4 people', sizes: ['1K', '2K', '4K', '8K'], shapes: 14, special: ['8K', 'background', 'masked edits'] },
+  'gemini-nano-banana-2.1': { max: 14, limits: 'up to 10 objects + 4 people', sizes: ['1K', '2K', '4K'], shapes: 14, special: [] },
+  'gemini-3.1-flash-image': { max: 14, limits: 'up to 10 objects + 4 people', sizes: ['512', '1K', '2K', '4K'], shapes: 14, special: [] },
+  'gemini-3.1-flash-lite-image': { max: null, limits: 'not made for many pictures', sizes: ['1K'], shapes: 14, special: ['fastest'] },
+  'gemini-3-pro-image': { max: 14, limits: 'up to 6 objects + 5 people + 3 styles', sizes: ['1K', '2K', '4K'], shapes: 10, special: ['best text in pictures'] },
+  'gemini-2.5-flash-image': { max: 3, limits: 'works best with up to 3', sizes: ['1K'], shapes: 10, special: ['older model'] },
+};
+
+/**
+ * USD of one 1K picture out (Google's documented per-picture price; input words not counted). null = unpriced.
+ * Tokens per 1K picture: the model's own table when Generate has it (`outTokens['1K']`), else 1,120 [PR].
+ */
+export function pictureUsd1K(apiModel: string): number | null {
+  const p = MODEL_PRICES[apiModel];
+  if (!p) return null;
+  if (typeof p.perImage === 'number') return p.perImage;
+  const m = Object.values(MODEL_OPTIONS).find((o) => o.apiModel === apiModel) as (ModelOptionSet & { outTokens?: Partial<Record<string, number>> }) | undefined;
+  const tokens = m?.outTokens?.['1K'] ?? NB3_IMAGE_TOKENS['1K'];
+  return typeof p.outputImage === 'number' ? (tokens * p.outputImage) / 1e6 : null;
+}
+/** "≈ $0.034 per picture" (3 decimals under $1, so NB3 $0.0336, NB2 $0.067 and Pro $0.134 read apart in one column). */
+export function pictureUsdLabel(usd: number | null): string {
+  if (usd === null) return 'price unknown';
+  return `≈ $${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)} per picture`;
+}
+
+export interface ModelMenuRow {
+  apiModel: string;
+  /** Name users know ("Nano Banana 3"). */
+  short: string;
+  /** Param value to set; undefined = Generate cannot send to this model yet. */
+  id?: string;
+  current: boolean;
+  /** Can be picked (the current row is always enabled — picking it only closes the menu). */
+  enabled: boolean;
+  /** Why it cannot be picked (plain sentence). */
+  reason?: string;
+  /** What the key says: 'worked with your key' | 'on your key' | 'not on your key' | 'your key could not reach it' | ''. */
+  keyNote: string;
+  /** "words → picture · edits pictures". */
+  does: string;
+  /** "up to 13 pictures (up to 10 objects + 4 people)". */
+  refs: string;
+  /** "1K–8K · 14 shapes". */
+  sizes: string;
+  /** "8K", "background", "masked edits", … */
+  special: string[];
+  usd: number | null;
+  /** "≈ $0.034 per picture" (picture models) / "$0.75 in · $3.75 out per 1M tokens" (text models). */
+  price: string;
+}
+
+const range = (xs: readonly string[]) => (xs.length > 1 ? `${xs[0]}–${xs[xs.length - 1]}` : xs[0] ?? '');
+
+/**
+ * Rows of the model menu for a Generate card (picture mode: the 6 Google picture models; text mode: the text models).
+ * `served` = what the free probe lists for the key (null = unknown); `worked`/`failed` = this session's run memory.
+ */
+export function modelMenuRows(
+  node: Pick<PipelineNode, 'id' | 'type' | 'params'>,
+  ctx: { served?: readonly string[] | null; worked?: readonly string[]; failed?: readonly string[]; failure?: Pick<ModelFailure, 'tried'>; apiKey?: string } = {},
+): ModelMenuRow[] {
+  const current = cardModel(node)?.apiModel;
+  const tried = new Set(ctx.failure?.tried ?? []);
+  const keyState = (apiModel: string) => {
+    const worked = !!ctx.worked?.includes(apiModel);
+    const failed = !worked && (!!ctx.failed?.includes(apiModel) || tried.has(apiModel) || isModelUnreachable(apiModel, ctx.apiKey));
+    const listed = ctx.served ? ctx.served.some((s) => s.replace(/^models\//, '') === apiModel) : undefined;
+    const keyNote = worked ? 'worked with your key' : failed ? 'your key could not reach it' : listed === true ? 'on your key' : listed === false ? 'not on your key' : '';
+    const refused = failed || (listed === false && !worked);
+    const servedNow = !failed && (worked || listed === true);
+    return { keyNote, refused, servedNow, failed };
+  };
+  if (node.type === 'generate' && (node.params?.mode ?? 'image') === 'text') {
+    return BANANA_TEXT_MODELS.map((id) => {
+      const k = keyState(id);
+      const p = MODEL_PRICES[id];
+      const isCurrent = id === current;
+      return {
+        apiModel: id, short: BANANA_TEXT_MODEL_NAMES[id], id, current: isCurrent, enabled: isCurrent || !k.refused,
+        ...(k.refused && !isCurrent ? { reason: k.failed ? 'Your key could not reach it in this session.' : 'Not on your key — Google does not list it for this key.' } : {}),
+        keyNote: k.keyNote, does: 'reads words, pictures and documents → words', refs: '', sizes: '', special: [],
+        usd: null, price: p ? `$${p.input} in · $${p.outputText} out per 1M tokens` : 'price unknown',
+      };
+    });
+  }
+  const options = Object.values(MODEL_OPTIONS) as ModelOptionSet[];
+  const catalogue = [...GOOGLE_IMAGE_MODELS as readonly string[], ...options.map((m) => m.apiModel).filter((a) => !(GOOGLE_IMAGE_MODELS as readonly string[]).includes(a))];
+  const order = servedFirst(catalogue, ctx.served ?? null, { worked: ctx.worked, failed: ctx.failed });
+  const rows = order.map((apiModel): ModelMenuRow & { _served: boolean } => {
+    const m = options.find((o) => o.apiModel === apiModel);
+    const f = IMAGE_MODEL_FACTS[apiModel];
+    const k = keyState(apiModel);
+    const isCurrent = apiModel === current;
+    const sizes = m ? m.sizes : f?.sizes ?? [];
+    const shapes = m ? m.ratios.length : f?.shapes ?? 0;
+    const max = m ? m.maxPictures : f?.max ?? null;
+    // OPTIONS lane fields read duck-typed (grounding / refs / status may be absent on an older table).
+    const mx = m as (ModelOptionSet & { grounding?: readonly string[]; refs?: { note?: string }; status?: string }) | undefined;
+    const grounding = mx?.grounding ?? [];
+    const special = m
+      ? [...((m.sizes as readonly string[]).includes('8K') ? ['8K'] : []), ...(m.background ? ['transparent background'] : []), ...(m.hardMask ? ['masked edits'] : []),
+        ...(grounding.includes('web-image') ? ['web + image search'] : grounding.includes('web') ? ['web search'] : []),
+        ...(mx?.status === 'recommended' ? ['Google recommends it'] : mx?.status === 'legacy' ? ['legacy'] : mx?.status === 'previous' ? ['previous generation'] : []),
+        ...(f?.special ?? []).filter((x) => !['8K', 'background', 'masked edits', 'older model'].includes(x))]
+      : [...(f?.special ?? [])];
+    const does = m ? [m.makesFromWords ? 'words → picture' : '', m.editsPictures ? 'edits pictures' : ''].filter(Boolean).join(' · ') : 'words → picture · edits pictures';
+    const refs = mx?.refs?.note ?? (max ? `up to ${max} pictures${f ? ` (${f.limits})` : ''}` : f?.limits ?? '');
+    const reason = !m
+      ? 'Generate cannot send to this model yet.'
+      : k.failed ? 'Your key could not reach it in this session — check the key in Settings → AI Models.'
+        : k.refused ? 'Not on your key — Google does not list it for this key.' : undefined;
+    const usd = pictureUsd1K(apiModel);
+    return {
+      apiModel, short: m?.short ?? SHORT_NAMES[apiModel] ?? apiModel, ...(m ? { id: m.id } : {}), current: isCurrent,
+      enabled: isCurrent || !reason, ...(reason && !isCurrent ? { reason } : {}), keyNote: k.keyNote, does, refs,
+      sizes: [range(sizes), shapes ? `${shapes} shapes` : ''].filter(Boolean).join(' · '), special, usd, price: pictureUsdLabel(usd),
+      _served: k.servedNow,
+    };
+  });
+  // Served first (servedFirst kept the catalogue order inside each part); inside each part, rows Generate can send first.
+  const rank = (r: { _served: boolean; id?: string }) => (r._served ? 0 : 2) + (r.id ? 0 : 1);
+  return rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+    .map(({ r }) => { const { _served, ...row } = r; void _served; return row; });
+}
+
+/** One line over the menu: what the key knows, and what the prices mean. */
+export function modelMenuNote(k: { status: 'no-key' | 'unknown' | 'loading' | 'ready' | 'error'; error?: string }, textMode = false): string {
+  const priced = textMode ? 'Prices per 1M tokens.' : 'Prices are for one 1K picture.';
+  if (k.status === 'no-key') return `No Google key yet — add one in Settings → AI Models. ${priced}`;
+  if (k.status === 'loading') return `Checking which models your key serves… ${priced}`;
+  if (k.status === 'error') return `Could not check your key${k.error ? ` (${k.error.replace(/\.$/, '')})` : ''}. ${priced}`;
+  if (k.status === 'ready') return `Models on your key come first. ${priced}`;
+  return priced;
+}
+
+export interface ModelSwitch {
+  /** Params to write in ONE store write (`retypeNode(id, patch)`). */
+  patch: Record<string, unknown>;
+  /** "Shape 1:8 → 9:16 — Nano Banana 2 has no 1:8" — one per option that had to snap. */
+  notices: string[];
+  /** History label: "Switched Generate to Nano Banana 2". */
+  label: string;
+  short: string;
+}
+
+const THINK_ORDER = ['minimal', 'medium', 'high'] as const;
+
+/**
+ * Switch a Generate card to model `to` (param value). Options the new model refuses snap to the nearest it takes, each
+ * with a notice (L2). null = nothing to do (same model / unknown id). Never touches anything else on the card.
+ */
+export function modelSwitch(node: Pick<PipelineNode, 'type' | 'title' | 'params'>, to: string): ModelSwitch | null {
+  if (node.type !== 'generate') return null;
+  const title = node.title || PIPELINE_NODE_DEFS[node.type]?.title || 'Generate';
+  const params = (node.params ?? {}) as Record<string, unknown>;
+  if ((params.mode ?? 'image') === 'text') {
+    if (!(BANANA_TEXT_MODELS as readonly string[]).includes(to) || textModelOf(params) === to) return null;
+    const short = BANANA_TEXT_MODEL_NAMES[to as keyof typeof BANANA_TEXT_MODEL_NAMES];
+    return { patch: { textModel: to }, notices: [], label: `Switched ${title} to ${short}`, short };
+  }
+  if (!isGenerateModel(to)) return null;
+  const was = isGenerateModel(params.model) ? params.model : 'nb2';
+  if (was === to && params.model === to) return null;
+  const next = MODEL_OPTIONS[to];
+  const patch: Record<string, unknown> = { model: to };
+  const notices: string[] = [];
+  const r = ratioFor(to, params.aspectRatio);
+  if (r.changed && r.ratio) {
+    patch.aspectRatio = r.ratio;
+    notices.push(`Shape ${params.aspectRatio} → ${r.ratio}${RATIO_HINTS[r.ratio] ? ` (${RATIO_HINTS[r.ratio]})` : ''} — ${next.short} has no ${params.aspectRatio}`);
+  }
+  if (typeof params.imageSize === 'string' && params.imageSize) {
+    const z = sizeFor(to, params.imageSize);
+    if (z.changed) { patch.imageSize = z.size; notices.push(`Size ${params.imageSize} → ${z.size} — ${next.short} has no ${params.imageSize}`); }
+  }
+  const levels = next.thinking;
+  if (levels && typeof params.thinking === 'string' && !levels.includes(params.thinking as never)) {
+    const at = THINK_ORDER.indexOf(params.thinking as typeof THINK_ORDER[number]);
+    const best = at < 0 ? levels[0] : [...levels].sort((a, b) => Math.abs(THINK_ORDER.indexOf(a) - at) - Math.abs(THINK_ORDER.indexOf(b) - at) || THINK_ORDER.indexOf(a) - THINK_ORDER.indexOf(b))[0];
+    patch.thinking = best;
+    notices.push(`Thinking “${THINKING_LABELS[params.thinking as keyof typeof THINKING_LABELS] ?? params.thinking}” → “${THINKING_LABELS[best]}” — ${next.short} has no such level`);
+  }
+  if ((next as { grounding?: readonly string[] }).grounding && typeof params.grounding === 'string' && params.grounding !== 'off') {
+    const g = groundingFor(to, params.grounding);
+    if (g.changed) {
+      patch.grounding = g.grounding;
+      notices.push(g.grounding === 'off' ? `Search Google turned off — ${next.short} cannot search` : `Search Google → web only — ${next.short} has no image search`);
+    }
+  }
+  if (!next.background && (params.background === 'transparent' || params.background === 'opaque')) {
+    notices.push(`${next.short} has no background choice — “${BACKGROUND_LABELS[params.background]}” is not sent`);
+  }
+  return { patch, notices, label: `Switched ${title} to ${next.short}`, short: next.short };
+}
+
+/**
+ * GX-10: a model failure in ONE plain sentence + ONE fix (a served, untried model — else check the key); the raw API
+ * text goes under "Details" only.
+ */
+export function modelFailureFix(
+  node: Pick<PipelineNode, 'type' | 'params'>,
+  ctx: { failure?: ModelFailure; error?: string; apiKey?: string; served?: readonly string[] | null; worked?: readonly string[] } = {},
+): { sentence: string; fix: { kind: 'switch'; id: string; label: string } | { kind: 'key'; label: string }; details: string } {
+  const model = cardModel(node);
+  const choices = modelChoices(node, { failure: ctx.failure, apiKey: ctx.apiKey, ...(ctx.served !== undefined ? { served: ctx.served } : {}), ...(ctx.worked ? { worked: ctx.worked } : {}) });
+  const alt = untriedAlternatives(node, choices)
+    .sort((a, b) => Number(!!b.worked) - Number(!!a.worked) || Number(!!b.listed) - Number(!!a.listed))[0];
+  const name = model?.short ?? 'This model';
+  const details = [ctx.failure?.message ?? ctx.error ?? '', ctx.failure?.tried.length ? `Tried: ${ctx.failure.tried.map(modelDisplayName).join(', ')}` : '']
+    .filter(Boolean).join('\n');
+  return {
+    sentence: `${name} is not available to your Google key, so nothing was made.`,
+    fix: alt ? { kind: 'switch', id: alt.id, label: `Use ${modelShortName(alt.apiModel, alt.label)}` } : { kind: 'key', label: 'Check your key in Settings → AI Models' },
+    details,
+  };
 }

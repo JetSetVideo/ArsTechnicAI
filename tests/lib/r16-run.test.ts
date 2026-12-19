@@ -42,9 +42,11 @@ describe('STR-09 — selection count = what runs', () => {
 
   it('G3 (never run) → G4.pictures, G4 selected: 2 runnable (1 upstream), G4 waits for G3, runAll makes exactly 2 calls', async () => {
     const g3 = st().addNode('generate')!.id;
+    st().setParam(g3, 'model', 'nb2'); // R17 OPTIONS (GX-9/L6): new cards default to NB3; this test fakes the NB2 route
     st().setParam(g3, 'instruction', 'a lighthouse');
     st().setParam(g3, 'variantCount', 1);
     const g4 = st().addNode('generate')!.id;
+    st().setParam(g4, 'model', 'nb2');
     st().setParam(g4, 'instruction', 'same, at night');
     st().setParam(g4, 'variantCount', 1);
     usePipelineStore.setState({ edges: [{ id: 'e34', from: g3, fromPort: 'out', to: g4, toPort: 'pictures', type: 'image' } as PipelineEdge] } as never);

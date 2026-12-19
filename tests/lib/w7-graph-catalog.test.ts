@@ -190,7 +190,8 @@ describe('D13 · output quality param', () => {
       expect(p!.default).toBe('1K');
       // R16 GN-9: Generate also lists 8K (Nano Banana 3 only — the plan sends 4K for Nano Banana 2).
       const want = IMAGE_SIZES.map((o) => o.value);
-      expect(p!.options?.map((o) => o.value)).toEqual(d.type === 'generate' ? [...want, '8K'] : want);
+      // R17 OPTIONS (GX-9/L6): Generate also lists 512 (NB2 only).
+      expect(p!.options?.map((o) => o.value)).toEqual(d.type === 'generate' ? ['512', ...want, '8K'] : want);
     }
   });
 

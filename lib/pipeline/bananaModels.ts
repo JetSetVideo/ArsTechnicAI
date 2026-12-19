@@ -31,14 +31,36 @@ export function textModelOf(params: Record<string, unknown> | undefined, key = '
 
 // ── Image output shape (W7 D12/D13) ─────────────────────────────────────────
 
-/** The aspect ratios Gemini image models accept in `imageConfig.aspectRatio`. */
+/**
+ * The aspect ratios EVERY Gemini image model accepts in `imageConfig.aspectRatio` (Pro and NB 2.5 stop here) — old
+ * saved values snap to these (catalog migrateLegacyParams, Sheet, Expand: unchanged on purpose).
+ * R17 (GOOGLE-OPTIONS §4.1): NOT the whole list — NB3, NB 2.1, NB2 and NB2 Lite also take GEMINI_STRIP_RATIOS
+ * ([IG tables], [REF-GC] lists all 14 for `imageConfig.aspectRatio`).
+ */
 export const GEMINI_ASPECT_RATIOS = [
   '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9',
 ] as const;
 export type GeminiAspectRatio = (typeof GEMINI_ASPECT_RATIOS)[number];
+/** R17: the 4 strips of NB3 / NB 2.1 / NB2 / NB2 Lite [IG][M-NB2][M-LITE]. */
+export const GEMINI_STRIP_RATIOS = ['1:4', '4:1', '1:8', '8:1'] as const;
+/** R17: all 14 documented shapes [REF-GC]. */
+export const GEMINI_ALL_ASPECT_RATIOS = [...GEMINI_ASPECT_RATIOS, ...GEMINI_STRIP_RATIOS] as const;
 
-/** Output quality for Gemini image models (`imageConfig.imageSize`, long edge ≈ 1024/2048/4096). */
-export const GEMINI_IMAGE_SIZES = ['1K', '2K', '4K'] as const;
+/**
+ * R17 (GOOGLE-OPTIONS §5.2): what the generateContent route sends — a documented shape passes AS IS (the plan already
+ * picked one the card's model takes, `ratioFor`), anything else snaps like before (`normalizeAspectRatio`). R16 snapped
+ * 1:4 → 9:16 for every generateContent model.
+ */
+export function requestAspectRatio(value: unknown): string | undefined {
+  if (typeof value === 'string' && (GEMINI_ALL_ASPECT_RATIOS as readonly string[]).includes(value.trim())) return value.trim();
+  return normalizeAspectRatio(value);
+}
+
+/**
+ * Output quality for Gemini image models (`imageConfig.imageSize`, long edge ≈ 512/1024/2048/4096). R17: `512` is
+ * documented for NB2 [IG][M-NB2] and is in the API enum [REF-GC][REF-IX]; 8K is NB3-only and goes through Interactions.
+ */
+export const GEMINI_IMAGE_SIZES = ['512', '1K', '2K', '4K'] as const;
 export type GeminiImageSize = (typeof GEMINI_IMAGE_SIZES)[number];
 export const DEFAULT_IMAGE_SIZE: GeminiImageSize = '1K';
 
@@ -69,16 +91,17 @@ export function normalizeAspectRatio(value: unknown): GeminiAspectRatio | undefi
   return best;
 }
 
-/** '2k' / '2K' / 2048 → '2K'; anything else → undefined (the route then leaves it out). */
+/** '2k' / '2K' / 2048 → '2K'; '512' / '0.5K' → '512' (R17, NB2); anything else → undefined (the route then leaves it out). */
 export function normalizeImageSize(value: unknown): GeminiImageSize | undefined {
   if (typeof value === 'number') {
+    // Numbers keep their R16 meaning (any small size → 1K): only an explicit '512' asks for the draft size.
     if (value >= 4096) return '4K';
     if (value >= 2048) return '2K';
     if (value > 0) return '1K';
     return undefined;
   }
   if (typeof value !== 'string') return undefined;
-  const upper = value.trim().toUpperCase();
+  const upper = value.trim().toUpperCase() === '0.5K' ? '512' : value.trim().toUpperCase();
   return (GEMINI_IMAGE_SIZES as readonly string[]).includes(upper) ? upper as GeminiImageSize : undefined;
 }
 

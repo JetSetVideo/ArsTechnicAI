@@ -18,7 +18,7 @@ describe('P-M1 · a new Generate takes the model the key serves (H2)', () => {
   afterEach(() => { clearKeyModels(); S().clearAll(); });
   it('NB3-only key → new Generate = nb3; no key → nb2; spawned Generate too', async () => {
     S().clearAll();
-    expect(S().addNode('generate')!.params.model).toBe('nb2');
+    expect(S().addNode('generate')!.params.model).toBe('nb3'); // R17 OPTIONS (GX-9/L6) L6: nothing known about the key → NB3
     const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ models: ['gemini-nano-banana-3'] }) });
     await probeKeyModels('k-nb3-only', fetchImpl);
     setActiveKey('k-nb3-only');
@@ -108,15 +108,22 @@ describe('STAB-02 / P-SPEND-1 · delete a running card, then undo', () => {
   });
 });
 
-describe('H3 · Generate subtitle = status · model · price (other cards unchanged)', () => {
+// R17 L1 reverses R16 H3: the price left the card — `pending` (something left to pay) replaces it; never a "$".
+describe('H3 → R17 L1 · Generate subtitle = status · model, never a price (other cards unchanged)', () => {
   const nb2 = cardModel({ type: 'generate', params: { model: 'nb2' } } as unknown as PipelineNode)!;
-  it('Generate passes a price → "Ready · Nano Banana 2 · ≈ $0.07"; up to date → "Done · …"; others never priced', () => {
-    expect(cardSubtitle({ base: 'x', state: 'ready', model: nb2, price: '≈ $0.07' }).text).toBe('Ready · Nano Banana 2 · ≈ $0.07');
-    expect(cardSubtitle({ base: 'x', state: 'done', model: nb2, price: '' }).text).toBe('Done · Nano Banana 2');
-    // a stopped / changed batch still has something to pay: Ready + the price, never "Done"
-    expect(cardSubtitle({ base: 'x', state: 'done', model: nb2, price: '≈ $0.03' }).text).toBe('Ready · Nano Banana 2 · ≈ $0.03');
-    expect(cardSubtitle({ base: 'x', state: 'needs-setup', model: nb2, blocker: 'wire a prompt or a picture', price: '' }).text)
-      .toBe('Set up first · Nano Banana 2');
+  it('pending → "Ready · Nano Banana 2"; up to date → "Done · …"; a changed/stopped batch is Ready, never Done; no $', () => {
+    const texts = [
+      cardSubtitle({ base: 'x', state: 'ready', model: nb2, pending: true }),
+      cardSubtitle({ base: 'x', state: 'done', model: nb2, pending: false }),
+      cardSubtitle({ base: 'x', state: 'done', model: nb2, pending: true }),
+      cardSubtitle({ base: 'x', state: 'needs-setup', model: nb2, blocker: 'wire a prompt or a picture', pending: false }),
+      // the deprecated `price` arg is still accepted during the wave, and never printed
+      cardSubtitle({ base: 'x', state: 'done', model: nb2, price: '≈ $0.03' }),
+    ];
+    expect(texts.map((t) => t.text)).toEqual([
+      'Ready · Nano Banana 2', 'Done · Nano Banana 2', 'Ready · Nano Banana 2', 'Set up first · Nano Banana 2', 'Ready · Nano Banana 2',
+    ]);
+    for (const t of texts) { expect(t.text).not.toMatch(/\$/); expect(t.title).not.toMatch(/\$/); }
     expect(cardSubtitle({ base: 'x', state: 'ready', model: nb2 }).text).toBe('Nano Banana 2');
   });
   it('P4 · the plan cache deps include the card\'s own versions ({v} in the next file name)', () => {

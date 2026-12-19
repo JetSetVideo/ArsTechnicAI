@@ -245,7 +245,7 @@ describe('R16 FIX MONEY — store + runner + quote', () => {
     }));
     const b = runnerOptions('generate').blocker?.(gen(g2.id), S().nodes, S().edges);
     expect(b).toBe(`waits for ${gen(g.id).title} (runs first)`);
-    const sub = cardSubtitle({ base: '', state: 'needs-setup', blocker: b, price: '' });
+    const sub = cardSubtitle({ base: '', state: 'needs-setup', blocker: b, pending: false });
     expect(sub.text).toMatch(/^Waits for .* \(runs first\)/);
     expect(sub.text).not.toMatch(/Set up first/);
   });

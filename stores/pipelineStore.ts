@@ -48,7 +48,7 @@ import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, nodeRun
 import { cardEditLabel, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, madeKeys, MADE_PARAM, pendingRun, withMade, type RunScope } from '@/lib/pipeline/runners/generate';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
-import { displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
+import { cardName, displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
 import { loopRefusal, wouldCloseLoop } from '@/lib/pipeline/wireGesture';
 import { useUserStore } from '@/stores/userStore';
 // R13 lane CORE: Film node (lib/film/**, docs/r13-film/CONTRACT.md).
@@ -317,6 +317,14 @@ interface PipelineState {
   approveHeroMaster: (nodeId: string, refId: string) => boolean;
   /** R14 FIX STUDIO (STW-12): name the history step of the graph as it is NOW (multi-card inserts made outside the store). */
   labelLastEdit: (label: string) => void;
+  /** R17 GX-4: fold / unfold a card to its header (one undo step, labelled). */
+  toggleCardFold: (id: string) => void;
+  /**
+   * R17 integrate (FRAME open item): run `write` INSIDE the card's latest Generate batch step — no step of its own — when
+   * that batch step is the newest history entry (nothing edited since, no open edit group). One ⌘Z then undoes the run
+   * AND the write (the first-picture auto-fit). Returns false WITHOUT calling `write` otherwise (caller writes normally).
+   */
+  joinRunStep: (nodeId: string, write: () => void) => boolean;
   /**
    * R15.2 FIX F1: a LOAD conversion (not an edit), e.g. a legacy data-URL picture moved to the library. `fn` is applied to
    * the graph now AND to every undo / redo snapshot (so Undo never brings the old data back); no history step, no log line;
@@ -715,6 +723,7 @@ function nodeEdited(before: PipelineNode, after: PipelineNode): boolean {
     || before.variants !== after.variants
     || before.activeVariantId !== after.activeVariantId
     || before.collapsed !== after.collapsed
+    || before.cardFolded !== after.cardFolded
     || before.deckOpen !== after.deckOpen
     || before.outputAll !== after.outputAll
     || before.clusterFrame?.x !== after.clusterFrame?.x
@@ -2115,6 +2124,25 @@ export const usePipelineStore = create<PipelineState>()(
       labelLastEdit: (label) => {
         const { nodes, edges } = get();
         pendingEditLabel = { nodes, edges, label };
+      },
+      toggleCardFold: (id) => {
+        const node = get().nodes.find((n) => n.id === id);
+        if (!node) return;
+        const folded = !node.cardFolded;
+        const nodes = get().nodes.map((n) => (n.id === id ? { ...n, cardFolded: folded || undefined } : n));
+        set({ nodes });
+        get().labelLastEdit(`${folded ? 'Folded' : 'Unfolded'} ${cardName(node)}`);
+      },
+      joinRunStep: (nodeId, write) => {
+        const top = undoStack[undoStack.length - 1];
+        if (!top || undoGroup) return false;
+        let onTop = false;
+        for (const step of batchSteps.values()) if (step.nodeId === nodeId && step.entry === top) onTop = true;
+        if (!onTop) return false;
+        restoringUndo = true; // the undo subscriber skips it (as for later versions of the run); autosave still sees it
+        try { write(); } finally { restoringUndo = false; }
+        publishUndo();
+        return true;
       },
       convertLoaded: (fn) => {
         const mapEntry = (entry: UndoEntry): UndoEntry => {

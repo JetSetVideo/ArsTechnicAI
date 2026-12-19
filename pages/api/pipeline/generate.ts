@@ -4,13 +4,14 @@ import {
   BANANA_IMAGE_MODELS,
   BANANA_TEXT_MODELS,
   isUnavailableModelError,
-  normalizeAspectRatio,
   normalizeImageSize,
+  requestAspectRatio,
   rankDiscoveredImageModels,
   rankDiscoveredTextModels,
 } from '@/lib/pipeline/bananaModels';
 import { recordUsage } from '@/lib/usage/ledger';
 import { costOf, tokensFromGenerateContent } from '@/lib/usage/pricing';
+import { SAFETY_CATEGORIES, SAFETY_THRESHOLDS, modelByApiId, type ModelSafety, type ModelThinking } from '@/lib/pipeline/generateModels';
 
 // Workshop pipeline generation — Nano Banana 2 (Gemini image) + Gemini text.
 // Uses the user's own Google API key. Other model providers plug in later.
@@ -73,6 +74,39 @@ async function discoverModelIds(apiKey: string): Promise<string[]> {
   return found;
 }
 
+/**
+ * R17 (GX-9) — the documented generateContent options beyond shape/size, for IMAGE calls only (source of truth:
+ * docs/r17-generate-node/GOOGLE-OPTIONS.md): `generationConfig.thinkingConfig.thinkingLevel` [REF-GC][IGgc],
+ * `tools: [{ googleSearch: { searchTypes: { webSearch, imageSearch } } }]` [IGgc], `safetySettings[{category,
+ * threshold}]` [REF-GC]. Unknown values are dropped (never forwarded raw). Exported for tests.
+ */
+export function imageCallOptions(raw: { thinking?: unknown; grounding?: unknown; safety?: unknown }): {
+  thinkingConfig?: { thinkingLevel: string }; tools?: unknown[]; safetySettings?: { category: string; threshold: string }[];
+} {
+  const out: ReturnType<typeof imageCallOptions> = {};
+  if (raw.thinking === 'minimal' || raw.thinking === 'medium' || raw.thinking === 'high') {
+    out.thinkingConfig = { thinkingLevel: (raw.thinking as ModelThinking).toUpperCase() };
+  }
+  if (raw.grounding === 'web' || raw.grounding === 'web-image') {
+    out.tools = [{ googleSearch: { searchTypes: raw.grounding === 'web-image' ? { webSearch: {}, imageSearch: {} } : { webSearch: {} } } }];
+  }
+  if (typeof raw.safety === 'string' && raw.safety in SAFETY_THRESHOLDS) {
+    const threshold = SAFETY_THRESHOLDS[raw.safety as Exclude<ModelSafety, 'default'>].toUpperCase();
+    out.safetySettings = SAFETY_CATEGORIES.map((c) => ({ category: `HARM_CATEGORY_${c.toUpperCase()}`, threshold }));
+  }
+  return out;
+}
+
+/** R17 (GOOGLE-OPTIONS §5.5): a billed answer with no picture → one plain sentence by `finishReason` [REF-GC]. */
+export function noPictureMessage(json: any, text?: string): string {
+  const reason = String(json?.candidates?.[0]?.finishReason ?? json?.promptFeedback?.blockReason ?? '');
+  if (/IMAGE_SAFETY|SAFETY|PROHIBITED|BLOCKLIST|SPII/i.test(reason)) {
+    return `Google's safety filter refused this picture (${reason}). Change the prompt or the pictures and run again.`;
+  }
+  if (/RECITATION/i.test(reason)) return `Google refused this picture because it is too close to existing work (${reason}).`;
+  return text ? `The model made no picture: ${text.slice(0, 300)}` : `The model made no picture for this prompt${reason ? ` (${reason})` : ''}.`;
+}
+
 function extractParts(json: any): { text?: string; dataUrl?: string } {
   const parts: GeminiPart[] = json?.candidates?.[0]?.content?.parts ?? [];
   let text: string | undefined;
@@ -93,15 +127,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { kind, prompt, system, images, aspectRatio: rawAspect, imageSize: rawSize, model, temperature, apiKey, negative } =
+  const { kind, prompt, system, images, aspectRatio: rawAspect, imageSize: rawSize, model, temperature, apiKey, negative, thinking, grounding, safety } =
     (req.body ?? {}) as {
       kind?: string; prompt?: string; system?: string; images?: string[];
       aspectRatio?: string; imageSize?: string; model?: string; temperature?: number; apiKey?: string;
       /** R14: negative channel (Style DNA "Always avoid"), sent as its own "Avoid:" part after the prompt. */
       negative?: string;
+      /** R17 (GX-9): image calls only — see `imageCallOptions`. */
+      thinking?: string; grounding?: string; safety?: string;
     };
-  // W7 D12: saved projects may hold ratios Gemini refuses ('2.39:1') — send the closest real one.
-  const aspectRatio = normalizeAspectRatio(rawAspect);
+  // W7 D12: saved projects may hold ratios Gemini refuses ('2.39:1') — send the closest real one. R17: the 4 strips
+  // (1:4 4:1 1:8 8:1) pass as they are [REF-GC] — the plan only sends a shape the card's model takes.
+  const aspectRatio = requestAspectRatio(rawAspect);
   // W7 D13: output quality. Only image calls carry it; unknown values are left out (the model's default, 1K).
   const imageSize = normalizeImageSize(rawSize);
 
@@ -139,14 +176,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const imageConfig: Record<string, string> = {};
   if (isImage && aspectRatio) imageConfig.aspectRatio = aspectRatio;
   if (isImage && imageSize) imageConfig.imageSize = imageSize;
+  const extras = isImage ? imageCallOptions({ thinking, grounding, safety }) : {};
   const body: Record<string, unknown> = {
     contents: [{ role: 'user', parts }],
     generationConfig: {
       ...(isImage ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
       ...(typeof temperature === 'number' ? { temperature: Math.max(0, Math.min(2, temperature)) } : {}),
       ...(Object.keys(imageConfig).length ? { imageConfig } : {}),
+      ...(extras.thinkingConfig ? { thinkingConfig: extras.thinkingConfig } : {}),
     },
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+    ...(extras.tools ? { tools: extras.tools } : {}),
+    ...(extras.safetySettings ? { safetySettings: extras.safetySettings } : {}),
   };
 
   const tried: string[] = [];
@@ -198,6 +239,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     if (result.ok) {
       const { text, dataUrl } = extractParts(result.json);
+      // R17: Google requires showing the search suggestions with grounded image results [IG] — hand them back.
+      const sug = result.json?.candidates?.[0]?.groundingMetadata?.searchEntryPoint?.renderedContent;
+      const suggestions = typeof sug === 'string' && sug ? { searchSuggestions: sug } : {};
       const served = String(result.json?.modelVersion || candidate).replace(/^models\//, '');
       const tokens = tokensFromGenerateContent(result.json?.usageMetadata);
       // Google bills every successful call, picture or not: log it for the Spend panel.
@@ -216,7 +260,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           done: true,
           status: 422,
           payload: {
-            error: text ? `The model made no picture: ${text.slice(0, 300)}` : 'The model made no picture for this prompt.',
+            error: noPictureMessage(result.json, text),
             code: 'no-picture', model: candidate, billed: true, ...(usd !== null ? { usd } : {}), ...switched,
           },
         };
@@ -224,7 +268,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return {
         done: true,
         payload: {
-          text, dataUrl, model: candidate, ...(usd !== null ? { usd } : {}), ...switched,
+          text, dataUrl, model: candidate, ...(usd !== null ? { usd } : {}), ...switched, ...suggestions,
           ...(isImage && sentImageSize ? { imageSize: sentImageSize } : {}),
           ...(isImage && aspectRatio ? { aspectRatio } : {}),
         },
@@ -283,7 +327,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   const triedOnce = tried.filter((name, index) => tried.indexOf(name) === index);
   const names = triedOnce.slice(0, 4).join(', ');
-  const kindLabel = isImage ? 'Nano Banana 3' : 'Gemini 3.8 Flash';
+  // R17 (GOOGLE-OPTIONS §4.8): name the model the card ASKED for (R16 told an NB2 user to find a key for Nano Banana 3).
+  const kindLabel = isImage ? (modelByApiId(requested)?.short ?? requested) : 'Gemini 3.8 Flash';
   // Nothing answered (network down): say what happened, not "model unavailable".
   if (!names || !unavailableSeen) return res.status(502).json({ error: lastError });
   // R12 R4: structured, so the workshop shows "Fix model" without parsing the sentence (`error` stays for old clients).

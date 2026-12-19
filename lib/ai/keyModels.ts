@@ -13,8 +13,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { FALLBACK_MODEL, GENERATE_MODEL_IDS, MODEL_OPTIONS, type GenerateModelId } from '@/lib/pipeline/generateModels';
-import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
+import { FALLBACK_MODEL, GENERATE_MODEL_IDS, MODEL_OPTIONS, NEW_CARD_ORDER, type GenerateModelId } from '@/lib/pipeline/generateModels';
+import { MODEL_PRICES } from '@/lib/usage/pricing';
 
 export const KEY_MODELS_ROUTE = '/api/providers/google/models';
 export const GL_MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -41,7 +41,8 @@ export interface KeyModels {
 export function wordsPictureUsd(id: GenerateModelId): number {
   const p = MODEL_PRICES[MODEL_OPTIONS[id].apiModel];
   if (!p) return Infinity;
-  return (200 * p.input + NB3_IMAGE_TOKENS['1K'] * (p.outputImage ?? 0)) / 1e6;
+  const m = MODEL_OPTIONS[id];
+  return (200 * p.input + (m.outTokens[m.defaultSize] ?? 1120) * (p.outputImage ?? 0)) / 1e6 + (p.perImage ?? 0);
 }
 
 /** Generate picture models whose API id is in `served`, cheapest first (ties: table order). */
@@ -55,12 +56,27 @@ export function servedImageModels(served: readonly string[] | null | undefined, 
 }
 
 /**
+ * R17 MODEL (GX-2): menu order for ANY list of Google API model ids — the ones the key serves (listed or worked, not
+ * failed) first, then the rest; inside each part the caller's order is kept (stable). `served` null = unknown →
+ * the list comes back as given. Pure.
+ */
+export function servedFirst(apiModels: readonly string[], served: readonly string[] | null | undefined, memory: { worked?: readonly string[]; failed?: readonly string[] } = {}): string[] {
+  if (!served && !memory.worked?.length) return [...apiModels];
+  const ok = new Set([...(served ?? []), ...(memory.worked ?? [])].map((s) => s.replace(/^models\//, '')));
+  const bad = new Set(memory.failed ?? []);
+  const isServed = (m: string) => ok.has(m) && !bad.has(m);
+  return [...apiModels.filter(isServed), ...apiModels.filter((m) => !isServed(m))];
+}
+
+/**
  * The model a NEW Generate card should ask for. `served` = listed ids (null/undefined = unknown → fallback).
  * Models that WORKED for the key count as served even when the list is unknown; models that FAILED are skipped.
  */
 export function defaultImageModel(served: readonly string[] | null | undefined, memory: { worked?: readonly string[]; failed?: readonly string[] } = {}): GenerateModelId {
   const known = served || memory.worked?.length ? [...(served ?? []), ...(memory.worked ?? [])] : null;
-  return servedImageModels(known, memory.failed)[0] ?? FALLBACK_MODEL;
+  // R17 L6: Google's order (NB3 first), never the price alone (Lite / legacy 2.5 are cheaper but not made for references).
+  const usable = new Set(servedImageModels(known, memory.failed));
+  return NEW_CARD_ORDER.find((id) => usable.has(id)) ?? FALLBACK_MODEL;
 }
 
 /** ListModels JSON page → ids that can generate content (the only ones Generate may call). */

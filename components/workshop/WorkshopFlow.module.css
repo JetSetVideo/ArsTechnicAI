@@ -1331,21 +1331,45 @@
 .addSlotText { font-size: 11px; font-weight: 600; line-height: 1; color: #e2e8f0; pointer-events: none; }
 
 /* R15.2 SP-2: the card icon is a button (fit ⇄ back to your size). Raised when free, pressed-in when fitted. */
-.fitIconBtn {
+/* R17 L3 (GX-4, replaces the R15.2 fit toggle): the card icon FOLDS the card to its header. Raised when open,
+   pressed-in when folded (same look as the group plates' fold icon); a small chevron says which way it goes. */
+.foldIconBtn {
+  position: relative;
   border: 0;
   padding: 0;
   cursor: pointer;
   font: inherit;
   transition: box-shadow 0.12s, filter 0.12s;
 }
-.fitIconBtn[aria-pressed='true'] {
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--stage-color) 70%, #fff);
+.foldIconBtn[aria-expanded='false'] {
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--family-color, var(--stage-color)) 70%, #fff);
   filter: brightness(0.82);
 }
-.fitIconBtn[aria-disabled='true'] { cursor: default; }
-.fitIconBtn:not([aria-disabled='true']):hover { filter: brightness(1.15); }
-.fitIconBtn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.scriptNodeIcon.fitIconBtn { width: 24px; height: 24px; border-radius: 6px; }
+.foldIconBtn:hover { filter: brightness(1.15); }
+.foldIconBtn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.scriptNodeIcon.foldIconBtn { width: 24px; height: 24px; border-radius: 6px; }
+.foldMark {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 13px;
+  height: 13px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #0d0d19;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #e6e6f2;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+/* Folded card: the header only (height = nodeSizing FOLDED_CARD_H); the sockets sit at header mid-height. */
+.nodeCardFolded .nodeHeader,
+.nodeCardFolded .scriptNodeHeader { border-bottom: 0; }
+.nodeCardFolded .nodeHeader { min-height: 0; }
+/* the Run footer (cards with a card Run) is not drawn on a folded card: the header is the whole card */
+.nodeCardFolded .nodeFooter { display: none; }
 
 /* R15.2 CH-13: "<name> · #EBE7" — the id is a muted chip after the name (same id in inspector + Explorer). */
 .nodeTitle[data-card-title] { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
@@ -1704,14 +1728,14 @@
 .sectionCount {
   margin-left: auto;
   font-size: 0.56rem;
-  color: #62627a;
+  color: #8d8da6;
   background: rgba(255, 255, 255, 0.05);
   border-radius: 999px;
   padding: 1px 7px;
 }
 .field { margin-bottom: 7px; }
 .fieldLabel { display: block; font-size: 0.64rem; color: #9a9ab2; margin-bottom: 3px; }
-.fieldHelp { font-size: 0.56rem; color: #62627a; margin-top: 3px; }
+.fieldHelp { font-size: 0.56rem; color: #8d8da6; margin-top: 3px; }
 .input, .selectInput, .textarea {
   width: 100%;
   background: rgba(255, 255, 255, 0.045);

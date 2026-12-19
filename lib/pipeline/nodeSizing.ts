@@ -39,8 +39,29 @@ export interface OptimalMeasure {
   hasContent?: boolean;
 }
 
+/**
+ * R17 GX-4 (GEO): a folded card is drawn as its header only — `.nodeHeader` = 8 + 6 px padding + icon/title/subtitle
+ * (~36 px) ≈ 50 px. The stored `width`/`height` are untouched, so unfolding returns the exact open size.
+ */
+export const FOLDED_CARD_H = 50;
+/** R17 GX-4: every input shares ONE socket on the left edge and every output ONE on the right, at header mid-height. */
+export const FOLDED_SOCKET_Y = Math.round(FOLDED_CARD_H / 2);
+
+type SizedNode = Pick<PipelineNode, 'type' | 'inLane' | 'width' | 'height'> & {
+  params?: PipelineNode['params'];
+  /** R17 GX-4, read duck-typed so callers with partial nodes keep compiling. */
+  cardFolded?: boolean;
+};
+
 /** Canonical rendered width & height of a node on the Workshop canvas. */
-export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 'height'> & { params?: PipelineNode['params'] }): NodeSize {
+export function nodeSize(node: SizedNode): NodeSize {
+  const open = openNodeSize(node);
+  // R17 GX-4: folded = header height, same width (fit, overlap, view fit, groups, minimap all follow).
+  return node.cardFolded ? { w: open.w, h: FOLDED_CARD_H } : open;
+}
+
+/** R17 GX-4: the size a card has (or gets back) when open — ignores `cardFolded`. */
+export function openNodeSize(node: SizedNode): NodeSize {
   // W10: a card with many ports (Generate: 9 inputs, Prompt variables) defaults tall enough to keep them on the card.
   const defaultH = Math.max(node.type === 'script-gen' && node.inLane === false
     ? DEFAULT_FREE_SCRIPT_H
@@ -52,6 +73,135 @@ export function nodeSize(node: Pick<PipelineNode, 'type' | 'inLane' | 'width' | 
     h: typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0
       ? Math.round(node.height)
       : defaultH,
+  };
+}
+
+/** R17 GX-4 contract: drawn size of a card folded to its header (whatever its fold flag says now). */
+export function foldedSize(node: SizedNode): NodeSize {
+  return { w: openNodeSize(node).w, h: FOLDED_CARD_H };
+}
+
+/** R17 GX-4 contract: the single socket of a folded card, relative to its top-left (in = left edge, out = right edge). */
+export function foldedSocketOffset(node: SizedNode, side: 'in' | 'out'): { x: number; y: number } {
+  return { x: side === 'out' ? foldedSize(node).w : 0, y: FOLDED_SOCKET_Y };
+}
+
+/** R17 GX-4: how many wires meet a folded card's socket on one side (the "3 in" count). */
+export function foldedSocketCount(
+  nodeId: string,
+  edges: ReadonlyArray<{ from: string; to: string }>,
+  side: 'in' | 'out',
+): number {
+  return edges.reduce((n, e) => n + ((side === 'in' ? e.to : e.from) === nodeId ? 1 : 0), 0);
+}
+
+// ── R17 GX-3 (GEO): the card's picture box keeps the picture's natural ratio ──────────────────────────────
+
+/**
+ * What surrounds the picture box on a card: `chromeH` = card h − picture box h (header + face band + margins),
+ * `chromeW` = card w − picture box w. Measured from the DOM by the card (FRAME); pure here.
+ */
+export interface PictureLock {
+  natural: { w: number; h: number };
+  chromeH: number;
+  chromeW: number;
+}
+
+interface PictureLimits { min: NodeSize; max: NodeSize }
+
+function pictureLimits(min?: Partial<NodeSize>, max?: Partial<NodeSize>): PictureLimits {
+  const pos = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
+  const maxW = Math.min(MAX_NODE_W, pos(max?.w, MAX_NODE_W));
+  const maxH = Math.min(MAX_NODE_H, pos(max?.h, MAX_NODE_H));
+  return { min: { w: Math.min(maxW, pos(min?.w, 1)), h: Math.min(maxH, pos(min?.h, 1)) }, max: { w: maxW, h: maxH } };
+}
+
+/**
+ * Card size whose picture box (card − chrome) has exactly the picture's ratio, starting from a wanted picture-box
+ * width. Clamped so the card stays in [min, max]; when the ratio is so extreme that no size in range shows it
+ * whole (e.g. 1:8 needs a card narrower than the title), the box is as close as the limits allow and `exact` is false.
+ */
+function sizeForBoxWidth(boxW: number, lock: PictureLock, lim: PictureLimits): NodeSize & { exact: boolean } {
+  const r = lock.natural.h / lock.natural.w; // box h per box w
+  const cW = Math.max(0, lock.chromeW);
+  const cH = Math.max(0, lock.chromeH);
+  const lo = Math.max(lim.min.w - cW, (lim.min.h - cH) / r, 1);
+  const hi = Math.min(lim.max.w - cW, (lim.max.h - cH) / r);
+  const exact = lo <= hi;
+  const bw = exact ? Math.max(lo, Math.min(hi, boxW)) : Math.max(1, hi);
+  const w = Math.round(Math.max(lim.min.w, Math.min(lim.max.w, bw + cW)));
+  const h = Math.round(Math.max(lim.min.h, Math.min(lim.max.h, bw * r + cH)));
+  return { w, h, exact };
+}
+
+function validLock(lock: PictureLock | null | undefined): lock is PictureLock {
+  return !!lock && Number.isFinite(lock.natural?.w) && Number.isFinite(lock.natural?.h)
+    && lock.natural.w > 0 && lock.natural.h > 0 && Number.isFinite(lock.chromeW) && Number.isFinite(lock.chromeH);
+}
+
+/**
+ * R17 GX-3 contract (L4 corner double-click): the card size that shows the WHOLE picture with no bands.
+ * Keeps the current width when that gives a height within [min.h, max.h]; otherwise solves from the nearest
+ * allowed height. `exact` = the picture box ratio equals the picture's (± rounding).
+ */
+export function pictureFitSize(opts: {
+  natural: { w: number; h: number };
+  chromeH: number;
+  chromeW: number;
+  current: NodeSize;
+  min?: Partial<NodeSize>;
+  max?: Partial<NodeSize>;
+}): NodeSize & { exact: boolean } {
+  const lim = pictureLimits(opts.min, opts.max);
+  const lock: PictureLock = { natural: opts.natural, chromeH: opts.chromeH, chromeW: opts.chromeW };
+  if (!validLock(lock)) {
+    return { w: Math.round(opts.current.w), h: Math.round(opts.current.h), exact: false };
+  }
+  return sizeForBoxWidth(opts.current.w - Math.max(0, opts.chromeW), lock, lim);
+}
+
+/**
+ * R17 GX-3 contract (L4 hand resize): like `computeResizedRect`, but a CORNER drag keeps the picture box at the
+ * picture's ratio (the picture scales, never gets bands); the dominant axis of the drag wins and the opposite
+ * corner stays anchored. Edge handles (n/s/e/w) and a missing/invalid lock fall back to the free resize.
+ */
+export function resizeKeepingPicture(
+  orig: NodeRect,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+  minSize: NodeSize,
+  lock: PictureLock | null | undefined,
+): NodeRect {
+  const hasE = handle.includes('e');
+  const hasW = handle.includes('w');
+  const hasS = handle.includes('s');
+  const hasN = handle.includes('n');
+  if (!((hasE || hasW) && (hasS || hasN)) || !validLock(lock)) {
+    return computeResizedRect(orig, handle, dx, dy, minSize, false);
+  }
+  const lim = pictureLimits(minSize);
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const origX = Number.isFinite(orig?.x) ? orig.x : 0;
+  const origY = Number.isFinite(orig?.y) ? orig.y : 0;
+  const origW = Number.isFinite(orig?.w) && orig.w > 0 ? orig.w : lim.min.w;
+  const origH = Number.isFinite(orig?.h) && orig.h > 0 ? orig.h : lim.min.h;
+  const cW = Math.max(0, lock.chromeW);
+  const cH = Math.max(0, lock.chromeH);
+  const r = lock.natural.h / lock.natural.w;
+  const rawW = origW + (hasE ? safeDx : -safeDx);
+  const rawH = origH + (hasS ? safeDy : -safeDy);
+  const boxFromW = rawW - cW;
+  const boxFromH = (rawH - cH) / r;
+  const scaleW = Math.abs(rawW - origW) / Math.max(1, origW);
+  const scaleH = Math.abs(rawH - origH) / Math.max(1, origH);
+  const size = sizeForBoxWidth(scaleW >= scaleH ? boxFromW : boxFromH, lock, lim);
+  return {
+    x: Math.round(hasW ? origX + (origW - size.w) : origX),
+    y: Math.round(hasN ? origY + (origH - size.h) : origY),
+    w: size.w,
+    h: size.h,
   };
 }
 

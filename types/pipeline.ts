@@ -298,6 +298,8 @@ export interface PipelineNode {
   height?: number;
   /** R15.2 SP-2: the free size before 'fit to content' (the header icon toggles back to it). */
   sizeBeforeFit?: { width?: number; height?: number };
+  /** R17 GX-4: the card is folded to its header (top-left icon). Distinct from legacy `collapsed` (never used, may be set in old drafts). */
+  cardFolded?: boolean;
   /** Order inside its stage lane (vertical slot); irrelevant once `x`/`y` are set. */
   slot: number;
   /**

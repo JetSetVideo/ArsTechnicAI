@@ -1,6 +1,6 @@
 // R12 lane RUN — inspector pieces for the run state (spec R1/R3; R12 FIX LK4/LK6/LK7/LK9/PWR-7/A11/NB-11):
 //   useGenerateRunState  → the same run state as the card button (lib/pipeline/runState.ts)
-//   ModelFixNote         → a model failure explained ON the model field, with the models the key may still reach
+//   ModelFixNote         → R17 L10: a model failure in one plain sentence + one fix; raw text under Details
 //   useModelFixFocus     → the card's "Fix model" focuses the model field here
 //   useModelOptionNotes  → marks models this key already failed on, for the model <select>
 // Generate (image + text mode) and the Prompt's AI writing share ModelFixNote.
@@ -9,14 +9,15 @@ import { AlertTriangle } from 'lucide-react';
 import type { PipelineNode } from '@/types/pipeline';
 import type { GeneratePlan } from '@/lib/pipeline/generatePlan';
 import {
-  cardModel, cardModelFor, currentModelFix, deriveRunState, isModelUnreachable, modelChoices, modelDisplayName, modelFailureFor, modelFailureOf,
-  modelFailuresVersion, modelParamOf, noteModelFailure, subscribeModelFailures, subscribeModelFix, untriedAlternatives, type CardModel,
+  cardModel, cardModelFor, currentModelFix, deriveRunState, isModelUnreachable, modelChoices, modelDisplayName, modelFailureFix, modelFailureFor, modelFailureOf,
+  modelFailuresVersion, modelParamOf, modelSwitch, noteModelFailure, subscribeModelFailures, subscribeModelFix, type CardModel,
   type ModelFailure, type RunState,
 } from '@/lib/pipeline/runState';
 import { textModelOf } from '@/lib/pipeline/bananaModels';
 import { planBlockers } from '@/lib/pipeline/runners/generate';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useKeyModels } from '@/lib/ai/keyModels';
+import { openSettings } from '@/components/layout/shellEvents';
 import s from './GenerateRunState.module.css';
 
 export interface GenerateRunState {
@@ -79,8 +80,9 @@ export function useModelOptionNotes(node: PipelineNode, apiKey?: string): (value
 }
 
 /**
- * The model error, attached to the field it concerns: what failed (names users know + ids), what the server
- * suggests, and one-click switches to the models the key has not failed on yet (each says what it still needs).
+ * R17 L10 (GX-10): a model failure = ONE plain sentence + ONE fix (switch to a model the key serves and has not failed
+ * on — else check the key); the raw API text, the models tried and the server's suggestion only under "Details".
+ * Wording comes from `modelFailureFix` (runState, lane MODEL); the switch is the same one write + label as the chip.
  */
 export const ModelFixNote: React.FC<{
   node: PipelineNode;
@@ -93,44 +95,62 @@ export const ModelFixNote: React.FC<{
   hasPicture?: boolean;
   /** Extra line under the head (e.g. the inspector Retry refusal). */
   notice?: string;
-}> = ({ node, failure, model, error, apiKey, hasPicture, notice }) => {
-  const setParam = usePipelineStore((st) => st.setParam);
+}> = ({ node, failure, model, error, apiKey, notice }) => {
   const noteRef = useRef<HTMLDivElement>(null);
-  const choices = modelChoices(node, { failure, apiKey, hasPicture });
-  const alternatives = untriedAlternatives(node, choices);
+  const km = useKeyModels(apiKey);
+  const plain = modelFailureFix(node, { failure, error, apiKey, served: km.served, worked: km.worked });
   const param = modelParamOf(node);
   // LK9: no record of its own (the key failed on this model earlier, on this or another card) — say so.
-  const message = failure?.message ?? error
-    ?? `Your key could not reach ${model?.short ?? 'this model'} earlier in this session — nothing was sent this time.`;
-  const tried = failure?.tried ?? choices.filter((c) => c.tried).map((c) => c.apiModel);
-  const pick = (id: string) => {
-    // Keep the keyboard on the field that changed (the note unmounts once the card is runnable again).
-    const panel = noteRef.current?.closest<HTMLElement>('[data-w10-panel]');
-    setParam(node.id, param, id);
+  const raw = plain.details || `Your key could not reach ${model?.short ?? 'this model'} earlier in this session — nothing was sent this time.`;
+  const suggestion = failure?.suggestion
+    ? (/^[a-z0-9.-]+$/i.test(failure.suggestion) ? modelDisplayName(failure.suggestion) : failure.suggestion) : '';
+  const fix = plain.fix;
+  const apply = () => {
+    const panel = noteRef.current?.closest<HTMLElement>('[data-w10-panel], [data-writing-panel]') ?? document.body;
+    if (fix.kind === 'key') {
+      openAiSettings();
+      return;
+    }
+    const store = usePipelineStore.getState();
+    const fresh = store.nodes.find((n) => n.id === node.id);
+    if (!fresh) return;
+    const change = node.type === 'generate' ? modelSwitch(fresh, fix.id) : null;
+    if (change) {
+      store.retypeNode(node.id, change.patch);
+      store.labelLastEdit(change.label);
+    } else {
+      store.setParam(node.id, param, fix.id);
+    }
+    // Keep the keyboard in the panel (the note unmounts once the card is runnable again).
     setTimeout(() => panel?.querySelector<HTMLElement>(FIX_TARGETS)?.focus({ preventScroll: true }), 0);
   };
   return (
     <div ref={noteRef} className={s.note} role="alert" tabIndex={-1} data-gen-error data-gen-model-fix>
-      <div className={s.head}><AlertTriangle size={12} aria-hidden="true" /> {model?.short ?? 'This model'} is not available to your key</div>
+      <div className={s.head} data-gen-fail-sentence><AlertTriangle size={12} aria-hidden="true" /> {plain.sentence}</div>
       {notice && <div className={s.notice} data-gen-retry-refused>{notice}</div>}
-      <div className={s.message}>{message}</div>
-      {tried.length > 0 && <div className={s.tried}>Tried: {tried.map(modelDisplayName).join(', ')}</div>}
-      {failure?.suggestion && <div className={s.suggestion}>Server suggests: {/^[a-z0-9.-]+$/i.test(failure.suggestion) ? modelDisplayName(failure.suggestion) : failure.suggestion}</div>}
-      {alternatives.length > 0 ? (
-        <div className={s.alts} role="group" aria-label="Models to try instead">
-          {alternatives.map((a) => (
-            <button key={a.id} type="button" className={s.alt} data-gen-model-alt={a.id} onClick={() => pick(a.id)}
-              title={a.needs ? `Use ${a.label} — it ${a.needs}` : `Use ${a.label} on this card`}>
-              Use {a.label}{a.needs ? ` (${a.needs})` : ''}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className={s.suggestion}>No other model on this card is left to try: add a Google AI Studio key that can call it (Settings → AI Provider).</div>
-      )}
+      <div className={s.alts}>
+        <button type="button" className={s.alt} data-gen-model-alt={fix.kind === 'switch' ? fix.id : 'key'} data-gen-fail-fix={fix.kind}
+          onClick={apply} title={fix.kind === 'switch' ? `${fix.label} on this card (one undo step)` : 'Open Settings → AI Models'}>
+          {fix.label}
+        </button>
+      </div>
+      <details className={s.details} data-gen-fail-details>
+        <summary>Details</summary>
+        <div className={s.message}>{raw}</div>
+        {suggestion && <div className={s.suggestion}>Server suggests: {suggestion}</div>}
+      </details>
     </div>
   );
 };
+
+/**
+ * Open Settings (AppShell opens it on ⌘, — the same shortcut the menu shows). `ars:open-settings` names the tab for a
+ * listener proposed to AppShell (artifacts/r17-generate-node/panel/proposals.md); harmless while nothing listens.
+ */
+function openAiSettings(): void {
+  if (typeof window === 'undefined') return;
+  openSettings('models');
+}
 
 /**
  * R12 LK6: a Prompt's AI writing / Improve with AI failure. A model the key cannot reach gets the same note as

@@ -24,7 +24,7 @@ import { CanvasToolbar } from './flow/CanvasToolbar';
 import { LaneFrames, LaneCycles } from './flow/LaneFrames';
 import { GroupPlates } from './flow/GroupPlates';
 import { EdgeLayer } from './flow/EdgeLayer';
-import { LinkWheelOverlay } from './flow/LinkWheelOverlay';
+import { LinkWheelOverlay, laneColorOf } from './flow/LinkWheelOverlay';
 import { PendingWireHint } from './flow/PendingWireHint';
 import { useProjectLifecycle } from './flow/useProjectLifecycle';
 import { useViewGlide } from './flow/useViewGlide';
@@ -37,7 +37,6 @@ import { useEscapeAll, useMoveToStage } from './flow/useCanvasActions';
 import { announce, focusCanvas, focusCard, useCanvasAnnouncer } from './flow/canvasAnnouncer';
 import { opensWheelFromKeyboard } from '@/lib/pipeline/wireGesture';
 import { selectionMessage } from '@/lib/pipeline/selectionAnnounce';
-import { knownStage } from '@/lib/pipeline/stageGuard';
 import { displayTitle } from '@/lib/pipeline/nodeDisplay';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { useKeyModels } from '@/lib/ai/keyModels';
@@ -71,8 +70,10 @@ export const WorkshopFlow: React.FC = () => {
   const apiKey = settings.aiProvider.apiKeys?.GOOGLE_IMAGEN || settings.aiProvider.apiKey || '';
   // R16 H2: free ListModels probe (cached per key hash) + makes `newGenerateModel()` read this key.
   useKeyModels(apiKey);
+  // R17 LOOK (L10): lanes, group plates and the link wheel's slices are neutral — a colour means a data family, a stage
+  // is only a name (R16 K9). A colour the user picked for a stage in Settings ▸ Appearance is still honoured.
   const stageColor = useCallback(
-    (stage: PipelineStageId) => settings.appearance?.stageLaneColors?.[stage] || STAGES[knownStage(stage)].color,
+    (stage: PipelineStageId) => laneColorOf(stage, settings.appearance?.stageLaneColors),
     [settings.appearance?.stageLaneColors],
   );
 

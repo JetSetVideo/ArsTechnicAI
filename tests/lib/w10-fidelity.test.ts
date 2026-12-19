@@ -92,7 +92,7 @@ describe('1 · a Prompt with text only in params runs (starters out of the box)'
     expect(plan.items[1].prompt).toContain('clean marble surface');
     // {sku}_{bg}_v{v} under shop/ → library prefix, {v} kept for the server, preview predicts v1
     expect(plan.items[0].stem).toBe('shop-SKU101_white_v{v}');
-    expect(plan.names.first).toBe('shop-SKU101_white_v1.webp');
+    expect(plan.names.first).toBe('shop-SKU101_white_v1.png'); // R17 OPTIONS (L6/GX-6): unstored format = the new default, PNG
     // R16 H9: the library is flat — "Library", the sub-folder is a name prefix (no internal "W11" jargon).
     expect(plan.folderLabel).toBe('Library · names start with shop-');
     const calls: Call[] = [];
@@ -120,8 +120,8 @@ describe('1 · a Prompt with text only in params runs (starters out of the box)'
     expect(plan.counts.runs).toBe(2);
     expect(plan.items[0].prompt).toContain('Redraw the character so they match the reference');
     expect(plan.items[0].pictures.map((p) => p.role)).toEqual(['subject', 'reference']);
-    expect(plan.names.first).toBe('ep04_p11_fixed_v1.webp');
-    expect(plan.names.last).toBe('ep04_p12_fixed_v1.webp'); // {v} is per file name, not the batch counter
+    expect(plan.names.first).toBe('ep04_p11_fixed_v1.png'); // R17 OPTIONS (L6/GX-6): unstored format = the new default, PNG
+    expect(plan.names.last).toBe('ep04_p12_fixed_v1.png'); // {v} is per file name, not the batch counter
     // A Character filled in but never applied: its params are read (name + look).
     const who = s.key('who');
     who.params = { ...who.params, name: 'Nia', appearance: 'short black hair' };
@@ -246,7 +246,7 @@ describe('4 · {v} continues from the highest number, per item', () => {
     ] });
     const plan = generatePlan(g, runInputsFromGraph('g', [products, g], [edge('imp', 'out', 'g', 'pictures')]), {});
     expect(plan.items.map((i) => i.name)).toEqual(['SKU101_white_v4', 'SKU101_white_v5', 'SKU102_white_v1', 'SKU102_white_v2']);
-    expect(plan.names).toMatchObject({ first: 'SKU101_white_v4.webp', last: 'SKU102_white_v2.webp', repeats: 0 });
+    expect(plan.names).toMatchObject({ first: 'SKU101_white_v4.png', last: 'SKU102_white_v2.png', repeats: 0 }); // R17 OPTIONS (L6/GX-6): unstored format = the new default, PNG
   });
 
   it('save-output resolves {v} against the folder: v1, then after a v7 on disk → v8; never overwrites', async () => {

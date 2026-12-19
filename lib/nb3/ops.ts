@@ -23,6 +23,16 @@ export type Nb3Thinking = 'minimal' | 'medium' | 'high';
 export type Nb3Background = 'auto' | 'transparent' | 'opaque';
 export type Nb3Kind = 'edit' | 'layers' | 'cutout' | 'upscale' | 'svg' | 'perceive';
 export type PerceiveMode = 'depth' | 'normals' | 'instances';
+/** R17 (GX-9): Google Search grounding [IG][REF-IX] — `edit` only ("no tools" with upscale / svg_layering [IG]). */
+export type Nb3Grounding = 'web' | 'web-image';
+/** R17 (GX-9): one threshold for the four harm categories (lib/pipeline/generateModels SAFETY_*). */
+export type Nb3Safety = 'low' | 'medium' | 'high' | 'off';
+
+/** Interactions `safety_settings[].threshold` values [REF-IX] (same table as generateModels.SAFETY_THRESHOLDS). */
+const NB3_SAFETY_THRESHOLD: Record<Nb3Safety, string> = {
+  low: 'block_low_and_above', medium: 'block_medium_and_above', high: 'block_only_high', off: 'off',
+};
+const NB3_SAFETY_TYPES = ['hate_speech', 'dangerous_content', 'harassment', 'sexually_explicit'] as const;
 
 export const NB3_ASPECT_RATIOS = [
   '1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9',
@@ -58,6 +68,10 @@ export interface Nb3Op {
    * model as "Image N (label)". Max 12 (API: 14 images per request).
    */
   refs?: (Nb3Image & { label?: string })[];
+  /** R17: search Google before drawing (`tools: [{type:'google_search', search_types}]` [REF-IX]). `edit` only. */
+  grounding?: Nb3Grounding;
+  /** R17: `safety_settings` threshold for the four harm categories [REF-IX]; absent = Google's default. */
+  safety?: Nb3Safety;
 }
 
 export interface Nb3Output {
@@ -67,6 +81,8 @@ export interface Nb3Output {
   text?: string;
   interactionId?: string;
   usage?: unknown;
+  /** R17: rendered Google search suggestions (HTML) when grounding ran — must be shown with image-search results [IG]. */
+  searchSuggestions?: string;
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -115,6 +131,11 @@ export function validateOp(op: unknown): { ok: true; op: Nb3Op } | { ok: false; 
   if (o.perceive !== undefined && !['depth', 'normals', 'instances'].includes(o.perceive)) return { ok: false, error: 'perceive must be depth, normals or instances' };
   if (o.brandColors !== undefined && (!Array.isArray(o.brandColors) || o.brandColors.length > 8 || o.brandColors.some((c) => !HEX.test(c)))) return { ok: false, error: 'brandColors: up to 8 #RRGGBB values' };
   if (o.fontStyle !== undefined && (typeof o.fontStyle !== 'string' || o.fontStyle.length > 200)) return { ok: false, error: 'fontStyle too long' };
+  if (o.grounding !== undefined) {
+    if (!['web', 'web-image'].includes(o.grounding)) return { ok: false, error: 'grounding must be web or web-image' };
+    if (o.kind !== 'edit') return { ok: false, error: 'search grounding is only for edit' };
+  }
+  if (o.safety !== undefined && !['low', 'medium', 'high', 'off'].includes(o.safety)) return { ok: false, error: 'safety must be low, medium, high or off' };
   if (o.refs !== undefined) {
     if (!Array.isArray(o.refs) || o.refs.length > 12) return { ok: false, error: 'refs: up to 12 pictures' };
     if (o.refs.some((r) => !okImage(r) || (r.label !== undefined && (typeof r.label !== 'string' || r.label.length > 120)))) return { ok: false, error: 'refs must be png/jpeg/webp base64 with short labels' };
@@ -250,7 +271,9 @@ export function buildInteraction(op: Nb3Op): Record<string, unknown> {
       break;
     case 'edit': {
       generation.thinking_level = op.thinking ?? 'medium';
-      responseFormat.image_size = op.mask && size !== '1K' ? '2K' : size; // hard masks live in the 2K patch budget
+      // Hard masks: 4K/8K are asked as 2K. OBSERVED in a live run, not documented — Google only limits the BASE picture
+      // to the 2K patch budget [IG][REF-IX] (GOOGLE-OPTIONS §4.5). The Generate plan warns "Masked edits run at 2K".
+      responseFormat.image_size = op.mask && size !== '1K' ? '2K' : size;
       const bg = op.background ?? 'auto';
       if (bg !== 'auto') responseFormat.background = bg;
       responseFormat.mime_type = 'image/png';
@@ -260,18 +283,29 @@ export function buildInteraction(op: Nb3Op): Record<string, unknown> {
     }
   }
 
+  // R17 (GX-9): grounding [IG][REF-IX] (web search, + image search; Google forbids real people from image search and
+  // requires showing `search_suggestions` with image results) and safety thresholds [REF-IX] — only when asked.
+  const tools = op.kind === 'edit' && op.grounding
+    ? [{ type: 'google_search', search_types: op.grounding === 'web-image' ? ['web_search', 'image_search'] : ['web_search'] }]
+    : undefined;
+  const safety = op.safety
+    ? NB3_SAFETY_TYPES.map((type) => ({ type, threshold: NB3_SAFETY_THRESHOLD[op.safety!] }))
+    : undefined;
   return {
     model: NB3_MODEL,
     input,
     ...(Object.keys(generation).length ? { generation_config: generation } : {}),
     response_format: responseFormat,
     ...(modalities ? { response_modalities: modalities } : {}),
+    ...(tools ? { tools } : {}),
+    ...(safety ? { safety_settings: safety } : {}),
   };
 }
 
 /** Collect every image / svg / text block from `steps[].content[]` (falls back to `outputs[]`). */
 export function parseInteraction(json: any): Nb3Output {
   const out: Nb3Output = { images: [], interactionId: typeof json?.id === 'string' ? json.id : undefined, usage: json?.usage };
+  const suggestions: string[] = [];
   const blocks: any[] = [];
   for (const step of Array.isArray(json?.steps) ? json.steps : []) {
     if (step?.type && step.type !== 'model_output') continue;
@@ -282,6 +316,12 @@ export function parseInteraction(json: any): Nb3Output {
   for (const b of blocks) {
     if (!b || typeof b !== 'object') continue;
     if (b.type === 'text' && typeof b.text === 'string') { texts.push(b.text); continue; }
+    // R17: grounding results — Google requires showing `search_suggestions` with image-search results [IG].
+    if (b.type === 'google_search_result') {
+      const sug = b.search_suggestions ?? b.result?.search_suggestions;
+      if (typeof sug === 'string' && sug) suggestions.push(sug);
+      continue;
+    }
     if (b.type === 'image' && typeof b.data === 'string' && b.data) {
       const mime = String(b.mime_type ?? b.mimeType ?? 'image/png');
       if (/svg/.test(mime)) {
@@ -294,6 +334,7 @@ export function parseInteraction(json: any): Nb3Output {
     }
   }
   if (texts.length) out.text = texts.join('\n');
+  if (suggestions.length) out.searchSuggestions = suggestions.join('\n');
   return out;
 }
 

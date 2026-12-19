@@ -103,3 +103,63 @@
 .panel button:focus-visible, .panel [tabindex]:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
 .panel select:focus, .panel input:not([type='checkbox']):not([type='range']):focus, .panel textarea:focus { border-color: #00d4aa; }
 .panel [aria-disabled='true'] { opacity: 0.45; cursor: default; }
+
+/* ── R17 lane PANEL (GX-5 What will be sent, GX-6 chips, GX-8 sections + input groups, GX-2 chip on top) ─────── */
+/* Section headers: ≥ 11 px text, 24 px target (the shared .sectionTitle is 9 px caps). */
+.section { margin-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06); padding-top: 4px; }
+.sectionToggle { min-height: 28px; padding: 3px 0; gap: 6px; color: #c9c9dc; }
+.sectionToggle:hover .sectionTitle { color: #fff; }
+.sectionTitle { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.02em; color: #e4e4f0; }
+.sectionCount { margin-left: auto; font-size: 0.69rem; color: #a6a6bf; background: rgba(255, 255, 255, 0.05); border-radius: 999px; padding: 1px 8px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sectionBody { padding: 2px 0 6px; }
+/* Top row: Make (Pictures | Text) with ‹model chip›. */
+.modeGroup { display: inline-flex; gap: 6px; }
+.modeWith { font-size: 0.72rem; color: #a6a6bf; }
+.modelChipSlot { display: inline-flex; min-width: 0; max-width: 100%; }
+/* What will be sent. */
+.sentBox { display: flex; flex-direction: column; gap: 4px; font-size: 0.72rem; color: #c9c9dc; }
+.sentHead { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.sentLabel { font-size: 0.69rem; font-weight: 600; color: #a6a6bf; }
+.runSwitch { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.runBtn { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgb(34, 34, 40); color: #e4e4f0; cursor: pointer; }
+.runBtn:hover { border-color: rgba(255, 255, 255, 0.3); }
+.runNo { font-size: 0.69rem; color: #c9c9dc; font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
+.sentBox .prompt { font-size: 0.72rem; max-height: 260px; margin: 2px 0 4px; }
+.sentPics { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.sentPics li { display: flex; align-items: center; gap: 8px; font-size: 0.69rem; color: #c9c9dc; overflow-wrap: anywhere; }
+.sentPics img { width: 36px; height: 36px; flex: 0 0 36px; object-fit: cover; border-radius: 5px; background: rgba(255, 255, 255, 0.05); }
+.sentPics b { color: #fff; font-weight: 600; }
+/* Input groups: family strip + one-line role explanation. */
+.group { margin: 0 0 8px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--family-color, #a1a1aa) 6%, transparent); border-left: 3px solid var(--family-color, #a1a1aa); }
+.groupHead { display: flex; align-items: center; gap: 6px; font-size: 0.72rem; color: #e4e4f0; }
+.groupHead b { font-weight: 700; color: var(--family-color, #fff); }
+.groupDot { width: 10px; height: 10px; display: inline-flex; align-items: center; justify-content: center; border-radius: 2px; background: var(--family-color, #a1a1aa); color: #0a0a0b; }
+.group[data-family='text'] .groupDot { border-radius: 50%; }
+.group[data-family='character'] .groupDot { transform: rotate(45deg) scale(0.85); }
+.groupLine { font-size: 0.69rem; line-height: 1.4; color: #a6a6bf; margin: 2px 0 6px; }
+.roleLine { font-size: 0.69rem; line-height: 1.35; color: #a6a6bf; }
+.layerList { margin: 0; padding: 0; list-style: none; font-size: 0.69rem; color: #c9c9dc; display: flex; flex-direction: column; gap: 3px; }
+.layerList b { color: #fff; font-weight: 600; }
+/* Chips (format, size): all options visible, the default marked. */
+.chipRow { display: flex; flex-wrap: wrap; gap: 5px; }
+.chipRow:focus { outline: none; }
+.dflt { font-size: 0.69rem; font-weight: 500; opacity: 0.85; margin-left: 2px; }
+.chipOn .dflt { opacity: 1; }
+/* Results. */
+.results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgba(255, 255, 255, 0.02); }
+.resultFront { border-color: rgba(0, 212, 170, 0.55); background: rgba(0, 212, 170, 0.07); }
+.resultPick { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 2px; border: none; background: transparent; color: inherit; text-align: left; cursor: pointer; border-radius: 5px; }
+.resultPick[aria-pressed='true'] { cursor: default; }
+.resultThumb { width: 44px; height: 44px; flex: 0 0 44px; object-fit: cover; border-radius: 5px; background: rgba(255, 255, 255, 0.06); }
+.resultText { min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 0.69rem; color: #c9c9dc; }
+.resultText b { color: #fff; font-weight: 600; }
+.resultFile { overflow-wrap: anywhere; color: #a6a6bf; }
+/* R17 L10: hint greys ≥ 4.5:1 on the inspector (#8d8da6 → #a6a6bf where text is small). */
+.note { color: #a6a6bf; font-size: 0.69rem; }
+/* R17 quality bar: every text in the Generate panel ≥ 11 px at 100 % (R16 classes were 9.6–10.9 px). */
+.panel { font-size: 0.72rem; }
+.chip, .chipSmall, .addChip, .addInput, .addInputSummary, .check, .inputHead, .inputHead *, .inputText, .inputText *,
+.regions, .names, .count, .bad, .warning, .blocker, .groupHead small, .roleChip { font-size: 0.69rem; }
+.panel [class*='fieldLabel'], .panel [class*='fieldHelp'], .panel [class*='sliderValue'], .panel [class*='errorText'] { font-size: 0.69rem; }
+.panel [class*='fieldHelp'] { color: #a6a6bf; }

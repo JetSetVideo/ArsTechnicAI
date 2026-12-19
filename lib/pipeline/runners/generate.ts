@@ -18,7 +18,7 @@ import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
 import { memoBatchKey, memoItemKey, planFromGraph } from '@/lib/pipeline/planCache';
 import { noteModelOutcome } from '@/lib/ai/keyModels';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
-import { generatePlan, ALT_TEXT_MAX, paramOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
+import { generatePlan, ALT_TEXT_MAX, callBodyExtras, paramOf, r16CallOf, type GeneratePlan, type PlanItem, type PlanPicture } from '@/lib/pipeline/generatePlan';
 import { pictureForGenerator } from '@/lib/pipeline/layers';
 import { formatUsd } from '@/lib/usage/pricing';
 import { useUserStore } from '@/stores/userStore';
@@ -116,6 +116,13 @@ function legacyItemKey(plan: GeneratePlan, item: PlanItem): string {
     item.n, item.setLabel ?? '', item.vars, item.copy, item.prompt,
     item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), item.seed ?? null, item.stem, item.ext, plan.call,
   ]));
+}
+
+/** R17 (OPTIONS P3, L11): the key the same item had under R16 when R17 sends an NB2 value R16 ignored (r16CallOf); '' when none. */
+function r16CallItemKey(plan: GeneratePlan, item: PlanItem): string {
+  const old = r16CallOf(plan.call);
+  if (old === plan.call) return '';
+  return hashKey(JSON.stringify([item.setLabel ?? '', item.vars, item.copy, item.prompt, item.pictures.map((p) => `${p.nodeId}:${p.variantId}:${p.role}`), old]));
 }
 
 /** Params that never reach the model: the Save section (name, folder, format…), the spend limit, retired seeds. */
@@ -221,18 +228,21 @@ function onCardKeys(variants: readonly NodeVariant[]): Set<string> {
  */
 export function pendingRun(node: { id: string; params: Record<string, unknown>; variants?: NodeVariant[] }, plan: GeneratePlan, scope: RunScope, now = Date.now()): PendingRun {
   const all = plan.items;
-  const batchKey = batchKeyOf(plan, 'all', node.params);
+  // R17 integrate (40 ms/key gate): the batch key hashes EVERY item key — computed only when read (a card with nothing
+  // made on it never needs it to answer the quote; the runner reads it once per run). Same value, memoised per plan.
+  let batchKeyMemo: string | undefined;
+  const batchKeyNow = () => (batchKeyMemo ??= batchKeyOf(plan, 'all', node.params));
   const variants = node.variants ?? [];
   const on = onCardKeys(variants);
   const isDone = (it: PlanItem): boolean => on.has(itemKey(plan, it))
-    || (on.size > 0 && (on.has(r16v1ItemKey(plan, it)) || on.has(legacyItemKey(plan, it))));
+    || (on.size > 0 && (on.has(r16v1ItemKey(plan, it)) || on.has(legacyItemKey(plan, it)) || on.has(r16CallItemKey(plan, it))));
   const left = on.size ? all.filter((it) => !isDone(it)) : all;
   const leftSet = new Set(left);
   const doneItems = left.length === all.length ? [] : all.filter((it) => !leftSet.has(it)).map((it) => itemKey(plan, it));
   // A resumed batch keeps the newest run id (one Film entry / one batch); a new batch gets its own.
   const newest = variants.find((v) => metaStr(v, 'batchKey'));
   const lastRun = metaStr(newest, 'batchRun');
-  const sameBatch = !!lastRun && (metaStr(newest, 'batchKey') === batchKey
+  const sameBatch = !!lastRun && (metaStr(newest, 'batchKey') === batchKeyNow()
     || metaStr(newest, 'batchKey') === legacyBatchKeyOf(plan, 'all', node.params));
   const freshRun = `${node.id}-${now.toString(36)}`;
   if (left.length === 0) {
@@ -240,7 +250,7 @@ export function pendingRun(node: { id: string; params: Record<string, unknown>; 
     const items = itemsFor(plan, scope);
     return {
       items, usd: items.reduce((sum, it) => sum + it.usd, 0), saved: all.length, resuming: false, upToDate: true,
-      batchKey, batchRun: freshRun, doneItems, again: 0, againUsd: 0,
+      get batchKey() { return batchKeyNow(); }, batchRun: freshRun, doneItems, again: 0, againUsd: 0,
     };
   }
   const items = scope === 'first' ? left.slice(0, 1) : left;
@@ -248,7 +258,7 @@ export function pendingRun(node: { id: string; params: Record<string, unknown>; 
   const again = ledger.size ? items.filter((it) => ledger.has(itemKey(plan, it))) : [];
   return {
     items, usd: items.reduce((sum, it) => sum + it.usd, 0), saved: all.length - left.length,
-    resuming: left.length < all.length, upToDate: false, batchKey,
+    resuming: left.length < all.length, upToDate: false, get batchKey() { return batchKeyNow(); },
     batchRun: left.length < all.length && sameBatch ? lastRun! : freshRun, doneItems,
     again: again.length, againUsd: again.reduce((sum, it) => sum + it.usd, 0),
   };
@@ -415,6 +425,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       let fromUrl: string | undefined;
       let text: string | undefined;
       let usedModel = plan.call.model;
+      let searchSuggestions: string | undefined;
       if (plan.call.route === 'nb3') {
         // R16 H1: a Subject (or Picture + notes) is the picture to EDIT; without one, Nano Banana 3 makes the
         // picture from words and every wired picture (sketch, reference, character…) is a labelled extra — never edited.
@@ -434,11 +445,13 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
             kind: 'edit', prompt: item.prompt, size: plan.call.imageSize, thinking: call.thinking ?? 'minimal',
             ...(call.background ? { background: call.background } : {}),
             ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
+            ...callBodyExtras(plan.call),
           },
           ...(baseData ? { image: baseData } : {}), ...(mask ? { mask } : {}), ...(refData.length ? { refs: refData } : {}),
         }, {}, plan.call.model);
         fromUrl = r?.images?.[0]?.url;
         usedModel = r?.model ?? usedModel;
+        if (typeof r?.searchSuggestions === 'string' && r.searchSuggestions) searchSuggestions = r.searchSuggestions;
         if (!fromUrl) throw new Error('Nano Banana 3 returned no picture');
       } else {
         const pics = await sendPictures(item.pictures, deps, cache);
@@ -446,8 +459,10 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           kind: plan.call.kind, prompt: item.prompt, images: pics.map((p) => p.src), model: plan.call.model, apiKey: ctx.apiKey,
           ...(plan.call.aspectRatio ? { aspectRatio: plan.call.aspectRatio } : {}),
           ...(plan.call.imageSize ? { imageSize: plan.call.imageSize } : {}),
+          ...callBodyExtras(plan.call),
         }, {}, plan.call.model);
         usedModel = r?.model ?? usedModel;
+        if (typeof r?.searchSuggestions === 'string' && r.searchSuggestions) searchSuggestions = r.searchSuggestions;
         // R16 SEC-03: the server may only fall back to a model at or below the quoted price — say which one made it.
         if (typeof r?.fellBackFrom === 'string' && !switchNote) switchNote = `Made with ${r.model}: ${r.fellBackFrom} is not available to your key (same price or less)`;
         if (plan.mode === 'text') {
@@ -512,6 +527,8 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           batchKey: pending.batchKey, batchRun: pending.batchRun, batchTotal, itemKey: itemKey(plan, item),
           doneItems: [...doneItems, itemKey(plan, item)],
           ...(switchNote ? { fellBackFrom: plan.call.model } : {}),
+          // R17 (OPTIONS P4): Google requires showing its search suggestions with grounded results [IG] — keep them.
+          ...(searchSuggestions ? { searchSuggestions } : {}),
         },
         from: item.from,
       });
@@ -616,8 +633,8 @@ const facePlan = (node: Parameters<typeof planFromGraph>[0], nodes: Parameters<t
 
 registerRunner('generate', (ctx) => runGenerate(ctx, browserGenerateDeps()), {
   ownsBatch: true,
-  // R16 H3: the card subtitle says "Set up first: …" (short form) and the price the toolbar quotes. quoteRun keeps its
-  // own Generate branch first, so the toolbar quote is unchanged.
+  // R17 L1: `estimate` feeds the card subtitle's `pending` flag only (runs > 0 = "Ready", 0 = "Done") — the card never
+  // prints a price; the toolbar Run/confirm prices through runQuote's Generate branch. `blocker` = "Set up first: …".
   blocker: (node, nodes, edges) => {
     const plan = facePlan(node, nodes, edges);
     if (!plan.blockers.length) return undefined;

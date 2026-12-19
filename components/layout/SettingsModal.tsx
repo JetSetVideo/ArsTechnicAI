@@ -70,7 +70,7 @@ const DoubleClickTester: React.FC<{ windowMs: number }> = ({ windowMs }) => {
 
 // ─── Types ──────────────────────────────────────────────────────────
 
-type SettingsTab = 'account' | 'models' | 'appearance' | 'security' | 'publishing' | 'admin' | 'shortcuts' | 'search' | 'data' | 'storage' | 'usage' | 'about';
+export type SettingsTab = 'account' | 'models' | 'appearance' | 'security' | 'publishing' | 'admin' | 'shortcuts' | 'search' | 'data' | 'storage' | 'usage' | 'about';
 
 interface SocialAccount {
   id: string;

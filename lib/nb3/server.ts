@@ -27,6 +27,8 @@ export interface Nb3Result {
   svgUrl?: string;
   text?: string;
   interactionId?: string;
+  /** R17 (OPTIONS P4): Google's rendered search suggestions (HTML) when grounding ran — must be shown [IG]. */
+  searchSuggestions?: string;
   tokens: UsageTokens;
   cost: number | null;
   estimated: boolean;
@@ -117,5 +119,5 @@ export async function runNb3(
   if (!images.length && !svgUrl) {
     throw new Nb3Error(`${NB3_MODEL} returned no image${parsed.text ? `: ${parsed.text.slice(0, 200)}` : ''}`, 502);
   }
-  return { kind: op.kind, model: NB3_MODEL, images, svgUrl, text: parsed.text, interactionId: parsed.interactionId, tokens, cost, estimated };
+  return { kind: op.kind, model: NB3_MODEL, images, svgUrl, text: parsed.text, interactionId: parsed.interactionId, tokens, cost, estimated, ...(parsed.searchSuggestions ? { searchSuggestions: parsed.searchSuggestions } : {}) };
 }

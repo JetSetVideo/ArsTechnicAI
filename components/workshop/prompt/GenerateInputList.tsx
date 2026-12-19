@@ -1,6 +1,8 @@
-// R12 P5/P6 + R16 lane PANEL (GN-7, GN-1 UI) — the Generate inspector's request summary and input list.
-//   • RequestSummary  (top of the panel): "Show exact prompt + N pictures" — the run-1 prompt and EVERY picture /
-//     document the batch sends (all runs, not only run 1), each with its role.
+// R12 P5/P6 + R16 lane PANEL (GN-7, GN-1 UI) + R17 lane PANEL (GX-5, GX-8) — the Generate inspector's request + inputs.
+//   • WhatWillBeSent (R17 L5, first panel section, OPEN): the exact prompt of each run (‹ run k of M ›) and EVERY
+//     picture / document the batch sends (all runs, not only run 1), each with its role. No price (L1).
+//   • GenerateInputList (R17 L8): rows grouped Text · Pictures · Sketch · Characters · Style · Layers · Earlier results,
+//     each group in its family colour with a one-line role explanation (`inputGroups`, pure).
 //   • GenerateInputList: one full-width row per wire (`li[data-gen-input]`), port order. A thumbnail only on rows that
 //     carry a picture (text rows get none). Every picture row (Pictures / Sketch / Picture + notes) has the role
 //     radiogroup Subject · Reference · Sketch · Picture + notes (lib/pipeline/pictureRoles `setInputRole`: one
@@ -8,7 +10,7 @@
 //   • AddInputChips: foldable "Add input" — one chip per input + card that fits it, in the input's family colour;
 //     a click CREATES that card and wires it (addSlot `addMakerCard`, one undo step "Added <Card> to <name> · <Port>").
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Plus, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Layers, Plus, X } from 'lucide-react';
 import type { PipelineEdge, PipelineNode, PipelinePort } from '@/types/pipeline';
 import { nodeInputs } from '@/lib/pipeline/nodePorts';
 import { connectorModel, moveInputWire, type ConnectorMaker } from '@/lib/pipeline/adaptivePorts';
@@ -16,10 +18,9 @@ import { regionInstructions, type GeneratePlan, type PlanPicture, type runInputs
 import {
   isPictureRolePort, pictureRoleOf, PICTURE_ROLE_HINT, PICTURE_ROLE_LABEL, PICTURE_ROLE_ORDER, setInputRole, type PictureRole,
 } from '@/lib/pipeline/pictureRoles';
-import { familyOf, typeColor } from '@/lib/pipeline/typeFamily';
+import { FAMILY_COLORS, familyOf, typeColor, type TypeFamily } from '@/lib/pipeline/typeFamily';
 import { cardName } from '@/lib/pipeline/nodeDisplay';
 import { promptPayload } from '@/lib/pipeline/promptVars';
-import { formatUsd } from '@/lib/usage/pricing';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useToastStore } from '@/stores/toastStore';
 import { announce, focusCard } from '../flow/canvasAnnouncer';
@@ -54,7 +55,7 @@ export interface RequestSummaryModel {
   /** Every document attached to any run. */
   docs: string[];
   runs: number;
-  /** "Show exact prompt + 3 pictures + 1 document". */
+  /** "words + 3 pictures + 1 document" (R17 GX-5: the section is open — no "Show"). */
   title: string;
 }
 
@@ -79,7 +80,7 @@ export function requestSummary(plan: Pick<GeneratePlan, 'items' | 'counts'>): Re
   }
   const pictures = [...seen.values()];
   const n = pictures.length;
-  const title = `Show exact prompt${n ? ` + ${n} picture${n === 1 ? '' : 's'}` : ''}${docs.length ? ` + ${docs.length} document${docs.length === 1 ? '' : 's'}` : ''}`;
+  const title = `words${n ? ` + ${n} picture${n === 1 ? '' : 's'}` : ''}${docs.length ? ` + ${docs.length} document${docs.length === 1 ? '' : 's'}` : ''}`;
   return { pictures, docs, runs: plan.counts.runs, title };
 }
 
@@ -112,37 +113,66 @@ export function addInputChoices(
   return out;
 }
 
-// ── request summary (top of the panel) ──────────────────────────────────────
+// ── What will be sent (R17 L5: first panel section, open by default) ────────
 
-export const RequestSummary: React.FC<{ plan: GeneratePlan; sentTo: string }> = ({ plan, sentTo }) => {
-  const first = plan.items[0];
-  if (!first) return null;
+/** ‹ run k of M ›: which run's words to show (clamped). Pure. */
+export const clampRun = (k: number, runs: number): number => Math.max(0, Math.min(Math.max(0, runs - 1), Math.floor(k) || 0));
+
+/**
+ * The exact request: the words of run k (`items[k].prompt` — the same string the runner sends and stores as
+ * `meta.__prompt`), a run switch when the batch has several runs, every picture with its role, the documents and the
+ * model. Never a price (L1: prices live on the toolbar Run/confirm and in the model menu).
+ */
+export const WhatWillBeSent: React.FC<{ plan: GeneratePlan; sentTo: string }> = ({ plan, sentTo }) => {
+  const [run, setRun] = useState(0);
   const sum = requestSummary(plan);
+  if (!plan.items.length) {
+    return <div className={gs.note} data-gen-exact data-gen-exact-empty>Nothing to send yet — the card needs words or a picture first.</div>;
+  }
+  const shown = plan.items.length;
+  const k = clampRun(run, shown);
+  const item = plan.items[k];
+  const step = (d: -1 | 1) => setRun(clampRun(k + d, shown));
   return (
-    <details className={`${styles.exact} ${gs.request}`} data-gen-exact onClick={(e) => e.stopPropagation()}>
-      <summary data-gen-exact-title>{sum.title}</summary>
-      <div className={styles.dim}>Words of run 1{sum.runs > 1 ? ` of ${sum.runs}` : ''}:</div>
-      <pre className={styles.exactPrompt} data-gen-prompt>{first.prompt}</pre>
+    <div className={gs.sentBox} data-gen-exact onClick={(e) => e.stopPropagation()}>
+      <div className={gs.sentHead}>
+        <span className={gs.sentLabel}>Words{sum.runs > 1 ? ` of run ${k + 1} of ${sum.runs}` : ''}</span>
+        {shown > 1 && (
+          <span className={gs.runSwitch} role="group" aria-label="Which run">
+            <button type="button" className={gs.runBtn} aria-label="Previous run" title="Previous run" aria-disabled={k === 0}
+              data-gen-run-prev onClick={() => { if (k > 0) step(-1); }}><ChevronLeft size={12} aria-hidden /></button>
+            <span className={gs.runNo} aria-live="polite" data-gen-run-no>{k + 1} / {shown}</span>
+            <button type="button" className={gs.runBtn} aria-label="Next run" title="Next run" aria-disabled={k >= shown - 1}
+              data-gen-run-next onClick={() => { if (k < shown - 1) step(1); }}><ChevronRight size={12} aria-hidden /></button>
+          </span>
+        )}
+      </div>
+      {item.prompt
+        ? <pre className={gs.prompt} data-gen-prompt tabIndex={0} aria-label={`Exact words of run ${k + 1}`}>{item.prompt}</pre>
+        : <div className={gs.note} data-gen-prompt-empty>No words — only the pictures below are sent.</div>}
       {sum.pictures.length > 0 && (
         <>
-          <div className={styles.dim}>Pictures sent{sum.runs > 1 ? ' (all runs)' : ''}:</div>
-          <ol className={styles.sent} data-gen-exact-pictures>
-            {sum.pictures.map((p, k) => (
+          <div className={gs.sentLabel}>Pictures sent{sum.runs > 1 ? ' (all runs)' : ''}</div>
+          <ol className={gs.sentPics} data-gen-exact-pictures>
+            {sum.pictures.map((p, i) => (
               <li key={`${p.src}-${p.role}`} data-gen-exact-picture={p.role}>
                 <img src={p.src} alt="" />
-                <span>{k + 1}. {p.label}<small className={styles.dim}> · {roleWord(p.role)}{sum.runs > 1 && p.runs < sum.runs ? ` · ${p.runs} of ${sum.runs} runs` : ''}</small></span>
+                <span><b>{i + 1}. {roleWord(p.role)}</b> · {p.label}{sum.runs > 1 && p.runs < sum.runs ? <small className={gs.dim}> · {p.runs} of {sum.runs} runs</small> : null}</span>
               </li>
             ))}
           </ol>
         </>
       )}
       {sum.docs.length > 0 && (
-        <div className={styles.dim} data-gen-exact-docs>Documents: {sum.docs.join(', ')}</div>
+        <div className={gs.note} data-gen-exact-docs>Documents: {sum.docs.join(', ')}</div>
       )}
-      <div className={styles.dim}>{sentTo} · ≈ {formatUsd(first.usd)} per run</div>
-    </details>
+      <div className={gs.note} data-gen-sent-to>{sentTo}</div>
+    </div>
   );
 };
+
+/** @deprecated R16 name — the R17 panel renders WhatWillBeSent (open section, no price). */
+export const RequestSummary = WhatWillBeSent;
 
 // ── role radios (every picture row) ─────────────────────────────────────────
 
@@ -186,6 +216,69 @@ const RoleRadios: React.FC<{ nodeId: string; edge: PipelineEdge; current: Pictur
   );
 };
 
+// ── input groups (R17 L8, pure) ──────────────────────────────────────────────
+
+export type InputGroupKey = 'text' | 'pictures' | 'sketch' | 'characters' | 'style' | 'layers' | 'earlier';
+
+export interface InputGroupDef { key: InputGroupKey; title: string; family: TypeFamily; line: string }
+
+/** The groups in panel order, each with its family look and the one plain line that says what it does. */
+export const INPUT_GROUPS: readonly InputGroupDef[] = [
+  { key: 'text', title: 'Text', family: 'text', line: 'Words sent with every picture: the wired Prompt (tags written out), documents and the Instruction.' },
+  { key: 'pictures', title: 'Pictures', family: 'picture', line: `Subject = ${PICTURE_ROLE_HINT.subject}. Reference = ${PICTURE_ROLE_HINT.reference}.` },
+  { key: 'sketch', title: 'Sketch', family: 'picture', line: `A sketch is ${PICTURE_ROLE_HINT.sketch}.` },
+  { key: 'characters', title: 'Characters', family: 'character', line: 'Who and where: each Character and Location adds its description to the words.' },
+  { key: 'style', title: 'Style', family: 'other', line: 'The look: the Style and Palette add their words to every run.' },
+  { key: 'layers', title: 'Layers', family: 'picture', line: 'Overlay layers of a wired picture travel with it; drawn notes become change regions.' },
+  { key: 'earlier', title: 'Earlier results', family: 'picture', line: 'Pictures an earlier Generate made, wired back in — used like any picture (Subject or Reference).' },
+];
+
+const GROUP_OF_PORT: Record<string, InputGroupKey> = {
+  prompt: 'text', documents: 'text',
+  pictures: 'pictures', annotated: 'pictures',
+  sketch: 'sketch',
+  characters: 'characters', location: 'characters',
+  style: 'style', palette: 'style',
+};
+
+type RunInput = RunInputs[number];
+export interface InputLayerLine { edgeId: string; source: string; layers: { name: string; kind: string }[] }
+export interface InputGroup extends InputGroupDef { rows: RunInput[]; layerLines?: InputLayerLine[] }
+
+/** Which group a wired input belongs to: an earlier Generate's output = Earlier results, else by port. */
+export function inputGroupOf(input: Pick<RunInput, 'port'> & { source: { type?: string } }): InputGroupKey {
+  if (input.source?.type === 'generate') return 'earlier';
+  return GROUP_OF_PORT[input.port] ?? 'text';
+}
+
+/**
+ * Pure: the non-empty groups for these inputs (in INPUT_GROUPS order, rows in port order). Text is always present
+ * (it holds the Instruction field). Layers = every picture row whose version carries overlay layers (what the plan
+ * sends with it: generatePlan `base.layers`).
+ */
+export function inputGroups(inputs: readonly RunInput[], portOrder: readonly string[] = []): InputGroup[] {
+  const rank = (port: string) => { const i = portOrder.indexOf(port); return i < 0 ? portOrder.length : i; };
+  const sorted = [...inputs].sort((a, b) => rank(a.port) - rank(b.port));
+  const out: InputGroup[] = [];
+  for (const def of INPUT_GROUPS) {
+    if (def.key === 'layers') {
+      const layerLines: InputLayerLine[] = [];
+      for (const i of sorted) {
+        if (!isPictureRolePort(i.port)) continue;
+        const layers = (i.variant?.layers ?? []).filter((l) => l && (l.visible !== false));
+        if (layers.length) layerLines.push({ edgeId: i.edge.id, source: i.source.title, layers: layers.map((l) => ({ name: l.name || l.kind, kind: l.kind })) });
+      }
+      if (layerLines.length) out.push({ ...def, rows: [], layerLines });
+      continue;
+    }
+    const rows = sorted.filter((i) => inputGroupOf(i) === def.key);
+    if (rows.length || def.key === 'text') out.push({ ...def, rows });
+  }
+  return out;
+}
+
+const LAYER_KIND_WORD: Record<string, string> = { mask: 'change region', image: 'picture', text: 'text', shape: 'shape', draw: 'drawing', adjustment: 'adjustment', group: 'group' };
+
 // ── input list ──────────────────────────────────────────────────────────────
 
 interface Props {
@@ -194,13 +287,18 @@ interface Props {
   plan: GeneratePlan;
   /** Shown under the Sketch row ("Follow the sketch" slider). */
   sketchField?: React.ReactNode;
+  /** R17 L8: the Instruction field, at the end of the Text group. */
+  textField?: React.ReactNode;
+  /** R17 L9: "up to 4 people · 10 objects" for the card's model (Pictures group). */
+  pictureLimit?: string;
 }
 
-export const GenerateInputList: React.FC<Props> = ({ node, inputs, plan, sketchField }) => {
+export const GenerateInputList: React.FC<Props> = ({ node, inputs, plan, sketchField, textField, pictureLimit }) => {
   const edges = usePipelineStore((st) => st.edges);
   const ports = nodeInputs(node);
   const portRank = (port: string) => { const i = ports.findIndex((p) => p.id === port); return i < 0 ? ports.length : i; };
   const byPort = [...inputs].sort((a, b) => portRank(a.port) - portRank(b.port));
+  const groups = inputGroups(inputs, ports.map((p) => p.id));
   const listId = `gen-inputs-${node.id}`;
   const annotated = inputs.find((i) => i.port === 'annotated');
   const regions = regionInstructions(annotated?.variant?.layers);
@@ -212,62 +310,82 @@ export const GenerateInputList: React.FC<Props> = ({ node, inputs, plan, sketchF
     if (next !== st.edges) usePipelineStore.setState({ edges: next });
   };
 
+  const row = (i: RunInput) => {
+    const port = ports.find((p) => p.id === i.port);
+    const pics = i.variants.filter((v) => v.image);
+    const v = i.variant;
+    const empty = plan.emptyInputs.includes(i.edge.id);
+    const samePort = byPort.filter((x) => x.port === i.port);
+    const pos = samePort.indexOf(i);
+    const text = sourceText(i);
+    const pictureRow = isPictureRolePort(i.port);
+    const role = pictureRow ? pictureRoleOf(i.edge, node, edges) : null;
+    return (
+      <li key={i.edge.id} className={`${gs.input} ${empty ? gs.inputEmpty : ''}`} data-gen-input={i.port} data-source={i.source.id} data-edge={i.edge.id}
+        style={{ ['--family-color' as string]: typeColor(port?.type) }}>
+        {v?.image && <div className={gs.inputThumb} data-gen-input-thumb><img src={v.image} alt="" /></div>}
+        <div className={gs.inputBody}>
+          <div className={`${gs.inputHead} ${styles.inputHeadRow}`}>
+            <span className={styles.portDot} data-family={familyOf(port?.type)} style={{ background: typeColor(port?.type) }} aria-hidden />
+            <b className={styles.portLabel}>{port?.label ?? i.port}</b> ·
+            <button type="button" className={`${styles.sourceBtn} ${styles.sourceBtnClip}`} data-gen-input-source
+              title={`${i.source.title} — select this card on the canvas`}
+              onClick={() => usePipelineStore.getState().select(i.source.id)}>{i.source.title}</button>
+            {pics.length > 1 ? <span className={gs.count}> · {pics.length} pictures</span> : null}
+            <span className={styles.inputActions}>
+              {port?.multi && samePort.length > 1 && (
+                <>
+                  <button type="button" className={styles.iconBtn} aria-disabled={pos === 0} data-gen-input-up
+                    aria-label={`Move ${i.source.title} up`} title="Send earlier" onClick={() => { if (pos > 0) move(i.edge.id, -1); }}><ArrowUp size={11} /></button>
+                  <button type="button" className={styles.iconBtn} aria-disabled={pos === samePort.length - 1} data-gen-input-down
+                    aria-label={`Move ${i.source.title} down`} title="Send later" onClick={() => { if (pos < samePort.length - 1) move(i.edge.id, 1); }}><ArrowDown size={11} /></button>
+                </>
+              )}
+              <button type="button" className={styles.iconBtn} data-gen-input-remove aria-label={`Remove ${i.source.title} from ${port?.label ?? i.port}`}
+                title="Remove this input (unwire)" onClick={() => usePipelineStore.getState().removeEdge(i.edge.id)}><X size={11} /></button>
+            </span>
+          </div>
+          {empty && <div className={gs.bad}>Wired but empty</div>}
+          {!empty && text && (
+            <div className={gs.inputText}><PromptText text={text} ownerId={i.source.id} /></div>
+          )}
+          {pictureRow && <RoleRadios nodeId={node.id} edge={i.edge} current={role} sourceTitle={i.source.title} />}
+          {pictureRow && role && <div className={gs.roleLine} data-gen-role-line>{PICTURE_ROLE_LABEL[role]}: {PICTURE_ROLE_HINT[role]}</div>}
+          {i.port === 'annotated' && regions.lines.length > 0 && (
+            <ol className={gs.regions} data-gen-regions>
+              {regions.lines.map((l) => <li key={l}>{l}</li>)}
+            </ol>
+          )}
+          {i.edge.id === lastSketch && sketchField}
+        </div>
+      </li>
+    );
+  };
+
   return (
-    <>
+    <div data-gen-inputs id={listId} aria-label={`Inputs of ${node.title}`} role="group">
       {inputs.length === 0 && <div className={gs.note}>Nothing wired yet: add a Prompt, pictures, a sketch or a document below — or just write an Instruction.</div>}
-      <ul className={gs.inputs} data-gen-inputs id={listId} aria-label={`Inputs of ${node.title}`}>
-        {byPort.map((i) => {
-          const port = ports.find((p) => p.id === i.port);
-          const pics = i.variants.filter((v) => v.image);
-          const v = i.variant;
-          const empty = plan.emptyInputs.includes(i.edge.id);
-          const samePort = byPort.filter((x) => x.port === i.port);
-          const pos = samePort.indexOf(i);
-          const text = sourceText(i);
-          const pictureRow = isPictureRolePort(i.port);
-          const role = pictureRow ? pictureRoleOf(i.edge, node, edges) : null;
-          return (
-            <li key={i.edge.id} className={`${gs.input} ${empty ? gs.inputEmpty : ''}`} data-gen-input={i.port} data-source={i.source.id} data-edge={i.edge.id}
-              style={{ ['--family-color' as string]: typeColor(port?.type) }}>
-              {v?.image && <div className={gs.inputThumb} data-gen-input-thumb><img src={v.image} alt="" /></div>}
-              <div className={gs.inputBody}>
-                <div className={`${gs.inputHead} ${styles.inputHeadRow}`}>
-                  <span className={styles.portDot} data-family={familyOf(port?.type)} style={{ background: typeColor(port?.type) }} aria-hidden />
-                  <b className={styles.portLabel}>{port?.label ?? i.port}</b> ·
-                  <button type="button" className={`${styles.sourceBtn} ${styles.sourceBtnClip}`} data-gen-input-source
-                    title={`${i.source.title} — select this card on the canvas`}
-                    onClick={() => usePipelineStore.getState().select(i.source.id)}>{i.source.title}</button>
-                  {pics.length > 1 ? <span className={gs.count}> · {pics.length} pictures</span> : null}
-                  <span className={styles.inputActions}>
-                    {port?.multi && samePort.length > 1 && (
-                      <>
-                        <button type="button" className={styles.iconBtn} aria-disabled={pos === 0} data-gen-input-up
-                          aria-label={`Move ${i.source.title} up`} title="Send earlier" onClick={() => { if (pos > 0) move(i.edge.id, -1); }}><ArrowUp size={11} /></button>
-                        <button type="button" className={styles.iconBtn} aria-disabled={pos === samePort.length - 1} data-gen-input-down
-                          aria-label={`Move ${i.source.title} down`} title="Send later" onClick={() => { if (pos < samePort.length - 1) move(i.edge.id, 1); }}><ArrowDown size={11} /></button>
-                      </>
-                    )}
-                    <button type="button" className={styles.iconBtn} data-gen-input-remove aria-label={`Remove ${i.source.title} from ${port?.label ?? i.port}`}
-                      title="Remove this input (unwire)" onClick={() => usePipelineStore.getState().removeEdge(i.edge.id)}><X size={11} /></button>
-                  </span>
-                </div>
-                {empty && <div className={gs.bad}>Wired but empty</div>}
-                {!empty && text && (
-                  <div className={gs.inputText}><PromptText text={text} ownerId={i.source.id} /></div>
-                )}
-                {pictureRow && <RoleRadios nodeId={node.id} edge={i.edge} current={role} sourceTitle={i.source.title} />}
-                {i.port === 'annotated' && regions.lines.length > 0 && (
-                  <ol className={gs.regions} data-gen-regions>
-                    {regions.lines.map((l) => <li key={l}>{l}</li>)}
-                  </ol>
-                )}
-                {i.edge.id === lastSketch && sketchField}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </>
+      {groups.map((g) => (
+        <section key={g.key} className={gs.group} data-gen-input-group={g.key} data-family={g.family}
+          style={{ ['--family-color' as string]: FAMILY_COLORS[g.family] }} aria-labelledby={`${listId}-${g.key}`}>
+          <div className={gs.groupHead}>
+            <span className={gs.groupDot} aria-hidden>{g.key === 'layers' ? <Layers size={10} /> : null}</span>
+            <b id={`${listId}-${g.key}`}>{g.title}</b>
+            {g.rows.length > 0 && <small className={gs.dim}> · {g.rows.length}</small>}
+          </div>
+          <div className={gs.groupLine} data-gen-group-line>{g.line}{g.key === 'pictures' && pictureLimit ? ` ${pictureLimit}.` : ''}</div>
+          {g.rows.length > 0 && <ul className={gs.inputs}>{g.rows.map(row)}</ul>}
+          {g.layerLines && (
+            <ul className={gs.layerList} data-gen-layers>
+              {g.layerLines.map((l) => (
+                <li key={l.edgeId}><b>{l.source}</b>: {l.layers.map((x) => `${x.name} (${LAYER_KIND_WORD[x.kind] ?? x.kind})`).join(', ')}</li>
+              ))}
+            </ul>
+          )}
+          {g.key === 'text' && textField}
+        </section>
+      ))}
+    </div>
   );
 };
 

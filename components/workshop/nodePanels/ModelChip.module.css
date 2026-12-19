@@ -1,0 +1,102 @@
+/* R17 lane MODEL — model chip (card face word + panel top) and its menu (portaled, opaque).
+   Text ≥ 11 px at 100 %, every colour ≥ 4.5:1 on its surface; targets ≥ 24 px; greyed rows stay readable (no opacity). */
+
+/* Card: reads like the other face words ("with ‹Nano Banana 3›"), plus a chevron that says "menu". */
+.chipCard {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 0 3px 0 4px;
+  border: none;
+  border-bottom: 1px dotted rgba(230, 230, 242, 0.55);
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #f1f1fa;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  vertical-align: baseline;
+  pointer-events: auto;
+}
+.chipCard:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.chipCard:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+/* Panel: the workshop chip look. */
+.chipPanel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 3px 8px 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgb(34, 34, 40);
+  color: #ececf4;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.chipPanel:hover { border-color: rgba(255, 255, 255, 0.32); color: #fff; }
+.chipPanel:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.chipOpen { border-color: rgba(255, 255, 255, 0.4); background: rgba(255, 255, 255, 0.1); }
+.chipName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chev { flex: 0 0 auto; color: #b3b3c9; }
+
+/* Menu (portal on <body>, position: fixed — style carries left/top|bottom/width/maxHeight). */
+.menu {
+  position: fixed;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid #4a4a62;
+  border-radius: 9px;
+  background: rgb(34, 34, 40);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: #ececf4;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+}
+.note { flex: 0 0 auto; padding: 3px 6px 6px; font-size: 11px; color: #b3b3c9; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 2px; }
+
+.row {
+  /* never shrink: a short window scrolls the menu instead of squeezing rows over each other */
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row:hover, .row:focus-visible { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.14); outline: none; }
+.row:focus-visible { box-shadow: 0 0 0 2px #00d4aa; }
+.rowOn { background: rgba(0, 212, 170, 0.12); border-color: rgba(0, 212, 170, 0.45); }
+.rowOn:hover, .rowOn:focus-visible { background: rgba(0, 212, 170, 0.18); }
+/* Greyed = cannot be picked; still ≥ 4.5:1 (#a3a3b8 on rgb(34,34,40) ≈ 6.9:1). */
+.rowOff { cursor: default; color: #a3a3b8; }
+.rowOff .rowName { color: #c2c2d4; font-weight: 500; }
+
+.rowHead { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.check { flex: 0 0 12px; display: inline-flex; align-self: center; color: #00d4aa; }
+.rowName { font-weight: 600; color: #f4f4fb; white-space: nowrap; }
+.key { font-size: 11px; color: #7fe3c6; white-space: nowrap; }
+.keyOff { color: #f0b37e; }
+.price { margin-left: auto; padding-left: 8px; font-size: 11px; color: #e6e6f2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rowLine { padding-left: 18px; font-size: 11px; color: #b3b3c9; }
+.reason { padding-left: 18px; font-size: 11px; color: #f0b37e; }

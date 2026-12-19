@@ -125,7 +125,7 @@ describe('deriveRunState', () => {
 });
 
 describe('runButtonView', () => {
-  const model = cardModel(mk('generate', 'g'));
+  const model = cardModel(mk('generate', 'g', { params: { model: 'nb2' } })); // R17 OPTIONS (GX-9/L6): new cards are NB3; this pins an NB2 card
   it('labels and actions per state', () => {
     expect(runButtonView('idle', { quickRun: false })).toMatchObject({ label: 'Open', action: 'open' });
     expect(runButtonView('needs-setup', { quickRun: true, blocker: 'Wire a prompt' })).toMatchObject({ label: 'Set up', action: 'open', tone: 'warn', title: 'Set up first: Wire a prompt' });
@@ -144,7 +144,7 @@ describe('runButtonView', () => {
 
 describe('cardModel / provider', () => {
   it('Generate follows mode + model; providers carry the Google colour', () => {
-    const nb2 = cardModel(mk('generate', 'g'))!;
+    const nb2 = cardModel(mk('generate', 'g', { params: { model: 'nb2' } }))!;
     expect(nb2).toMatchObject({ apiModel: GENERATE_MODELS.nb2.apiModel, short: 'Nano Banana 2', provider: { id: 'google', color: '#4285F4' } });
     expect(cardModel(mk('generate', 'g', { params: { model: 'nb3' } }))!.short).toBe('Nano Banana 3');
     expect(cardModel(mk('generate', 'g', { params: { mode: 'text' } }))!.short).toBe('Gemini 3.8 Flash');
@@ -158,9 +158,10 @@ describe('cardModel / provider', () => {
     expect(modelShortName('x-1')).toBe('x-1');
   });
   it('alternatives = options whose model was not tried', () => {
-    expect(modelAlternatives({ tried: [GENERATE_MODELS.nb2.apiModel] }, 'nb2').map((a) => a.id)).toEqual(['nb3']);
-    expect(modelAlternatives({ tried: UNAVAILABLE.tried }, 'nb2')).toEqual([]);
-    expect(modelAlternatives(undefined, 'nb3').map((a) => a.id)).toEqual(['nb2']);
+    // R17 OPTIONS (GX-9/L6): every documented Google image model is an option (NB 2.1, Lite, Pro, 2.5 joined).
+    expect(modelAlternatives({ tried: [GENERATE_MODELS.nb2.apiModel] }, 'nb2').map((a) => a.id)).toEqual(['nb3', 'nb21', 'lite', 'pro', 'nb25']);
+    expect(modelAlternatives({ tried: UNAVAILABLE.tried }, 'nb2').map((a) => a.id)).toEqual(['nb21', 'lite', 'pro', 'nb25']);
+    expect(modelAlternatives(undefined, 'nb3').map((a) => a.id)).toEqual(['nb21', 'nb2', 'lite', 'pro', 'nb25']);
   });
 });
 

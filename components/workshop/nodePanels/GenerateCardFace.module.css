@@ -81,13 +81,83 @@
 .question { color: #c9c9db; border-bottom-style: dashed; }
 .batch { color: #d9d9e8; }
 
-.failed {
-  color: #fca5a5;
+/* R17 L10: a failed run = one plain sentence (warm, not alarm red) + its fix buttons; the raw API text only under Details. */
+.failed { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+.failedText {
+  margin: 0;
+  color: #fcd0d0;
+  font-weight: 500;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.fixes { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.fix,
+.detailsBtn {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fix { border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.07); color: #f1f1fa; }
+.fix:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.detailsBtn { border: none; background: transparent; color: #c4c4d6; text-decoration: underline dotted; }
+.detailsBtn:hover { color: #fff; }
+.fix:focus-visible,
+.detailsBtn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.details {
+  margin: 0;
+  max-height: 46px;
+  overflow: auto;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #0c0b16;
+  color: #d6d6e6;
+  font: 11px/1.3 Menlo, ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* R17 L2: the model chip sits in the sentence like a word (ModelChip's card look); keep it shrinkable. */
+.chip { max-width: 100%; min-width: 0; }
+
+/* R17 L5: the exact words of run 1 — two lines, then the panel's "What will be sent" has the rest. */
+.promptLine { margin: 0; display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.prompt {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 3px 4px;
+  border: none;
+  border-left: 2px solid rgba(230, 230, 242, 0.3);
+  border-radius: 0 4px 4px 0;
+  background: rgba(255, 255, 255, 0.03);
+  color: #dcdcea;
+  font: inherit;
+  font-style: italic;
+  text-align: left;
+  cursor: pointer;
+}
+.prompt:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.prompt:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.quote { flex: none; margin-top: 2px; color: #b3b3c9; }
+.promptText {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.more { flex: none; color: #c4c4d6; padding-top: 4px; white-space: nowrap; }
 
 .output { flex-wrap: nowrap; align-items: flex-start; }
 .arrow { flex-shrink: 0; color: #b3b3c9; margin-top: 6px; }

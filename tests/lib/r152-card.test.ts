@@ -102,12 +102,15 @@ describe('SP-2 · fit toggle', () => {
     expect(isCardFitted(S().nodes.find((n) => n.id === id))).toBe(false);
   });
 
-  it('card: one icon button per header, no "Expand to fit content" button, resize clears the memory', () => {
+  // R17 L3 reverses SP-2/E5 on the card: the header icon FOLDS the card (fit moved to the corner double-click + the
+  // inspector's Fit, which keep this memory/"Back" logic). The old gate pinned `<FitIconButton` ×2 / data-card-fit /
+  // aria-pressed; it now pins the fold icon in the same two headers.
+  it('card: one FOLD icon per header (R17 L3), no "Expand to fit content" button, resize clears the fit memory', () => {
     expect(CARD).not.toMatch(/Expand to fit content/);
-    expect((CARD.match(/<FitIconButton /g) ?? []).length).toBe(2); // Prompt header + every other card
-    expect(CARD).toMatch(/data-card-fit=\{fitted \? 'fitted' : 'free'\}/);
-    expect(CARD).toMatch(/aria-pressed=\{view\.pressed\}/);
-    expect(CARD).toMatch(/aria-disabled=\{view\.disabled \? 'true' : undefined\}/);
+    expect((CARD.match(/<FoldIconButton /g) ?? []).length).toBe(2); // Prompt header + every other card
+    expect(CARD).not.toMatch(/<FitIconButton /);
+    expect(CARD).toMatch(/data-card-fold=\{cardFolded \? 'folded' : 'open'\}/);
+    expect(CARD).toMatch(/aria-expanded=\{!cardFolded\}/);
     expect(CARD).toMatch(/clearFitMemory\(node\.id\)/);
   });
 });

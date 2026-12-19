@@ -2,7 +2,8 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { TopBar } from './TopBar';
 import { ExplorerPanel } from './ExplorerPanel';
 import { WorkshopFlow } from '../workshop/WorkshopFlow';
-import { SettingsModal } from './SettingsModal';
+import { SettingsModal, type SettingsTab } from './SettingsModal';
+import { OPEN_EXPLORER_EVENT, OPEN_SETTINGS_EVENT } from './shellEvents';
 import { PanelErrorBoundary } from '../ui/PanelErrorBoundary';
 import { useLogStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
@@ -147,6 +148,23 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  // R17 (FACE P2 / PANEL PP2): cards open Settings on a given tab (`ars:open-settings` {tab}) and the Explorer
+  // (`ars:open-explorer`) through window events — no synthetic ⌘, keydown, no click on the rail by its title.
+  useEffect(() => {
+    const openSettings = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: SettingsTab }>).detail?.tab;
+      if (tab) setSettingsInitialTab(tab);
+      setSettingsOpen(true);
+    };
+    const openExplorer = () => setLayout((prev) => (prev.explorer.visible ? prev : { ...prev, explorer: { ...prev.explorer, visible: true } }));
+    window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
+    window.addEventListener(OPEN_EXPLORER_EVENT, openExplorer);
+    return () => {
+      window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings);
+      window.removeEventListener(OPEN_EXPLORER_EVENT, openExplorer);
+    };
+  }, []);
+
   // Explorer resize
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
@@ -227,7 +245,7 @@ export const AppShell: React.FC = () => {
         </div>
       </div>
 
-      <SettingsModal isOpen={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} defaultTab={settingsInitialTab as 'publishing' | undefined} />
+      <SettingsModal isOpen={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} defaultTab={settingsInitialTab as SettingsTab | undefined} />
 
       {/* First-run onboarding overlay — Design.md §22 */}
       {onboardingStep > 0 && (

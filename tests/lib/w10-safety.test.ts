@@ -210,6 +210,7 @@ function twoGenerates(): [string, string] {
   const a = st.addNode('generate')!.id;
   const b = usePipelineStore.getState().addNode('generate')!.id;
   for (const [id, what] of [[a, 'a red kite'], [b, 'a blue boat']] as const) {
+    usePipelineStore.getState().setParam(id, 'model', 'nb2'); // R17 OPTIONS (GX-9/L6): new cards default to NB3; these prices are NB2's
     usePipelineStore.getState().setParam(id, 'instruction', what);
     usePipelineStore.getState().setParam(id, 'variantCount', 6);
     usePipelineStore.getState().setParam(id, 'imageSize', '2K');

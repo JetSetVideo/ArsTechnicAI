@@ -49,11 +49,12 @@ describe('requestSummary (GN-7: covers EVERY connected asset, all runs)', () => 
     expect(sum.pictures.find((p) => p.src === 'ref.webp')!.runs).toBe(3);
     expect(sum.pictures.find((p) => p.src === 'a.webp')!.runs).toBe(1);
     expect(sum.docs).toEqual(['brief.pdf']);
-    expect(sum.title).toBe('Show exact prompt + 5 pictures + 1 document');
+    // R17 GX-5: the section is open by default — the count line drops "Show exact prompt".
+    expect(sum.title).toBe('words + 5 pictures + 1 document');
   });
   it('words-only request', () => {
     const sum = requestSummary({ counts: { runs: 1 }, items: [{ pictures: [], docs: [] }] } as never);
-    expect(sum.title).toBe('Show exact prompt');
+    expect(sum.title).toBe('words');
   });
   it('role words are the user words (legacy style/location read as Reference)', () => {
     expect(roleWord('notes')).toBe('Picture + notes');
@@ -119,10 +120,12 @@ describe('panel source gates (H3/H4/H5, GN-7 order, A11Y-02/11)', () => {
     expect(panel).toMatch(/Card: GenerateCardFace/);
     expect(panel).not.toMatch(/registerCardNote\('generate'/);
   });
-  it('order: output line → Make → request summary → status → Inputs → Picture (model, shape, size, how many, Save to) → Save', () => {
+  // R17 L8 replaced the GN-7 order (output line → Make → summary → Inputs → Picture → Save): Make + model chip on top,
+  // then What will be sent · Inputs · Model & picture · Output · Results (pinned in tests/lib/r17-panel.test.ts).
+  it('order (R17 L8): Make → model chip → What will be sent → Inputs → Model & picture → Output (format, name, Save to) → Results', () => {
     const at = (needle: string) => { const i = panel.indexOf(needle, panel.indexOf('return (\n    <div ref={rootRef}')); expect(i, needle).toBeGreaterThan(0); return i; };
-    const order = ['data-gen-out ', 'aria-label="Make"', '<RequestSummary', 'data-gen-status="running"', 'title="Inputs"',
-      'id="model"', 'id="aspectRatio"', 'id="imageSize"', 'id="variantCount"', 'id="saveTo"', 'title="Save"', 'id="nameTemplate"'];
+    const order = ['aria-label="Make"', '<ModelChip', 'k="sent"', 'k="inputs"', 'k="model"', 'id="aspectRatio"', 'id="imageSize"',
+      'id="variantCount"', 'k="output"', 'data-gen-out ', 'id="format"', 'id="nameTemplate"', 'id="saveTo"', 'k="results"'];
     const pos = order.map(at);
     expect([...pos].sort((a, b) => a - b)).toEqual(pos);
   });

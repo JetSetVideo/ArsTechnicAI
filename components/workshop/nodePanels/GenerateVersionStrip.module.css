@@ -1,0 +1,130 @@
+/* R17 lane FACE (GX-7) — the Generate card's results strip. Face surface rgb(19,17,33); text ≥ 11 px, colours ≥ 4.5:1,
+   targets ≥ 24 px tall. Sits ABOVE the shared version scrubber (z 3) like the face band (z 4). */
+
+.strip {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 7px 5px;
+  background: rgb(19, 17, 33);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  pointer-events: auto;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #e6e6f2;
+}
+
+.thumbs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding-bottom: 1px;
+}
+
+.thumb {
+  flex: none;
+  width: 36px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background: #0c0b16;
+  color: #b3b3c9;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb:hover { border-color: rgba(255, 255, 255, 0.45); }
+.thumb[aria-pressed='true'] { border: 2px solid var(--stage-color, #a855f7); }
+.thumb:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.info {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  color: #c4c4d6;
+}
+.where { color: #c4c4d6; font-weight: 400; }
+.meta { overflow-wrap: anywhere; }
+.name {
+  color: #e6e6f2;
+  font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reveal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e6e6f2;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.reveal:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.reveal:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+
+.switch {
+  flex: none;
+  display: inline-flex;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.switch button {
+  min-height: 24px;
+  border: 0;
+  padding: 0 8px;
+  font: inherit;
+  font-weight: 600;
+  color: #c4c4d6;
+  background: transparent;
+  cursor: pointer;
+}
+.switch button[aria-pressed='true'] {
+  color: #fff;
+  background: color-mix(in srgb, var(--stage-color, #a855f7) 60%, transparent);
+}
+.switch button:focus-visible { outline: 2px solid #38bdf8; outline-offset: -2px; }
+
+.note { margin: 0; color: #d9d9e8; }
+
+/* R17 integrate (OPTIONS P4): Google's search suggestions under a grounded picture (sandboxed frame). */
+.suggestions {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: #fff;
+}

@@ -104,11 +104,13 @@ describe('F5 · the fit icon state is measured', () => {
     });
   });
 
-  it('card: icon re-measures on hover/focus, ignores ⇧/⌘ presses (pick) and the 2nd click of a double-click', () => {
+  // R17 L3: the icon is the FOLD toggle now (no measuring on hover — there is nothing to measure); it keeps the
+  // ⇧/⌘ = pick and 2nd-click guards, and the ⇧-pick drag guard exempts `[data-card-fold]` (was `[data-card-fit]`).
+  // The fit itself (corner double-click / inspector Fit) keeps "a fit that changes nothing writes nothing".
+  it('card: fold icon ignores ⇧/⌘ presses (pick) and the 2nd click of a double-click; fit writes only on change', () => {
     expect(CARD).toMatch(/onPointerDown=\{\(e\) => \{ if \(!e\.shiftKey && !e\.metaKey\) e\.stopPropagation\(\); \}\}/);
-    expect(CARD).toMatch(/if \(view\.disabled \|\| e\.shiftKey \|\| e\.metaKey \|\| e\.detail >= 2\) return;/);
-    expect(CARD).toMatch(/onPointerEnter=\{onMeasure\}/);
-    expect(CARD).toMatch(/button, select, a'\) && !target\.closest\('\[data-card-fit\]'\)\) return;/);
+    expect(CARD).toMatch(/if \(e\.shiftKey \|\| e\.metaKey \|\| e\.detail >= 2\) return;\s+usePipelineStore\.getState\(\)\.toggleCardFold\(nodeId\)/);
+    expect(CARD).toMatch(/button, select, a'\) && !target\.closest\('\[data-card-fold\]'\)\) return;/);
     // a fit that changes nothing writes nothing
     expect(CARD).toMatch(/if \(!plan \|\| !fitChangesSomething\(size, \{ w: plan\.rect\.width, h: plan\.rect\.height \}, plan\.moves\)\)/);
     expect(CARD).toMatch(/markFitted\(node\.id, before, plan\.moves\.map/);

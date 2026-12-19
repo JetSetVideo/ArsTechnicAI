@@ -1,17 +1,20 @@
 // R16 lane CARD (GN-4, H3): the Generate card face as a runnable sentence — PURE (no React, no store) so vitest pins
 // it. The face component (GenerateCardFace.tsx) draws these words; each word names the inspector field it opens.
 //
-//   Make ‹2 pictures› ‹16:9› ‹2K›            (image)      Write ‹a description› as ‹plain text›   (text)
+//   Make ‹2 pictures› ‹16:9› ‹2K› with ‹Nano Banana 3›   (image; R17 L2: the model word is the ModelChip)      Write ‹a description› as ‹plain text›   (text)
 //   ‹what to make? — wire a Prompt or a picture›          (S4: an empty slot is a question, neutral grey — never red)
 //   → ‹Library · Paris_Generate_1.webp›                   (GN-6 / H9, outputLine)
 //
-// Status · model · price live in the header subtitle (H3, NoRunSubtitle); the face never repeats the price.
+//   “A Renault 1910 car in the street of Paris…”  +2 more prompts   (R17 L5: the exact words of run 1, 2 lines)
+//
+// Status · model live in the header subtitle (R17 L1: never a price on the card).
 import { outputLine, type OutputLine, type OutputLinePlan } from '@/lib/files/outputName';
+import { MODEL_OPTIONS } from '@/lib/pipeline/generateModels';
 
 /** Inspector fields a face word opens (= `data-gen-param` ids in GeneratePanel, plus the inputs list). */
 export type GenerateFaceField =
   | 'variantCount' | 'aspectRatio' | 'imageSize' | 'model' | 'textModel' | 'textPreset' | 'textFormat'
-  | 'nameTemplate' | 'saveTo' | 'inputs';
+  | 'nameTemplate' | 'saveTo' | 'inputs' | 'prompt';
 
 export interface FaceWord {
   /** Plain words between chips ("Make", "as"). */
@@ -32,7 +35,7 @@ export interface FacePlan extends OutputLinePlan {
   blockerShort?: string | string[];
   counts: { sets: number; lists: number; count: number; runs: number };
   formula: string;
-  items: (NonNullable<OutputLinePlan['items']>[number] & { pictures?: unknown[] })[];
+  items: (NonNullable<OutputLinePlan['items']>[number] & { pictures?: unknown[]; prompt?: string })[];
 }
 
 const TEXT_TASK: Record<string, string> = {
@@ -53,17 +56,100 @@ export function faceSentence(plan: FacePlan, params: Record<string, unknown>): F
     return [
       { lead: 'Write', text: count > 1 ? `${count} × ${task}` : task, field: 'textPreset', dim: !params.textPreset, label: `Task: ${task}${count > 1 ? `, ${count} each` : ''} — change it` },
       { lead: 'as', text: json ? 'JSON fields' : 'plain text', field: 'textFormat', dim: !params.textFormat, label: `Output: ${json ? 'JSON fields' : 'plain text'} — change it` },
+      { lead: 'with', text: faceModelName(plan, params), field: 'textModel', dim: !params.textModel, label: `Model: ${faceModelName(plan, params)} — change it` },
     ];
   }
   const ratio = str(params.aspectRatio) || 'source';
   const hasPicture = (plan.items ?? []).some((it) => (it.pictures?.length ?? 0) > 0);
   const shape = ratio === 'source' ? (hasPicture ? 'shape of the picture' : 'square') : ratio;
   const size = str(params.imageSize) || '1K';
+  const model = faceModelName(plan, params);
   return [
     { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many each: ${count} — change it` },
     { text: shape, field: 'aspectRatio', dim: ratio === 'source', label: `Shape: ${ratio === 'source' ? `same as the picture (${shape} now)` : shape} — change it` },
     { text: size, field: 'imageSize', dim: !params.imageSize, label: `Size: ${size} — change it` },
+    // R17 L2: the 4th word = the model (the face draws it as the ModelChip; the menu says what each model does).
+    { lead: 'with', text: model, field: 'model', dim: !params.model, label: `Model: ${model} — change it` },
   ];
+}
+
+/** "Nano Banana 3" — the plan's model label without its description, else the stored model's short name. */
+export function faceModelName(plan: Pick<FacePlan, 'modelLabel'> & { mode?: FacePlan['mode'] }, params: Record<string, unknown>): string {
+  const fromPlan = str(plan.modelLabel).split(' · ')[0].trim();
+  if (fromPlan) return fromPlan;
+  if (plan.mode === 'text') return str(params.textModel) || 'the text model';
+  const id = str(params.model) as keyof typeof MODEL_OPTIONS;
+  return MODEL_OPTIONS[id]?.short ?? MODEL_OPTIONS.nb2.short;
+}
+
+// ── R17 L5 / GX-5: the exact prompt on the card ───────────────────────────────────────────────────────────
+
+export interface FacePrompt {
+  /** First ~140 characters of run 1's exact words, cut at a word, "…" when cut. Line breaks become " · ". */
+  head: string;
+  /** Run 1's full words (what the panel's "What will be sent" shows first). */
+  full: string;
+  /** Distinct prompts in the batch (lists → several); the face says "+N more prompts". */
+  runs: number;
+}
+
+/** Characters kept for the card's 2-line prompt head (≈ 2 lines at 384 px; the CSS clamps anyway). */
+export const PROMPT_HEAD_CHARS = 140;
+
+/** Cut `text` at a word boundary ≤ max, adding "…" when cut. Pure. */
+export function promptHead(text: string, max = PROMPT_HEAD_CHARS): string {
+  const flat = text.replace(/\s*\n+\s*/g, ' · ').replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max + 1);
+  const at = cut.lastIndexOf(' ');
+  return `${(at > max * 0.6 ? cut.slice(0, at) : flat.slice(0, max)).replace(/[\s·,;:]+$/, '')}…`;
+}
+
+/** The words run 1 sends (exact: expanded tags + wired text), or null when nothing will be sent yet. */
+export function facePrompt(plan: Pick<FacePlan, 'items' | 'blockers'>): FacePrompt | null {
+  const items = plan.items ?? [];
+  const full = str(items[0]?.prompt);
+  if (!full.trim()) return null;
+  const runs = new Set(items.map((it) => str(it.prompt))).size;
+  return { head: promptHead(full), full, runs };
+}
+
+// ── R17 L10 / GX-10: a failed run = one plain sentence + the fixes; raw text only under "Details" ─────────
+
+export interface FaceFailure {
+  kind: 'model' | 'key' | 'quota' | 'other';
+  /** One plain sentence. */
+  text: string;
+  /** Fixes, in order (the card shows them as buttons). */
+  fixes: { id: 'switch' | 'models' | 'key' | 'retry'; label: string; model?: string }[];
+  /** The raw message (Details). */
+  details: string;
+}
+
+const KEY_RE = /api[_ ]?key|unauthori[sz]ed|permission[_ ]denied|\b40[13]\b|invalid key|key (?:is )?not valid/i;
+const QUOTA_RE = /quota|rate[- ]?limit|resource[_ ]exhausted|\b429\b|too many requests/i;
+
+/**
+ * The card's failure line (pure). `modelFailed` = the card's CURRENT model is out of reach (runState `modelBlocked`);
+ * `alternative` = the first untried model the key serves (runState `untriedAlternatives`).
+ */
+export function faceFailure(error: string, ctx: { modelFailed?: boolean; model?: string; alternative?: { id: string; short: string } } = {}): FaceFailure {
+  const details = error.trim();
+  const model = ctx.model || 'This model';
+  if (ctx.modelFailed) {
+    const fixes: FaceFailure['fixes'] = ctx.alternative
+      ? [{ id: 'switch', label: `Use ${ctx.alternative.short}`, model: ctx.alternative.id }]
+      : [{ id: 'models', label: 'Choose another model' }];
+    fixes.push({ id: 'key', label: 'Check the key' });
+    return { kind: 'model', text: `${model} is not available to your key.`, fixes, details };
+  }
+  if (KEY_RE.test(details)) {
+    return { kind: 'key', text: 'Google refused the key.', fixes: [{ id: 'key', label: 'Check the key' }], details };
+  }
+  if (QUOTA_RE.test(details)) {
+    return { kind: 'quota', text: 'Google says the key is over its limit for now. Wait a minute, then run again.', fixes: [{ id: 'key', label: 'Check the key' }], details };
+  }
+  return { kind: 'other', text: 'The last run failed. Nothing was saved for it.', fixes: [{ id: 'retry', label: 'What happened' }], details };
 }
 
 export interface FaceStatus {
@@ -110,10 +196,12 @@ export interface FaceModel {
   words: FaceWord[];
   status: FaceStatus | null;
   output: OutputLine;
+  /** R17 L5: run 1's exact words (null = nothing to send yet). */
+  prompt?: FacePrompt | null;
 }
 
 export function faceModel(plan: FacePlan, params: Record<string, unknown>, waitsFor: readonly string[] = []): FaceModel {
-  return { words: faceSentence(plan, params), status: faceStatus(plan, waitsFor), output: outputLine(plan, params) };
+  return { words: faceSentence(plan, params), status: faceStatus(plan, waitsFor), output: outputLine(plan, params), prompt: facePrompt(plan) };
 }
 
 // ── Word → field request (PANEL listens; DOM fallback in the face) ─────────────────────────────────────────
@@ -137,6 +225,8 @@ export const currentGenerateField = (): FieldRequest | null => fieldRequest;
 export function fieldSelector(field: GenerateFaceField): string {
   if (field === 'inputs') return '[data-gen-inputs], [data-gen-add-input], [data-gen-blocker]';
   if (field === 'nameTemplate') return '[data-gen-param="nameTemplate"], [data-gen-names]';
+  // R17 L5: the panel's "What will be sent" section (PANEL keeps `data-gen-exact` / `data-gen-prompt`).
+  if (field === 'prompt') return '[data-gen-param="prompt"], [data-gen-exact], [data-gen-prompt]';
   return `[data-gen-param="${field}"]`;
 }
 

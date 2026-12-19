@@ -102,6 +102,8 @@ export function acceptWritten(nodeId: string, result: { text: string; model?: st
 
 // ── Snippets (this browser) ───────────────────────────────────────────────────
 const SNIPPETS_KEY = 'ars-prompt-snippets';
+/** R17 LOOK (L10): why the snippet Save button does nothing yet (it stays readable, aria-disabled, with this title). */
+export const SAVE_SNIPPET_EMPTY = 'Write the prompt first — an empty prompt cannot be saved as a snippet';
 interface Snippet { name: string; text: string }
 function loadSnippets(): Snippet[] {
   try {
@@ -294,14 +296,18 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
             {snippets.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
           </select>
           {naming === null ? (
-            <button type="button" className={wf.tbtn} disabled={!payload.text.trim()} onClick={() => setNaming('')} title="Save this prompt as a snippet (this browser)">
+            <button type="button" className={`${wf.tbtn} ${styles.softOff}`} data-snippet-save
+              aria-disabled={!payload.text.trim() || undefined}
+              onClick={() => { if (payload.text.trim()) setNaming(''); }}
+              title={payload.text.trim() ? 'Save this prompt as a snippet (this browser)' : SAVE_SNIPPET_EMPTY}>
               <BookmarkPlus size={13} aria-hidden /> Save
             </button>
           ) : (
             <span className={styles.row}>
               <input className={`${wf.input} ${styles.snippetName}`} autoFocus placeholder="Snippet name" value={naming} aria-label="Snippet name"
                 onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveSnippet(); if (e.key === 'Escape') setNaming(null); }} />
-              <button type="button" className={wf.tbtn} onClick={saveSnippet} disabled={!naming.trim()} aria-label="Save snippet"><Check size={13} /></button>
+              <button type="button" className={`${wf.tbtn} ${styles.softOff}`} onClick={saveSnippet} aria-disabled={!naming.trim() || undefined}
+                aria-label="Save snippet" title={naming.trim() ? 'Save snippet' : 'Type a name for the snippet first'}><Check size={13} aria-hidden /></button>
             </span>
           )}
         </div>
@@ -312,7 +318,9 @@ export function PromptPanel({ node, apiKey }: NodePanelProps) {
 
       <section className={`${styles.block} ${styles.aiBlock}`} aria-label="Improve with AI">
         {!aiOpen ? (
-          <button type="button" className={wf.tbtn} data-improve-open disabled={!payload.text.trim()} onClick={() => setAiOpen(true)}>
+          <button type="button" className={`${wf.tbtn} ${styles.softOff}`} data-improve-open aria-disabled={!payload.text.trim() || undefined}
+            onClick={() => { if (payload.text.trim()) setAiOpen(true); }}
+            title={payload.text.trim() ? 'Ask the text model to improve these words' : 'Write the prompt first — there is nothing to improve yet'}>
             <Sparkles size={13} aria-hidden /> Improve with AI…
           </button>
         ) : (

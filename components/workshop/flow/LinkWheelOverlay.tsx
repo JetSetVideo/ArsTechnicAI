@@ -5,6 +5,7 @@ import { PIPELINE_NODE_DEFS, STAGE_ORDER, STAGES, type LinkCandidate } from '@/l
 import { DELETE_WIRE_LABEL } from '@/lib/pipeline/wireGesture';
 import { MY_WORKFLOWS_SLICE, groupWheelOptions, wheelPlacement, workflowWheelSlice, type WheelSlice } from '@/lib/pipeline/wheelSlices';
 import { useCustomWorkflowStore } from '@/stores/customWorkflowStore';
+import { NEUTRAL_UI, typeFamilyColor } from '@/lib/pipeline/typeFamily';
 import type { PipelineStageId } from '@/types/pipeline';
 import { ChoiceWheel } from '../ChoiceWheel';
 import styles from '../WorkshopFlow.module.css';
@@ -12,7 +13,20 @@ import wireStyles from './WireGesture.module.css';
 import type { LinkWheelState } from './useWireDrag';
 import { filmDockTop } from './useViewGlide';
 
-/** One slice per stage; a crowded slice folds its node families (Banana 3, Light & camera) into drill rows. */
+/**
+ * R17 LOOK (L10): the colour of stage chrome — lanes, group plates, link-wheel slices. Neutral grey (a stage is only a
+ * name, R16 K9) unless the user picked a colour for that stage in Settings ▸ Appearance (`stageLaneColors`).
+ */
+export function laneColorOf(stage: PipelineStageId, userColors?: Record<string, string> | null): string {
+  const picked = userColors?.[stage];
+  return typeof picked === 'string' && picked.trim() ? picked : NEUTRAL_UI.lane;
+}
+
+/**
+ * One slice per stage; a crowded slice folds its node families (Banana 3, Light & camera) into drill rows.
+ * R17 LOOK: the slice takes the (neutral) lane colour; each card row takes the FAMILY colour of what it makes (the Add
+ * menu rule, R16 K9), so a colour on the wheel always means the same data family as on ports and wires.
+ */
 export function linkWheelSlices(choices: LinkCandidate[], colorOf: (stage: PipelineStageId) => string): WheelSlice[] {
   const groups = new Map<PipelineStageId, LinkCandidate[]>();
   for (const choice of choices) {
@@ -34,7 +48,7 @@ export function linkWheelSlices(choices: LinkCandidate[], colorOf: (stage: Pipel
         label: item.title,
         hint: PIPELINE_NODE_DEFS[item.type]?.subtitle,
         icon: item.icon,
-        color,
+        color: typeFamilyColor(item.type),
       }))),
     };
   });
@@ -79,7 +93,7 @@ export function LinkWheelOverlay({ canvasRef, wheel, size, colorOf, onClose, onD
   // W10: saved workflows whose exposed ports fit the dropped wire get their own slice.
   const myWorkflows = useCustomWorkflowStore((s) => s.workflows);
   React.useEffect(() => { void useCustomWorkflowStore.getState().load(); }, []);
-  const mine = workflowWheelSlice(myWorkflows, { type: wheel.portType, side: wheel.side });
+  const mine = workflowWheelSlice(myWorkflows, { type: wheel.portType, side: wheel.side }, NEUTRAL_UI.lane);
   const slices = linkWheelSlices(wheel.choices, colorOf);
   return (
     <>

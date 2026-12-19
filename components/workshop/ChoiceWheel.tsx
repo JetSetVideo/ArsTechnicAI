@@ -362,7 +362,8 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
                   top: box.top,
                   width: box.width,
                   height: box.height,
-                  ['--stage-color' as string]: row.color,
+                  // R17 LOOK: the row is the slice's (neutral) chrome; only its icon carries the card's family colour.
+                  ['--stage-color' as string]: openSlice.color,
                   animationDelay: `${index * 28}ms`,
                 }}
                 onPointerEnter={() => {
@@ -375,7 +376,7 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
                   pickRow(row);
                 }}
               >
-                <span className={styles.fanIcon}>{nodeIcon(row.icon, 13)}</span>
+                <span className={styles.fanIcon} data-fan-icon style={{ ['--stage-color' as string]: row.color }}>{nodeIcon(row.icon, 13)}</span>
                 <span className={styles.fanText}>
                   <span className={styles.fanLabel}>{row.label}</span>
                   {row.hint ? <span className={styles.fanHint}>{row.hint}</span> : null}
@@ -406,13 +407,13 @@ export const ChoiceWheel: React.FC<Props> = ({ slices, style, size = WHEEL_SIZE,
                   top: box.top,
                   width: box.width,
                   height: box.height,
-                  ['--stage-color' as string]: kid.color,
+                  ['--stage-color' as string]: openSlice.color,
                   animationDelay: `${index * 24}ms`,
                 }}
                 onPointerEnter={holdOpen}
                 onClick={() => onPick(kidSliceId, kid.id)}
               >
-                <span className={styles.fanIcon}>{nodeIcon(kid.icon, 13)}</span>
+                <span className={styles.fanIcon} data-fan-icon style={{ ['--stage-color' as string]: kid.color }}>{nodeIcon(kid.icon, 13)}</span>
                 <span className={styles.fanText}>
                   <span className={styles.fanLabel}>{kid.label}</span>
                   {kid.hint ? <span className={styles.fanHint}>{kid.hint}</span> : null}
