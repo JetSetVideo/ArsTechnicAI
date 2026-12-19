@@ -17,7 +17,7 @@ export const GROUP_TITLES: Readonly<Record<LibraryGroupId, string>> = {
   canvas: 'On this canvas',
   project: 'Saved in this project',
   others: 'Other projects',
-  library: 'Library',
+  library: 'Shared characters',
 };
 /** R15.2 FIX ADV2-18: the Library comes before the (long, read-only) Other projects list. */
 export const GROUP_ORDER: readonly LibraryGroupId[] = ['canvas', 'project', 'library', 'others'];

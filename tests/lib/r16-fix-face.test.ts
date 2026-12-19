@@ -68,8 +68,9 @@ describe('K5 — the output line names the file the next run really writes (ADV-
     expect(r.body).toEqual({ names: ['P_generate_1_2.webp'] });
     const q = nextNamesQuery(plan(), {})!;
     const line = outputLine(plan(), {}, checkedNamesFrom(q, r.body.names));
-    expect(line.text).toBe('Library · P_generate_1_2.webp');
-    expect(line.title).toMatch(/checked against the Library \(P_generate_1\.webp is taken\)/);
+  // R17 FIX M7 (panel P3): a project save is the "Project folder" (Explorer › Projects › <project>), not the shared Library.
+    expect(line.text).toBe('Project folder · P_generate_1_2.webp');
+    expect(line.title).toMatch(/checked against the project folder \(P_generate_1\.webp is taken\)/);
     expect(line.title).not.toMatch(/a preview of the next free name/);
   });
 
@@ -133,8 +134,9 @@ describe('K5 — the output line names the file the next run really writes (ADV-
   });
 
   it('card + panel both pass the checked names to outputLine', () => {
-    expect(src('components/workshop/nodePanels/GenerateCardFace.tsx')).toMatch(/outputLine\(plan, node\.params \?\? \{\}, checked\)/);
-    expect(src('components/workshop/nodePanels/GeneratePanel.tsx')).toMatch(/outputLine\(plan, node\.params, checkedNames\)/);
+    // R17 FIX M6: the card also passes the last saved file (4th argument) — "Saved <last> · next <name>".
+    expect(src('components/workshop/nodePanels/GenerateCardFace.tsx')).toMatch(/outputLine\(plan, node\.params \?\? \{\}, checked \?\? null, saved\)/);
+    expect(src('components/workshop/nodePanels/GeneratePanel.tsx')).toMatch(/outputLine\(plan, node\.params, checkedNames[,)]/);
   });
 });
 
@@ -151,7 +153,10 @@ describe('K5 / ADV-10 — the selected card is never under the inspector; the na
     const card = src('components/workshop/PipelineNodeCard.tsx');
     expect(card).toMatch(/useUncoverSelected\(isSelected && node\.type === 'generate', node\.id, cardRef\)/);
     expect(card).toMatch(/pointersHeld > 0/);
-    expect(src('components/workshop/nodePanels/GenerateCardFace.module.css')).toMatch(/\.file \{[^}]*-webkit-line-clamp: 3;/);
+    // R17 FIX M6/M5: the name no longer wraps (3 lines took the picture's height, ADV-01) — ONE line whose names keep
+    // their distinguishing tail (middle ellipsis, `MidName`), so the real file is still readable (ADV-03).
+    expect(src('components/workshop/nodePanels/GenerateCardFace.module.css')).toMatch(/\.file \{[^}]*white-space: nowrap;/);
+    expect(src('components/workshop/nodePanels/GenerateVersionStrip.module.css')).toMatch(/\.midTail \{ flex: none;/);
   });
 });
 

@@ -16,7 +16,8 @@
 
 import type { NodeVariant, PipelineEdge, PipelineNode } from '@/types/pipeline';
 import { PIPELINE_NODE_DEFS } from '@/lib/pipeline/catalog';
-import { runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
+import { generatePlan, runInputsFromGraph, runUsd, type PlanCall } from '@/lib/pipeline/generatePlan';
+import { GENERATE_MODEL_IDS, MODEL_OPTIONS, modelIdOf, modelSwitchPatch } from '@/lib/pipeline/generateModels';
 import { planFromGraph } from '@/lib/pipeline/planCache';
 import { confirmLimit, hashKey, pendingRun } from '@/lib/pipeline/runners/generate';
 import { estimatePlanUsd, isNb3PlannedType, MASK_PARAMS, planNb3Node } from '@/lib/nb3/nodeOps';
@@ -697,4 +698,29 @@ export function runEndLine(results: readonly RunResult[], stopped = false): stri
   if (!failed.length) return head;
   const f = failed[0];
   return `${head} · ${failed.length} failed: ${f.title} — ${firstSentence(f.error!)}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`;
+}
+
+/**
+ * R17 FIX M4 — price shown = price charged. The model menu's "≈ $x per picture" for every picture model, priced with
+ * THIS card's settings (size, thinking, grounding, shape, its prompt and pictures) by the toolbar's own function: the
+ * card's plan (`planFromGraph`, the toolbar quote's plan) → its first item's `usd` (`runUsd`). Another model is priced
+ * on the card as it would be AFTER switching (`modelSwitchPatch`: remembered or snapped options), so the row's price
+ * is the toolbar's 1-picture price once picked. Keyed by API model id. Text mode / not a Generate → {}.
+ */
+export function modelMenuPrices(
+  node: PipelineNode, nodes: PipelineNode[], edges: PipelineEdge[], opts: { project?: string } = {},
+): Record<string, number | null> {
+  if (node.type !== 'generate' || node.params?.mode === 'text') return {};
+  const out: Record<string, number | null> = {};
+  const current = modelIdOf(node.params);
+  const own = planFromGraph(node, nodes, edges, { project: opts.project, hasKey: true });
+  out[MODEL_OPTIONS[current].apiModel] = own.items[0]?.usd ?? null;
+  const inputs = runInputsFromGraph(node.id, nodes, edges);
+  for (const id of GENERATE_MODEL_IDS) {
+    if (id === current) continue;
+    const params = { ...node.params, ...modelSwitchPatch(node.params ?? {}, id).patch };
+    const plan = generatePlan({ ...node, params }, inputs, { project: opts.project, graph: { nodes, edges } });
+    out[MODEL_OPTIONS[id].apiModel] = plan.items[0]?.usd ?? null;
+  }
+  return out;
 }

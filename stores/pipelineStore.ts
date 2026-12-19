@@ -45,7 +45,7 @@ import { NB3_KIND_LABEL } from '@/lib/nb3/ops';
 import type { Nb3Result } from '@/lib/nb3/server';
 // W10 FIX safety: one quote for Run pipeline, re-entrancy guard, up-to-date skip (lib/pipeline/runQuote.ts).
 import { approvalCovers, isAiWritingPrompt, isUpToDate, nodeFingerprint, nodeRunEstimate, quoteRun, RAN_KEY_META, RUN_KEY_META, type RunQuote } from '@/lib/pipeline/runQuote';
-import { cardEditLabel, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
+import { cardEditLabel, distinctCardTitle, modelBlocked, modelFailureOf, noteModelFailure } from '@/lib/pipeline/runState';
 import { approveGenerateRun, madeKeys, MADE_PARAM, pendingRun, withMade, type RunScope } from '@/lib/pipeline/runners/generate';
 import { generatePlan, runInputsFromGraph } from '@/lib/pipeline/generatePlan';
 import { cardName, displayTitle, isLegacyImportType } from '@/lib/pipeline/nodeDisplay';
@@ -1044,7 +1044,8 @@ export const usePipelineStore = create<PipelineState>()(
           id: uuidv4(),
           type,
           stage: def.stage,
-          title: def.title,
+          // R17 FIX M7 (ADV-05): a second Generate is "Generate 2" — distinct default file names ({node} = title); existing cards keep theirs.
+          title: type === 'generate' ? distinctCardTitle(def.title, type, get().nodes) : def.title,
           slot: siblings.length,
           // R13 FIX DF3: a new Film takes the project's frame + runtime into its own doc.
           params: type === FILM_TYPE ? { ...params, film: seedFilmDoc(filmDocOf({ params }), currentFilmSeed()) } : params,

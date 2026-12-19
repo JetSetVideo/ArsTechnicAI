@@ -110,7 +110,7 @@ export const generateNodeDefs: NodeDefBuilder = (kit) => ({
       { id: 'nameTemplate', label: 'File name', widget: 'text', section: 'Save', default: '{project}_{node}_{n}',
         help: 'Tokens: {project} {node} {name} {n} {var} {date} {sku} and list-variable names such as {bg}. Never overwrites: a taken name gets _2.' },
       { id: 'saveTo', label: 'Save to', widget: 'select', section: 'Save', default: 'project',
-        options: kit.opts(['project', 'Library'], ['same', 'Same folder as the picture'], ['subfolder', 'Sub-folder beside the picture'], ['folder', 'Another folder… (owner only)']) },
+        options: kit.opts(['project', 'Project folder'], ['same', 'Same folder as the picture'], ['subfolder', 'Sub-folder beside the picture'], ['folder', 'Another folder… (owner only)']) },
       { id: 'folder', label: 'Folder', widget: 'text', section: 'Save', visibleWhen: { param: 'saveTo', in: ['folder'] } },
       { id: 'subfolder', label: 'Sub-folder', widget: 'text', section: 'Save', placeholder: 'shop/' },
       // R17 (L6/GX-6): PNG by default (not a Google option: the file is written after the call, so changing it never

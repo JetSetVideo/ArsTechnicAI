@@ -40,7 +40,8 @@ import {
   blockedLine, isDeliberateConfirm, LAST_FAILED, MADE_GONE, nothingToRunReason, partialRunIds, partialRunUsd, quoteKey, quoteRun, runButtonState,
   runEndLine, runStartLine, shortFix, UP_TO_DATE_REASON, type QuoteNode, type RunButtonState, type RunQuote, type RunResult,
 } from '@/lib/pipeline/runQuote';
-import { modelBlocked, modelFailuresVersion, requestModelFix, subscribeModelFailures } from '@/lib/pipeline/runState';
+import { cardLabels, modelBlocked, modelFailureFix, modelFailureFor, modelFailuresVersion, requestModelFix, subscribeModelFailures } from '@/lib/pipeline/runState';
+import { useKeyModels } from '@/lib/ai/keyModels';
 import { announce } from './canvasAnnouncer';
 import { revealCards } from '../film/links/revealCards';
 import { formatUsd } from '@/lib/usage/pricing';
@@ -212,7 +213,23 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const shownState: RunButtonState = ask && baseState !== 'running' ? 'confirm' : baseState;
   const state = baseState;
   const off = state === 'running' || state === 'nothing';
-  const blocked = quote.blocked;
+  // R17 FIX M7 (ADV-05): name WHICH card — two cards with one title read "Generate #3F2A" (title + short id).
+  const labels = cardLabels(nodes);
+  // R17 fix-integrate: a model-blocked card names the SAME one fix as its face and header ("use Nano Banana 2" /
+  // "check your key in Settings → AI Models") — never "switch model" when the key serves no other model.
+  const km = useKeyModels(apiKey || undefined);
+  const modelShort = (b: QuoteNode): string | undefined => {
+    if (b.blockKind !== 'model') return undefined;  // quoteRun's generic "switch to a model…" is replaced by the card's own fix
+    const n = nodes.find((x) => x.id === b.id);
+    if (!n) return undefined;
+    const l = modelFailureFix(n, { failure: modelFailureFor(n.id), error: n.error, apiKey: apiKey || undefined, served: km.served, worked: km.worked }).fix.label;
+    return l.charAt(0).toLowerCase() + l.slice(1);
+  };
+  const named = (b: QuoteNode): QuoteNode => {
+    const l = labels.get(b.id); const short = modelShort(b);
+    return l && l !== b.title ? { ...b, title: l, ...(short ? { short } : {}) } : short ? { ...b, short } : b;
+  };
+  const blocked = quote.blocked.map(named);
   const shown = state === 'again' && againQuote ? againQuote : quote;
   // R15 FIX RP-2: blocked with nothing else to run reads plainly ("Nothing can run · 1 blocked", not "0 cards").
   const nothingCanRun = state === 'blocked' && shown.runnable === 0;
@@ -233,7 +250,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     await runScope([tryId], tryQuote, false, true);
   };
   /** Titles of the cards a quote runs (for the start announcement). */
-  const runTitles = (q: RunQuote) => q.order.flat().filter((id) => q.nodes[id]?.action === 'run' && !q.nodes[id]?.blocker).map((id) => q.nodes[id].title);
+  const runTitles = (q: RunQuote) => q.order.flat().filter((id) => q.nodes[id]?.action === 'run' && !q.nodes[id]?.blocker).map((id) => labels.get(id) ?? q.nodes[id].title);
   const run = async () => {
     // The 2nd click of a double-click lands here again while the confirm is open: never re-open / run.
     if (off || ask) return;
@@ -252,7 +269,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
     setRefused(null);
     if (!rest.length) return;
     const q = quoteRun(nodes, edges, { project, hasKey: !!apiKey, stageOrder, only: rest, modelBlock });
-    if (q.blocked.length) { setRefused({ blocked: q.blocked, rest: [], restUsd: 0 }); return; }
+    if (q.blocked.length) { setRefused({ blocked: q.blocked.map(named), rest: [], restUsd: 0 }); return; }
     await runScope(rest, q);
   };
   const confirmed = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -282,10 +299,11 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
   const count = nothingCanRun ? '' : state === 'again' || repay || (!selection && state !== 'nothing') ? cards(shown.runnable) : '';
   // Nothing can run: the blocked count IS the second line (no badge) — the button stays as narrow as the others.
   const upstreamPart = state !== 'again' && upstreamRuns > 0 ? `${upstreamRuns} upstream` : '';
-  const sub = state === 'nothing' ? 'nothing to run' : pointAt ? blockedLine(pointAt) : nothingCanRun ? `${blocked.length} blocked` : [count, upstreamPart, price].filter(Boolean).join(' · ');
+  // M7: "Nothing can run · <card>: …" always names a blocked card (+N more when several are).
+  const sub = state === 'nothing' ? 'nothing to run' : pointAt ? blockedLine(pointAt) : nothingCanRun ? `${blockedLine(blocked[0])} · +${blocked.length - 1} more` : [count, upstreamPart, price].filter(Boolean).join(' · ');
   // R16 STR-09: a card that is not ready yet but whose inputs run first says so (it is not blocked).
   const waitLines = Object.values(quote.nodes).filter((n) => n.action === 'run' && n.waitsFor?.length)
-    .map((n) => `${n.title} waits for ${n.waitsFor!.join(', ')} (runs first)`).join('; ');
+    .map((n) => `${labels.get(n.id) ?? n.title} waits for ${n.waitsFor!.join(', ')} (runs first)`).join('; ');
   // R16 FIX K4 (ADV-07): ONE sentence per fix — the tooltip says what line 2 and the card say (shortFix ← blockerShort).
   const blockedNames = blocked.map((b) => `${b.title} — ${shortFix(b) || BLOCK_LABEL[b.blockKind ?? 'setup']}`).join('; ');
   const mainLabel = isRunning ? 'Running…' : anyRunning ? 'A card is running…' : what;
@@ -415,7 +433,7 @@ export function RunTargetButton({ apiKey, nodeCount, selectedIds }: { apiKey: st
           <ul className={rp.list} data-run-confirm-list>
             {paidLines.map((n) => (
               <li key={n.id} data-run-confirm-card={n.id}>
-                <span>{n.title}</span>
+                <span>{labels.get(n.id) ?? n.title}</span>
                 <span>{confirmLine(n)}</span>
               </li>
             ))}

@@ -23,15 +23,17 @@ import { cardNoteFor, nodePanelFor } from './nodePanels/registry';
 import { nodePorts } from '@/lib/pipeline/nodePorts';
 import { ADD_SLOT_PORT_ID, addSlotText, collapsesPorts, inputRows, isAdaptiveType, pendingTabRow, wiredInputIds } from '@/lib/pipeline/adaptivePorts';
 import { PICTURE_ROLE_PORTS, bindRoleStore, hasPictureRoles, portRoleSummary } from '@/lib/pipeline/pictureRoles';
+import { useKeyModels } from '@/lib/ai/keyModels';
 import {
-  answeredBy, cardModel, cardSubtitle, deriveRunState, isModelUnreachable, modelFailureFor, modelFailuresVersion,
+  answeredBy, cardModel, cardSubtitle, deriveRunState, isModelUnreachable, modelFailureFix, modelFailureFor, modelFailuresVersion,
   subscribeModelFailures, versionsLabel,
 } from '@/lib/pipeline/runState';
 import { cardRuns } from '@/lib/pipeline/runQuote';
 import { runnerOptions } from '@/lib/pipeline/runners';
 import {
-  bindFitStore, clearFitMemory, faceFitSize, fitChangesSomething, fitWithoutOverlap, markFitted,
-  nudgeNeighbours, pictureFitSize, relabelFit, resizeKeepingPicture, type PictureLock, type Rect,
+  bindFitStore, clearFitMemory, faceFitSize, firstPictureFits, fitChangesSomething, fitWithoutOverlap, isUserSized, markFitted,
+  nextFirstPictureState, nudgeNeighbours, pictureFitNote, pictureFitTarget, relabelFit, resizeKeepingPicture,
+  visibleFitMaxH, type FirstPictureState, type PictureFitKind, type PictureLock, type Rect,
 } from '@/lib/pipeline/cardFit';
 import { foldedSocketCount, FOLDED_SOCKET_Y } from '@/lib/pipeline/nodeSizing';
 import { AddSlotChooser, announceLanding, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
@@ -356,6 +358,8 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
   // send something) only decides Ready vs Done — a boolean selector, so a price change never re-renders the subtitle.
   const pending = usePipelineStore((st) => (node.type === 'generate' ? (runnerOptions(node.type).estimate?.(node, st.nodes, st.edges)?.runs ?? 0) > 0 : undefined));
   React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  // R17 fix-integrate: the header's fix follows what the key serves (same inputs as the face and the panel), live.
+  const km = useKeyModels(apiKey || undefined);
   const runs = cardRuns(node);
   const model = runs ? cardModel(node) : undefined;
   const failure = modelFailureFor(node.id);
@@ -367,6 +371,8 @@ function NoRunSubtitle({ node, base, apiKey }: { node: PipelineNode; base: strin
     base, state, model, answered: state === 'done' ? answeredBy(node, model) : undefined, blocker,
     error: failure?.message ?? node.error, progress: typeof node.progress === 'number' ? node.progress : undefined,
     pending,
+    // R17 FIX M10 (panel P2): the header names the SAME single fix as the face.
+    fixLabel: state === 'failed:model' ? modelFailureFix(node, { failure, error: node.error, served: km.served, worked: km.worked, apiKey: apiKey || undefined }).fix.label : undefined,
   });
   return (
     <div className={`${styles.nodeSubtitle} ${styles[`subtitle_${sub.tone}`] ?? ''}`} title={sub.title !== sub.text ? sub.title : undefined}
@@ -512,8 +518,6 @@ interface Props {
   onPickedChange?: (ids: string[]) => void;
 }
 
-/** R17 L4: below this picture-box height (scene px) the first picture of a run refits the card (J03: 3 px). */
-const FIRST_PICTURE_MIN_BOX = 96;
 /** R17 L4: a corner drag keeps a picture whole; a double-click fits the card to its picture (or to its content). */
 const CORNER_LABEL = 'Drag corner to resize · Double-click to fit the card to its picture (or its content)';
 const RESIZE_HANDLES: { id: ResizeHandle; corner?: boolean; label: string }[] = [
@@ -618,16 +622,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     if (!root) return null;
     const face = root.querySelector<HTMLElement>('[data-gen-face]');
     let pic: HTMLImageElement | null = null;
-    if (face) {
-      pic = face.querySelector<HTMLImageElement>('img[data-gen-face-picture]');
-      if (!pic) {
-        let best = 0;
-        face.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-          const a = img.offsetWidth * Math.max(1, img.offsetHeight);
-          if (a > best) { best = a; pic = img; }
-        });
-      }
-    } else pic = imgRef.current;
+    // R17 FIX M6: only the face's own picture counts — never a strip thumbnail (a missing file draws no picture).
+    if (face) pic = face.querySelector<HTMLImageElement>('img[data-gen-face-picture]');
+    else pic = imgRef.current;
     if (!pic) return null;
     const img = pic as HTMLImageElement;
     const metaW = typeof active.meta?.width === 'number' ? active.meta.width : typeof active.meta?.originalWidth === 'number' ? active.meta.originalWidth : 0;
@@ -638,23 +635,68 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
   }, [node.type, node.cardFolded, active?.image, active?.meta]);
 
   /**
+   * R17 FIX M5 (ADV-02): the tallest card a picture fit may make = 80 % of the visible canvas at the current zoom (never
+   * below the card's minimum), so header, strip and resize corner stay on screen. undefined = canvas not measured.
+   */
+  const fitMax = useCallback((): { h: number } | undefined => {
+    const root = cardRef.current?.closest<HTMLElement>('[aria-roledescription="canvas"]');
+    if (!root) return undefined;
+    const view = usableCanvasRect(root);
+    const h = visibleFitMaxH(view.bottom - view.top, zoom);
+    return h ? { h: Math.max(h, minNodeSize(node).h) } : undefined;
+  }, [zoom, node]);
+
+  /**
+   * R17 FIX M5 (ADV-02): after a picture fit the card is revealed WHOLE (smallest pan; zoom unchanged) when it was on
+   * screen at all — one timer per card, so the settle frames and the batch writes reveal once.
+   */
+  const revealTimerRef = useRef(0);
+  useEffect(() => () => { if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current); }, []);
+  const revealWhole = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = 0;
+      const el = cardRef.current;
+      const root = el?.closest<HTMLElement>('[aria-roledescription="canvas"]');
+      if (!el || !root || pointersHeld > 0) return;
+      const card = el.getBoundingClientRect();
+      const view = usableCanvasRect(root);
+      const onScreen = card.right > view.left && card.left < view.right && card.bottom > view.top && card.top < view.bottom;
+      if (!onScreen) return;
+      // The pipeline map floats over the canvas' bottom-right: the card's corner + strip must not end under it — above
+      // the map when the card fits there, else left of it.
+      const map = document.querySelector<HTMLElement>('[class*="_mapFrame"]')?.getBoundingClientRect();
+      if (map && map.width > 0 && map.top > view.top && map.left > view.left && card.right > map.left - 8) {
+        if (card.height + 48 <= map.top - view.top) view.bottom = Math.min(view.bottom, map.top);
+        else if (map.left - view.left >= card.width + 48) view.right = Math.min(view.right, map.left);
+      }
+      const shift = uncoverShift(card, view);
+      if (!shift) return;
+      const { viewport, setViewport } = usePipelineStore.getState();
+      setViewport({ ...viewport, x: viewport.x + shift.dx, y: viewport.y + shift.dy });
+    }, 360);
+  }, []);
+
+  /**
    * R15.2 FIX F5: the fit is PLANNED first (pure read of the card + its neighbours), so the header icon can say whether
    * a fit would change anything (measured, never assumed) and a fit that changes nothing writes nothing.
    * `rect` = the first write (text cards settle their exact height one frame later); `moves` = neighbours a face fit
    * nudges; `reset` = no content → back to the default size.
    */
-  const planFit = useCallback((): { rect: { x: number; y: number; width: number; height: number }; moves: { id: string; x: number; y: number }[]; mode: 'face' | 'picture' | 'image' | 'text' | 'reset' } | null => {
+  const planFit = useCallback((): { rect: { x: number; y: number; width: number; height: number }; moves: { id: string; x: number; y: number }[]; mode: 'face' | 'picture' | 'image' | 'text' | 'reset'; kind?: PictureFitKind } | null => {
     const store = usePipelineStore.getState();
     const root = cardRef.current;
     // R17 L4 (GX-3): a card that shows a WHOLE picture (Generate face, Import) fits so its picture box takes the
     // picture's natural ratio (no bands); the chrome around the box is measured, the cards in the way are nudged.
     const lock = pictureLock();
     if (lock) {
-      const want = pictureFitSize({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: size, min: minNodeSize(node) });
+      // R17 FIX M5: capped to the visible canvas (ADV-02); `exact` false (1:8, or capped) is said, never claimed (BRK-06).
+      const want = pictureFitTarget({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: size, min: minNodeSize(node), max: fitMax() });
       const target = { x: pos.x, y: pos.y, w: want.w, h: want.h };
       const others = store.nodes.filter((n) => n.id !== node.id).map((n) => ({ id: n.id, ...nodePosition(n), ...nodeSize(n) }));
       const moves = nudgeNeighbours({ x: pos.x, y: pos.y, w: size.w, h: size.h }, target, others);
-      return { rect: { x: pos.x, y: pos.y, width: want.w, height: want.h }, moves, mode: 'picture' };
+      return { rect: { x: pos.x, y: pos.y, width: want.w, height: want.h }, moves, mode: 'picture', kind: want.kind };
     }
     /** R15 A11: every fit stops before the neighbouring cards (never grows over them). */
     const fitRect = (w: number, h: number) => {
@@ -708,42 +750,48 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       textScrollHeight: el ? el.scrollHeight : 180,
     });
     return { rect: fitRect(Math.min(440, opt.w), opt.h), moves: [], mode: 'text' };
-  }, [isScriptNode, faceCard, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, size.w, size.h, pictureLock]);
+  }, [isScriptNode, faceCard, scriptRawText, scriptParents, active?.image, active?.text, active?.meta, node, pos.x, pos.y, size.w, size.h, pictureLock, fitMax]);
 
   /**
    * R17 L4: frame 2 of a picture fit — the face's words may re-wrap at the new width, so the chrome is measured again
    * and the height corrected once (same undo group, label kept) until the picture box ratio is within 1 px.
    */
-  const settlePictureFit = useCallback((w: number, h: number, relabel = true) => {
+  const settlePictureFit = useCallback((w: number, h: number, relabel = true, joinOnly = false) => {
     if (fitRafRef.current) cancelAnimationFrame(fitRafRef.current);
     const settle = (left: number) => {
       fitRafRef.current = requestAnimationFrame(() => {
         fitRafRef.current = 0;
         const lock = pictureLock();
         if (!lock) { joinRunRef.current = false; return; }
-        const want = pictureFitSize({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: { w, h }, min: minNodeSize(node) });
+        const want = pictureFitTarget({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: { w, h }, min: minNodeSize(node), max: fitMax() });
         if (Math.abs(want.w - w) < 1 && Math.abs(want.h - h) < 1) { joinRunRef.current = false; return; }
         const store = usePipelineStore.getState();
         const write = () => usePipelineStore.getState().setNodeRect(node.id, { width: want.w, height: want.h });
         // R17 integrate: the first-picture auto-fit stays inside the run's undo step (its settle frames too).
         if (!(joinRunRef.current && store.joinRunStep(node.id, write))) {
+          // R17 FIX M5: a batch-follow correction never makes a step of its own (the user edited since → stop).
+          if (joinOnly) { joinRunRef.current = false; followRef.current = null; return; }
           write();
-          if (relabel) relabelFit(node.id, 'picture');
+          if (relabel) relabelFit(node.id, want.kind);
         }
+        if (followRef.current) followRef.current = { w: want.w, h: want.h };
         w = want.w; h = want.h;
+        revealWhole();
         if (left > 0) settle(left - 1);
         else joinRunRef.current = false;
       });
     };
     settle(2);
-  }, [pictureLock, node]);
+  }, [pictureLock, node, fitMax, revealWhole]);
 
-  const fitToContent = useCallback(() => {
+  const fitToContent = useCallback((by: 'user' | 'auto' = 'user') => {
     if (fitRafRef.current) {
       cancelAnimationFrame(fitRafRef.current);
       fitRafRef.current = 0;
     }
     const plan = planFit();
+    // R17 FIX M5 (BRK-06): an inexact picture fit (1:8, capped by the canvas) SAYS so — never a silent "fitted".
+    if (by === 'user' && plan?.kind && plan.kind !== 'picture') useToastStore.getState().info(`${cardName(node)}: picture shown whole`, pictureFitNote(plan.kind));
     // F5 / ADV2-16: a fit that changes nothing writes nothing (no step, no "fitted" state).
     if (!plan || !fitChangesSomething(size, { w: plan.rect.width, h: plan.rect.height }, plan.moves)) return;
     const store = usePipelineStore.getState();
@@ -754,8 +802,12 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       const byId = new Map(store.nodes.map((n) => [n.id, n]));
       store.setNodeRect(node.id, plan.rect);
       if (plan.moves.length) usePipelineStore.getState().moveNodes(Object.fromEntries(plan.moves.map((m) => [m.id, { x: m.x, y: m.y }])));
-      markFitted(node.id, before, plan.moves.map((m) => ({ id: m.id, from: { x: byId.get(m.id)?.x, y: byId.get(m.id)?.y }, to: { x: m.x, y: m.y } })), plan.mode === 'picture' ? 'picture' : 'content');
-      if (plan.mode === 'picture') settlePictureFit(plan.rect.width, plan.rect.height);
+      markFitted(node.id, before, plan.moves.map((m) => ({ id: m.id, from: { x: byId.get(m.id)?.x, y: byId.get(m.id)?.y }, to: { x: m.x, y: m.y } })), plan.mode === 'picture' ? plan.kind ?? 'picture' : 'content');
+      if (plan.mode === 'picture') {
+        if (followRef.current) followRef.current = { w: plan.rect.width, h: plan.rect.height };
+        settlePictureFit(plan.rect.width, plan.rect.height);
+        revealWhole();
+      }
       return;
     }
     if (plan.mode === 'reset') {
@@ -798,43 +850,92 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         relabelFit(node.id);
       }
     });
-  }, [planFit, isScriptNode, node, pos.x, pos.y, size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [planFit, isScriptNode, node, pos.x, pos.y, size.w, size.h, revealWhole]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * R17 L4 (before-shot J03): the first picture of a run landing on a card whose picture box is a sliver (default size:
    * the face's words take the height → a 3-px preview) fits the card to that picture once — its own labelled step,
    * "Fitted <card> to its picture". Only on the no-picture → picture transition while the card is on screen (a loaded
-   * draft is never rewritten), and only when the user's size leaves the picture under FIRST_PICTURE_MIN_BOX px.
+   * draft is never rewritten). R17 FIX M5: whenever the picture would show bands > 2 px (cardFit `firstPictureFits`;
+   * a hand-sized card only below FIRST_PICTURE_SLIVER px).
    */
-  const firstPictureRef = useRef<'none' | 'waiting' | 'had'>(active?.image ? 'had' : 'none');
+  // R17 FIX M5: FirstPictureState — 'none' re-arms on every picture → no-picture change (BRK-05: ⌘Z of a run).
+  const firstPictureRef = useRef<FirstPictureState>(active?.image ? 'had' : 'none');
+  /**
+   * R17 FIX M5 (ADV-01): while a run the card auto-fitted keeps adding pictures, the card FOLLOWS: each new picture /
+   * new face line (thumbnails row, a different ratio) re-fits inside the run's undo step. Holds the size the follow last
+   * wrote; null = not following (a hand resize or any edit since ends it — joinRunStep refuses).
+   */
+  const followRef = useRef<{ w: number; h: number } | null>(null);
   const tryFirstPictureFit = useCallback(() => {
     if (firstPictureRef.current !== 'waiting') return;
     const lock = pictureLock();
     if (!lock) return; // not drawn / not loaded yet — onLoad tries again
     firstPictureRef.current = 'had';
-    if (size.h - lock.chromeH >= FIRST_PICTURE_MIN_BOX) return;
+    const fresh = usePipelineStore.getState().nodes.find((n) => n.id === node.id) ?? node;
+    const userSized = isUserSized(fresh);
+    if (!userSized) followRef.current = { w: size.w, h: size.h };
+    // ADV-01: refit whenever the picture would show bands (> 2 px), not only for a sliver (was: box < 96 px).
+    if (!firstPictureFits({ box: { w: size.w - lock.chromeW, h: size.h - lock.chromeH }, natural: lock.natural, userSized })) return;
     // R17 integrate (parent decision): the fit joins the run's batch step when nothing was edited since the first
     // picture landed, so ONE ⌘Z undoes the run and its fit; otherwise it stays its own labelled step.
     joinRunRef.current = true;
-    if (!usePipelineStore.getState().joinRunStep(node.id, fitToContent)) {
+    if (!usePipelineStore.getState().joinRunStep(node.id, () => fitToContent('auto'))) {
       joinRunRef.current = false;
-      fitToContent();
+      fitToContent('auto');
     } else if (!fitRafRef.current) joinRunRef.current = false; // no settle frame scheduled
-  }, [pictureLock, size.h, fitToContent, node.id]);
+  }, [pictureLock, size.w, size.h, fitToContent, node]);
+  /** One follow step: re-fit to the shown picture inside the run's step (never a step of its own). */
+  const followBatch = useCallback(() => {
+    const last = followRef.current;
+    if (!last) return;
+    const fresh = usePipelineStore.getState().nodes.find((n) => n.id === node.id);
+    if (!fresh) { followRef.current = null; return; }
+    const now = nodeSize(fresh);
+    if (Math.abs(now.w - last.w) >= 1 || Math.abs(now.h - last.h) >= 1) { followRef.current = null; return; } // user resized
+    const lock = pictureLock();
+    if (!lock) return;
+    const want = pictureFitTarget({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: now, min: minNodeSize(node), max: fitMax() });
+    if (Math.abs(want.w - now.w) < 1 && Math.abs(want.h - now.h) < 1) return;
+    const ok = usePipelineStore.getState().joinRunStep(node.id, () => usePipelineStore.getState().setNodeRect(node.id, { width: want.w, height: want.h }));
+    if (!ok) { followRef.current = null; return; }
+    followRef.current = { w: want.w, h: want.h };
+    joinRunRef.current = true;
+    settlePictureFit(want.w, want.h, false, true);
+    revealWhole();
+  }, [node, pictureLock, fitMax, settlePictureFit, revealWhole]);
   useEffect(() => {
     if (!faceCard || !WHOLE_PICTURE_TYPES.has(node.type)) return;
-    if (!active?.image) { if (firstPictureRef.current === 'waiting') firstPictureRef.current = 'none'; return; }
-    if (firstPictureRef.current === 'none') firstPictureRef.current = 'waiting';
+    firstPictureRef.current = nextFirstPictureState(firstPictureRef.current, !!active?.image);
+    if (!active?.image) { followRef.current = null; return; }
     if (firstPictureRef.current !== 'waiting') return;
     const id = requestAnimationFrame(() => tryFirstPictureFit());
     return () => cancelAnimationFrame(id);
   }, [faceCard, node.type, active?.image, tryFirstPictureFit]);
-  const onPictureLoad = useCallback(() => { tryFirstPictureFit(); }, [tryFirstPictureFit]);
+  // The batch keeps landing pictures (and the face gains its thumbnails row): follow until the run ends + one frame.
+  const versionCount = node.variants.length;
+  useEffect(() => {
+    if (!followRef.current || !active?.image) return;
+    const id = requestAnimationFrame(() => {
+      followBatch();
+      if (isRunning || !followRef.current) return;
+      followRef.current = null;
+      // BRK-06 / ADV-02: the run's own fit could not show the picture band-free (very tall / wide, or the card would
+      // be taller than 80 % of the canvas) — say so once, with the way out.
+      const lock = pictureLock();
+      const fresh = usePipelineStore.getState().nodes.find((n) => n.id === node.id);
+      if (!lock || !fresh) return;
+      const kind = pictureFitTarget({ natural: lock.natural, chromeW: lock.chromeW, chromeH: lock.chromeH, current: nodeSize(fresh), min: minNodeSize(node), max: fitMax() }).kind;
+      if (kind !== 'picture') useToastStore.getState().info(`${cardName(node)}: picture shown whole`, pictureFitNote(kind));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [active?.image, versionCount, isRunning, followBatch, pictureLock, fitMax, node]);
+  const onPictureLoad = useCallback(() => { tryFirstPictureFit(); if (followRef.current) followBatch(); }, [tryFirstPictureFit, followBatch]);
 
   useEffect(() => {
     const onFit = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId === node.id) fitToContent();
+      if (detail?.nodeId === node.id) fitToContent('user');
     };
     window.addEventListener('ars:fit-node-content', onFit);
     return () => window.removeEventListener('ars:fit-node-content', onFit);

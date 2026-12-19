@@ -27,11 +27,13 @@ import { cardModel, modelBlocked, modelFailureFix, modelFailureFor, modelFailure
 import { planFromGraph } from '@/lib/pipeline/planCache';
 import { quoteRun } from '@/lib/pipeline/runQuote';
 import { outputLine, type OutputLine as OutputLineView } from '@/lib/files/outputName';
+import { isFileMissing, lastSaved, missingFilesVersion, missingText, noteFileMissing, subscribeMissingFiles, versionRows } from '@/lib/pipeline/versionInfo';
 import { useCheckedNames } from './nextNames';
+import { useKeyModels } from '@/lib/ai/keyModels';
 import { faceFailure, faceModel, facePrompt, fieldSelector, requestGenerateField, type FaceFailure, type FaceModel, type FacePlan, type FacePrompt, type GenerateFaceField } from './generateFaceModel';
 import { ModelChip } from './ModelChip';
 import { openSettings } from '@/components/layout/shellEvents';
-import { GenerateVersionStrip } from './GenerateVersionStrip';
+import { GenerateVersionStrip, MidName } from './GenerateVersionStrip';
 import s from './GenerateCardFace.module.css';
 
 export { requestGenerateField, subscribeGenerateField, currentGenerateField, type GenerateFaceField } from './generateFaceModel';
@@ -114,12 +116,12 @@ export function openGenerateField(nodeId: string, field: GenerateFaceField): voi
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
-function Word({ nodeId, field, text, label, dim, className }: { nodeId: string; field: GenerateFaceField; text: string; label: string; dim?: boolean; className?: string }) {
+function Word({ nodeId, field, text, label, dim, className, children }: { nodeId: string; field: GenerateFaceField; text: string; label: string; dim?: boolean; className?: string; children?: React.ReactNode }) {
   return (
     <button type="button" className={`${s.word} ${dim ? s.wordDim : ''} ${className ?? ''}`} data-gen-face-word={field}
       aria-label={label} title={label} onPointerDown={stop} onDoubleClick={stop}
       onClick={(e) => { e.stopPropagation(); if (e.detail >= 2) return; openGenerateField(nodeId, field); }}>
-      {text}
+      {children ?? text}
     </button>
   );
 }
@@ -174,12 +176,30 @@ function FaceOutputLine({ node, fallback }: { node: PipelineNode; fallback: Outp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fallback, node.params, project, node.id]);
   const checked = useCheckedNames(plan, node.params);
-  const output = React.useMemo(() => (checked ? outputLine(plan, node.params ?? {}, checked) : fallback), [checked, plan, node.params, fallback]);
+  // R17 FIX M6 (ADV-06): "Saved <last file> · next <name>" — the newest saved version first, then the next name.
+  const saved = React.useMemo(() => lastSaved(versionRows(node)), [node.variants]); // eslint-disable-line react-hooks/exhaustive-deps
+  const output = React.useMemo(
+    () => outputLine(plan, node.params ?? {}, checked ?? null, saved),
+    [checked, plan, node.params, saved],
+  );
+  // ONE line (never wraps): the parts that tell files apart are always drawn (middle ellipsis), so the face's height
+  // does not change when names arrive or a batch saves (R17 FIX M5: the picture keeps its room).
   return (
-    <p className={s.output} data-gen-output-line data-gen-output-library={output.library ? '1' : '0'}>
+    <p className={s.output} data-gen-output-line data-gen-output-library={output.library ? '1' : '0'} data-gen-output-saved={output.saved ? '1' : '0'}>
       <ArrowRight size={12} aria-hidden className={s.arrow} />
       <Word nodeId={node.id} field={output.library ? 'nameTemplate' : 'saveTo'} text={output.text}
-        label={`${output.title} Change the name or place in the inspector.`} className={s.file} />
+        label={`${output.title} Change the name or place in the inspector.`} className={s.file}>
+        {output.saved ? (
+          <>
+            <span className={s.fileLead}>Saved</span><MidName name={output.saved} data-gen-output-saved-name />
+            {output.next && <><span className={s.fileLead}>· next</span><MidName name={output.next} data-gen-output-next />{output.more ? <span className={s.fileMore} aria-hidden>+{output.more}</span> : null}</>}
+          </>
+        ) : output.next ? (
+          <>
+            <span className={s.fileLead}>{output.where} · next</span><MidName name={output.next} data-gen-output-next />{output.more ? <span className={s.fileMore} aria-hidden>+{output.more}</span> : null}
+          </>
+        ) : <span className={s.fileLead}>{output.text}</span>}
+      </Word>
     </p>
   );
 }
@@ -205,14 +225,16 @@ function switchModel(nodeId: string, to: string): void {
 function useFailure(node: PipelineNode): FaceFailure | null {
   const apiKey = useSettingsStore((st) => st.settings?.aiProvider?.apiKeys?.GOOGLE_IMAGEN || st.settings?.aiProvider?.apiKey || '');
   React.useSyncExternalStore(subscribeModelFailures, modelFailuresVersion, modelFailuresVersion);
+  // R17 fix-integrate: the face's ONE fix follows what the key serves (same inputs as the panel's note), live.
+  const km = useKeyModels(apiKey || undefined);
   const blocked = modelBlocked(node, apiKey || undefined);
   if (!blocked && !(node.status === 'error' && node.error)) return null;
   if (blocked) {
-    const fix = modelFailureFix(node, { failure: modelFailureFor(node.id), error: node.error, apiKey: apiKey || undefined });
+    const fix = modelFailureFix(node, { failure: modelFailureFor(node.id), error: node.error, served: km.served, worked: km.worked, apiKey: apiKey || undefined });
     return {
       kind: 'model',
       text: fix.sentence,
-      fixes: fix.fix.kind === 'switch' ? [{ id: 'switch', label: fix.fix.label, model: fix.fix.id }] : [{ id: 'key', label: 'Check the key' }],
+      fixes: fix.fix.kind === 'switch' ? [{ id: 'switch', label: fix.fix.label, model: fix.fix.id }] : [{ id: 'key', label: fix.fix.label }],
       details: fix.details || node.error || '',
     };
   }
@@ -223,7 +245,7 @@ function FailureLine({ node, failure }: { node: PipelineNode; failure: FaceFailu
   const [open, setOpen] = React.useState(false);
   return (
     <div className={s.failed} data-gen-face-status="failed" data-gen-failure={failure.kind}>
-      <p className={s.failedText}>{failure.text}</p>
+      <p className={s.failedText} title={failure.text}>{failure.text}</p>
       <p className={s.fixes}>
         {failure.fixes.filter((f) => f.id !== 'retry').map((f) => (
           <button key={f.id} type="button" className={s.fix} data-gen-failure-fix={f.id} onPointerDown={stop} onDoubleClick={stop}
@@ -246,6 +268,28 @@ function FailureLine({ node, failure }: { node: PipelineNode; failure: FaceFailu
       </p>
       {open && failure.details && <pre className={s.details} data-gen-failure-raw>{failure.details}</pre>}
     </div>
+  );
+}
+
+/**
+ * R17 FIX M6 (BRK-07): the shown picture, or "File missing — <name>" when its file is gone (the img failed). The
+ * failure is shared with the strip's thumbnail and info line (versionInfo `noteFileMissing`).
+ */
+function FacePicture({ node, active }: { node: PipelineNode; active: NodeVariant }) {
+  React.useSyncExternalStore(subscribeMissingFiles, missingFilesVersion, missingFilesVersion);
+  const src = active.image!;
+  if (isFileMissing(src)) {
+    const name = versionRows({ variants: [active], activeVariantId: active.id })[0]?.name ?? active.label ?? 'this picture';
+    return (
+      <span className={s.missing} data-gen-face-missing role="img" aria-label={missingText(name)} title={`${missingText(name)} — the file is no longer in its folder; run again or pick another result.`}>
+        <ImageOff size={18} aria-hidden />
+        <span className={s.missingText}>{missingText(name)}</span>
+      </span>
+    );
+  }
+  return (
+    <img className={s.picture} data-gen-face-picture src={src} alt={node.title} draggable={false}
+      onError={() => noteFileMissing(src, true)} onLoad={() => noteFileMissing(src, false)} />
   );
 }
 
@@ -282,7 +326,7 @@ export function GenerateCardFace({ node, active }: { node: PipelineNode; active?
       </div>
       <div className={s.body} aria-hidden={!active?.image && !active?.text}>
         {active?.image ? (
-          <img className={s.picture} data-gen-face-picture src={active.image} alt={node.title} draggable={false} />
+          <FacePicture node={node} active={active} />
         ) : active?.text ? (
           <div className={s.text}>{active.text}</div>
         ) : (

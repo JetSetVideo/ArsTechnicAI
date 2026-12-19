@@ -79,7 +79,7 @@ function whereOf(v: NodeVariant): { where: string; library: boolean } {
     const dir = outputPath.replace(/[\\/][^\\/]*$/, '');
     return { where: dir || outputPath, library: false };
   }
-  return { where: 'Library', library: true };
+  return { where: 'Project folder', library: true };  // R17 FIX M7: the project's own folder
 }
 
 /** Every version the card holds, newest first, with batch / time / file / place. Pure; cheap (O(n log n), n ≤ 24). */
@@ -149,6 +149,37 @@ export function batchText(r: Pick<VersionRow, 'batch' | 'batchOf' | 'pictureInBa
   const b = `Batch ${r.batch} of ${r.batchOf}`;
   return r.batchSize > 1 ? `${b} · picture ${r.pictureInBatch} of ${r.batchSize}` : b;
 }
+
+/** R17 FIX M6 (ADV-06): the last file the card saved = its NEWEST picture version (not the shown one). */
+export function lastSaved(rows: readonly VersionRow[]): { name: string; where: string } | null {
+  const r = rows.find((x) => !x.text);
+  return r ? { name: r.name, where: r.where } : null;
+}
+
+// ── R17 FIX M6 (BRK-07): a version whose file is gone says so ─────────────────────────────────────────────────
+// The browser is the only judge (an <img> error); the card's thumbnail and face picture report here, and every view of
+// the same url (strip, face, info line) reads the same answer. A later successful load clears it.
+const MISSING = new Set<string>();
+const missingListeners = new Set<() => void>();
+let missingVersion = 0;
+
+/** An <img> of `url` failed (true) or loaded (false). */
+export function noteFileMissing(url: string | undefined, missing: boolean): void {
+  if (!url) return;
+  if (missing === MISSING.has(url)) return;
+  if (missing) MISSING.add(url); else MISSING.delete(url);
+  missingVersion += 1;
+  missingListeners.forEach((fn) => fn());
+}
+export const isFileMissing = (url: string | undefined): boolean => !!url && MISSING.has(url);
+export function subscribeMissingFiles(fn: () => void): () => void {
+  missingListeners.add(fn);
+  return () => { missingListeners.delete(fn); };
+}
+export const missingFilesVersion = (): number => missingVersion;
+
+/** "File missing — <name>" (the card's words for a version whose file is gone). */
+export const missingText = (name: string): string => `File missing — ${name}`;
 
 /** One line for the strip / Results row: "2 / 2 · Batch 2 of 2 · today 11:52 · Library · <file>". */
 export function versionLine(r: VersionRow, now = Date.now()): string {

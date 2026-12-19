@@ -92,7 +92,7 @@ describe('libraryGroups — the Explorer list in 4 groups (CH-12) with short ids
     const nodes = [charNode('ebe7aaaa-1', maraWithRefs({ savedId: 'lib000000001' })), node('ebe7bbbb-2', 'prompt')];
     const g = libraryGroups({ nodes, projectId: 'A', saved, drafts });
     // R15.2 FIX ADV2-18: the Library comes before the long read-only Other projects list (reachable at 1280×720).
-    expect(GROUP_ORDER.map((k) => GROUP_TITLES[k])).toEqual(['On this canvas', 'Saved in this project', 'Library', 'Other projects']);
+    expect(GROUP_ORDER.map((k) => GROUP_TITLES[k])).toEqual(['On this canvas', 'Saved in this project', 'Shared characters', 'Other projects']);  // R17 FIX M7 (panel P4)
     expect(GROUP_ORDER.map((k) => g[k].length)).toEqual([1, 1, 1, 2]);
     // Short id unique among ALL cards (two ids share EBE7 → lengthened).
     expect(g.canvas[0].shortId).toBe('#EBE7A');

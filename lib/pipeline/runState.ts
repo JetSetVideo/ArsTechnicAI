@@ -22,10 +22,11 @@ import { familyOf, MODEL_FAMILIES, type ModelFamily } from '@/lib/usage/provider
 import type { ModelFailure } from './modelError';
 import { keyModelsFor, servedFirst } from '@/lib/ai/keyModels';
 import {
-  MODEL_OPTIONS, RATIO_HINTS, THINKING_LABELS, BACKGROUND_LABELS, isGenerateModel, ratioFor, sizeFor, groundingFor,
+  MODEL_OPTIONS, isGenerateModel, modelSwitchPatch,
   type GenerateModelId, type ModelOptionSet,
 } from '@/lib/pipeline/generateModels';
 import { MODEL_PRICES, NB3_IMAGE_TOKENS } from '@/lib/usage/pricing';
+import { shortCardId } from '@/lib/pipeline/nodeDisplay';
 
 export type RunState = 'idle' | 'needs-setup' | 'ready' | 'running' | 'done' | 'failed:model' | 'failed:other';
 export type ModelReadiness = 'ready' | 'unchecked' | 'unavailable' | 'no-key';
@@ -363,6 +364,8 @@ export function cardSubtitle(ctx: {
    * `price: '≈ $x'` reads as pending, `price: ''` as nothing left to pay.
    */
   price?: string;
+  /** R17 FIX M10: the face's one fix (`modelFailureFix(...).fix.label`) for a model failure, when the caller has it. */
+  fixLabel?: string;
 }): CardSubtitle {
   const { model, answered } = ctx;
   // R17 L1: status · model, never a price. `pending` wins; the old `price` arg only says whether something is left.
@@ -391,9 +394,11 @@ export function cardSubtitle(ctx: {
       }
       return { text: `Set up first: ${ctx.blocker ?? 'open the inspector'}`, title: `Set up first: ${ctx.blocker ?? 'open the inspector'} · ${sentence}`, tone: 'warn' };
     case 'failed:model':
+      // R17 FIX M10 (ADV-08): the accessible text is the face's plain sentence + its fix — never the raw API text
+      // (that stays under "Details" on the face / panel).
       return {
         text: `Model unavailable · ${model?.short ?? named}`,
-        title: `The model is not available to your key${ctx.error ? `: ${ctx.error}` : ''} — choose another model in the inspector`,
+        title: `${failedModelSentence(model?.short)} ${ctx.fixLabel ? `Fix: ${ctx.fixLabel}.` : FAILED_MODEL_FIX}`,
         tone: 'bad',
       };
     case 'failed:other':
@@ -592,15 +597,19 @@ const range = (xs: readonly string[]) => (xs.length > 1 ? `${xs[0]}–${xs[xs.le
  */
 export function modelMenuRows(
   node: Pick<PipelineNode, 'id' | 'type' | 'params'>,
-  ctx: { served?: readonly string[] | null; worked?: readonly string[]; failed?: readonly string[]; failure?: Pick<ModelFailure, 'tried'>; apiKey?: string } = {},
+  ctx: { served?: readonly string[] | null; worked?: readonly string[]; failed?: readonly string[]; failure?: Pick<ModelFailure, 'tried'> & Partial<Pick<ModelFailure, 'message'>>; apiKey?: string; prices?: Record<string, number | null> } = {},
 ): ModelMenuRow[] {
   const current = cardModel(node)?.apiModel;
   const tried = new Set(ctx.failure?.tried ?? []);
+  // R17 FIX (integrate, blind judges): this card's failure record is NEWER than any earlier success — a model it just
+  // failed on never reads "worked with your key"; the row says "failed just now: <plain reason>" from that record.
+  const failNote = `failed just now: ${modelFailureReason(ctx.failure?.message)}`;
   const keyState = (apiModel: string) => {
-    const worked = !!ctx.worked?.includes(apiModel);
-    const failed = !worked && (!!ctx.failed?.includes(apiModel) || tried.has(apiModel) || isModelUnreachable(apiModel, ctx.apiKey));
+    const justFailed = tried.has(apiModel);
+    const worked = !justFailed && !!ctx.worked?.includes(apiModel);
+    const failed = !worked && (!!ctx.failed?.includes(apiModel) || justFailed || isModelUnreachable(apiModel, ctx.apiKey));
     const listed = ctx.served ? ctx.served.some((s) => s.replace(/^models\//, '') === apiModel) : undefined;
-    const keyNote = worked ? 'worked with your key' : failed ? 'your key could not reach it' : listed === true ? 'on your key' : listed === false ? 'not on your key' : '';
+    const keyNote = justFailed ? failNote : worked ? 'worked with your key' : failed ? 'your key could not reach it' : listed === true ? 'on your key' : listed === false ? 'not on your key' : '';
     const refused = failed || (listed === false && !worked);
     const servedNow = !failed && (worked || listed === true);
     return { keyNote, refused, servedNow, failed };
@@ -644,7 +653,8 @@ export function modelMenuRows(
       ? 'Generate cannot send to this model yet.'
       : k.failed ? 'Your key could not reach it in this session — check the key in Settings → AI Models.'
         : k.refused ? 'Not on your key — Google does not list it for this key.' : undefined;
-    const usd = pictureUsd1K(apiModel);
+    // R17 FIX M4 (money P2): the card's own price for one picture (runQuote.modelMenuPrices = the toolbar's function); 1K list price only without a card.
+    const usd = ctx.prices && apiModel in ctx.prices ? ctx.prices[apiModel] : pictureUsd1K(apiModel);
     return {
       apiModel, short: m?.short ?? SHORT_NAMES[apiModel] ?? apiModel, ...(m ? { id: m.id } : {}), current: isCurrent,
       enabled: isCurrent || !reason, ...(reason && !isCurrent ? { reason } : {}), keyNote: k.keyNote, does, refs,
@@ -662,7 +672,7 @@ export function modelMenuRows(
 
 /** One line over the menu: what the key knows, and what the prices mean. */
 export function modelMenuNote(k: { status: 'no-key' | 'unknown' | 'loading' | 'ready' | 'error'; error?: string }, textMode = false): string {
-  const priced = textMode ? 'Prices per 1M tokens.' : 'Prices are for one 1K picture.';
+  const priced = textMode ? 'Prices per 1M tokens.' : 'Prices are for one picture with this card’s settings.';
   if (k.status === 'no-key') return `No Google key yet — add one in Settings → AI Models. ${priced}`;
   if (k.status === 'loading') return `Checking which models your key serves… ${priced}`;
   if (k.status === 'error') return `Could not check your key${k.error ? ` (${k.error.replace(/\.$/, '')})` : ''}. ${priced}`;
@@ -679,8 +689,6 @@ export interface ModelSwitch {
   label: string;
   short: string;
 }
-
-const THINK_ORDER = ['minimal', 'medium', 'high'] as const;
 
 /**
  * Switch a Generate card to model `to` (param value). Options the new model refuses snap to the nearest it takes, each
@@ -699,34 +707,8 @@ export function modelSwitch(node: Pick<PipelineNode, 'type' | 'title' | 'params'
   const was = isGenerateModel(params.model) ? params.model : 'nb2';
   if (was === to && params.model === to) return null;
   const next = MODEL_OPTIONS[to];
-  const patch: Record<string, unknown> = { model: to };
-  const notices: string[] = [];
-  const r = ratioFor(to, params.aspectRatio);
-  if (r.changed && r.ratio) {
-    patch.aspectRatio = r.ratio;
-    notices.push(`Shape ${params.aspectRatio} → ${r.ratio}${RATIO_HINTS[r.ratio] ? ` (${RATIO_HINTS[r.ratio]})` : ''} — ${next.short} has no ${params.aspectRatio}`);
-  }
-  if (typeof params.imageSize === 'string' && params.imageSize) {
-    const z = sizeFor(to, params.imageSize);
-    if (z.changed) { patch.imageSize = z.size; notices.push(`Size ${params.imageSize} → ${z.size} — ${next.short} has no ${params.imageSize}`); }
-  }
-  const levels = next.thinking;
-  if (levels && typeof params.thinking === 'string' && !levels.includes(params.thinking as never)) {
-    const at = THINK_ORDER.indexOf(params.thinking as typeof THINK_ORDER[number]);
-    const best = at < 0 ? levels[0] : [...levels].sort((a, b) => Math.abs(THINK_ORDER.indexOf(a) - at) - Math.abs(THINK_ORDER.indexOf(b) - at) || THINK_ORDER.indexOf(a) - THINK_ORDER.indexOf(b))[0];
-    patch.thinking = best;
-    notices.push(`Thinking “${THINKING_LABELS[params.thinking as keyof typeof THINKING_LABELS] ?? params.thinking}” → “${THINKING_LABELS[best]}” — ${next.short} has no such level`);
-  }
-  if ((next as { grounding?: readonly string[] }).grounding && typeof params.grounding === 'string' && params.grounding !== 'off') {
-    const g = groundingFor(to, params.grounding);
-    if (g.changed) {
-      patch.grounding = g.grounding;
-      notices.push(g.grounding === 'off' ? `Search Google turned off — ${next.short} cannot search` : `Search Google → web only — ${next.short} has no image search`);
-    }
-  }
-  if (!next.background && (params.background === 'transparent' || params.background === 'opaque')) {
-    notices.push(`${next.short} has no background choice — “${BACKGROUND_LABELS[params.background]}” is not sent`);
-  }
+  // R17 FIX M2 (money P1): per-model memory (`params.__perModel`, out of every key) — a round trip restores the card's own options.
+  const { patch, notices } = modelSwitchPatch(params, to);
   return { patch, notices, label: `Switched ${title} to ${next.short}`, short: next.short };
 }
 
@@ -740,14 +722,66 @@ export function modelFailureFix(
 ): { sentence: string; fix: { kind: 'switch'; id: string; label: string } | { kind: 'key'; label: string }; details: string } {
   const model = cardModel(node);
   const choices = modelChoices(node, { failure: ctx.failure, apiKey: ctx.apiKey, ...(ctx.served !== undefined ? { served: ctx.served } : {}), ...(ctx.worked ? { worked: ctx.worked } : {}) });
-  const alt = untriedAlternatives(node, choices)
+  // R17 FIX (integrate): ONE fix. Switch only to a model the key is known to serve (listed or worked); when none is
+  // known, the fix is the key — never "choose another model".
+  const alt = untriedAlternatives(node, choices).filter((c) => c.worked || c.listed === true)
     .sort((a, b) => Number(!!b.worked) - Number(!!a.worked) || Number(!!b.listed) - Number(!!a.listed))[0];
   const name = model?.short ?? 'This model';
   const details = [ctx.failure?.message ?? ctx.error ?? '', ctx.failure?.tried.length ? `Tried: ${ctx.failure.tried.map(modelDisplayName).join(', ')}` : '']
     .filter(Boolean).join('\n');
   return {
-    sentence: `${name} is not available to your Google key, so nothing was made.`,
+    sentence: failedModelSentence(name),
     fix: alt ? { kind: 'switch', id: alt.id, label: `Use ${modelShortName(alt.apiModel, alt.label)}` } : { kind: 'key', label: 'Check your key in Settings → AI Models' },
     details,
   };
+}
+
+// ── R17 FIX lane PANEL (M7 one meaning per word, M10 failure text) ─────────────────────────────────────────────────
+
+/** M10: the one plain failure sentence (face, panel note and the card header's accessible text say the same). */
+export function failedModelSentence(name?: string): string {
+  return `${name || 'This model'} is not available to your Google key, so nothing was made.`;
+}
+/**
+ * Integrate: the plain reason a model failed, for the model menu row ("failed just now: <reason>") — same words as
+ * the face (key refused / over its limit / not available). Pure.
+ */
+export function modelFailureReason(message?: string): string {
+  const m = message ?? '';
+  if (/api[_ ]?key|unauthori[sz]ed|permission[_ ]denied|invalid key|key (?:is )?not valid/i.test(m)) return 'Google refused the key';
+  if (/quota|rate[- ]?limit|resource[_ ]exhausted|\b429\b|too many requests/i.test(m)) return 'the key is over its limit for now';
+  return 'not available to your Google key';
+}
+/** M10: the fix named when the caller cannot tell which one applies (no key-model list at hand). */
+export const FAILED_MODEL_FIX = 'Fix: choose a model your key serves in the model menu, or check your key in Settings → AI Models.';
+
+/**
+ * M7 (ADV-05): the title a NEW card gets so two cards of one type never share a name (and so never preview the same
+ * default file name `{project}_{node}_{n}`): "Generate", then "Generate 2", "Generate 3"… — the smallest free number.
+ * Only for cards being created: an existing card's title (= its saved names) is never changed. Pure.
+ */
+export function distinctCardTitle(base: string, type: string, nodes: readonly Pick<PipelineNode, 'type' | 'title'>[]): string {
+  const taken = new Set(nodes.filter((n) => n.type === type).map((n) => (n.title ?? '').trim().toLowerCase()));
+  if (!taken.has(base.trim().toLowerCase())) return base;
+  for (let k = 2; ; k += 1) if (!taken.has(`${base} ${k}`.toLowerCase())) return `${base} ${k}`;
+}
+
+const LABELS = new WeakMap<readonly unknown[], Map<string, string>>();
+/**
+ * M7 (ADV-05): how the toolbar names a card — its title, plus its short id ("Generate #3F2A") when another card on
+ * the canvas has the same title, so "Nothing can run · <card>: …" always says WHICH card. Memoised per nodes array.
+ */
+export function cardLabels(nodes: readonly Pick<PipelineNode, 'id' | 'title'>[]): Map<string, string> {
+  const hit = LABELS.get(nodes);
+  if (hit) return hit;
+  const count = new Map<string, number>();
+  for (const n of nodes) { const t = (n.title ?? '').trim().toLowerCase(); count.set(t, (count.get(t) ?? 0) + 1); }
+  const ids = nodes.map((n) => n.id);
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    const t = (n.title ?? '').trim() || 'Card';
+    out.set(n.id, (count.get((n.title ?? '').trim().toLowerCase()) ?? 0) > 1 ? `${t} ${shortCardId(n.id, ids)}` : t);
+  }
+  LABELS.set(nodes, out);
+  return out;
 }

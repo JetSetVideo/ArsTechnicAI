@@ -47,7 +47,7 @@ const emptyText: Readonly<Record<LibraryGroupId, string>> = {
   canvas: 'No Character on this canvas.',
   project: 'Nothing saved in this project yet.',
   others: 'No characters in other projects.',
-  library: 'The library is empty.',
+  library: 'No shared characters yet.',
 };
 
 export function CharacterList(): React.ReactElement | null {

@@ -49,21 +49,25 @@
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px 6px;
   min-width: 0;
 }
+/* R17 FIX M5: on a narrow card the info keeps 2 one-line rows and "Show in Explorer" wraps under them — a 5-line info
+   column beside the button took the picture's height (walk: 204-px card). */
+.thumbs { flex-basis: 120px; }
 
 .info {
   margin: 0;
-  flex: 1 1 auto;
+  flex: 1 1 150px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   color: #c4c4d6;
 }
 .where { color: #c4c4d6; font-weight: 400; }
-.meta { overflow-wrap: anywhere; }
+.meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .name {
   color: #e6e6f2;
   font-weight: 500;
@@ -71,8 +75,19 @@
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
 }
+.name .where { flex: none; white-space: pre; }
+/* R17 FIX M6 (BRK-07): a file that is gone — warm, plain words (not alarm red), ≥ 4.5:1 on the face. */
+.missing .where { color: #fcd0d0; }
+.thumb[data-missing='1'] { border-style: dashed; color: #fcd0d0; }
+
+/* R17 FIX M6 (ADV-03): middle ellipsis — the head shrinks with "…", the tail ("_4.png") is always drawn. */
+/* min-width (inline, MidName) = the tail + 2ch: the tail can never spill over the words after it. */
+.mid { display: inline-flex; max-width: 100%; white-space: nowrap; flex: 0 1 auto; overflow: hidden; }
+.name .mid { flex: 0 1 auto; max-width: none; }
+.midHead { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.midTail { flex: none; white-space: nowrap; }
 
 .reveal {
   flex: none;
@@ -100,6 +115,7 @@
   border-radius: 6px;
   overflow: hidden;
 }
+.switchLead { align-self: center; padding: 0 4px 0 7px; color: #c4c4d6; font-weight: 500; }
 .switch button {
   min-height: 24px;
   border: 0;
@@ -116,7 +132,19 @@
 }
 .switch button:focus-visible { outline: 2px solid #38bdf8; outline-offset: -2px; }
 
-.note { margin: 0; color: #d9d9e8; }
+/* Over the picture's bottom edge, not in the flow: a 5-s note never steals the picture's height (R17 FIX M5). */
+.note {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: calc(100% + 4px);
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(12, 11, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e6e6f2;
+}
 
 /* R17 integrate (OPTIONS P4): Google's search suggestions under a grounded picture (sandboxed frame). */
 .suggestions {

@@ -29,6 +29,92 @@ export function faceFitSize(current: Size, min: Size): Size {
 /** R17 GX-3 / L4 — the card size whose picture box has the picture's natural ratio. Implemented by GEO (pure, in
  * nodeSizing); re-exported here because the SPEC contract names it in cardFit. */
 export { pictureFitSize, resizeKeepingPicture, type PictureLock } from './nodeSizing';
+import { pictureFitSize } from './nodeSizing';
+
+// ── R17 FIX M5 — the picture always gets the room (ADV-01, ADV-02, BRK-05, BRK-06) ──────────────────────────────
+
+/** Bands (px) a fitted picture may keep: rounding only. */
+export const PICTURE_BAND_TOLERANCE = 2;
+/** A picture fit never makes the card taller than this share of the visible canvas (at the current zoom). */
+export const VISIBLE_FIT_SHARE = 0.8;
+/** Below this picture-box height (scene px) the first picture always refits the card, even a hand-sized one. */
+export const FIRST_PICTURE_SLIVER = 96;
+
+/** Widest empty band (px) around a picture drawn `contain` in `box` (0 = it fills the box). Pure. */
+export function pictureBands(box: Size, natural: Size): number {
+  if (!(box.w > 0 && box.h > 0 && natural.w > 0 && natural.h > 0)) return 0;
+  const k = Math.min(box.w / natural.w, box.h / natural.h);
+  return Math.max(box.w - natural.w * k, box.h - natural.h * k);
+}
+
+/**
+ * ADV-02: the tallest card (scene px) a picture fit may make — `share` of the visible canvas height (screen px, the
+ * canvas minus the film dock) at `zoom`. undefined when the canvas is not measured (vitest, hidden tab).
+ */
+export function visibleFitMaxH(canvasH: number, zoom: number, share = VISIBLE_FIT_SHARE): number | undefined {
+  if (!(canvasH > 0) || !(zoom > 0)) return undefined;
+  return Math.floor((canvasH * share) / zoom);
+}
+
+/**
+ * ADV-01: should the first picture of a run refit the card? A sliver box always refits; otherwise the card refits when
+ * the picture would show bands wider than PICTURE_BAND_TOLERANCE — unless the user sized the card by hand (their size
+ * wins; the corner double-click is one gesture away).
+ */
+export function firstPictureFits(o: { box: Size; natural: Size; userSized: boolean }): boolean {
+  if (o.box.h < FIRST_PICTURE_SLIVER) return true;
+  if (o.userSized) return false;
+  return pictureBands(o.box, o.natural) > PICTURE_BAND_TOLERANCE;
+}
+
+/** A card's size was set by a hand resize (not the default size, not a fit's). */
+export const isUserSized = (n: { width?: number; height?: number; sizeBeforeFit?: FitMemory }): boolean =>
+  (n.width !== undefined || n.height !== undefined) && !n.sizeBeforeFit;
+
+/** BRK-05: the first-picture fit re-arms whenever the card loses its picture (⌘Z of a run, every version deleted). */
+export type FirstPictureState = 'none' | 'waiting' | 'had';
+export function nextFirstPictureState(prev: FirstPictureState, hasPicture: boolean): FirstPictureState {
+  if (!hasPicture) return 'none';
+  return prev === 'none' ? 'waiting' : prev;
+}
+
+/**
+ * BRK-06: an inexact fit (1:8, 8:1, or a fit capped by the visible canvas) says so instead of claiming the fit.
+ * 'picture' = bands ≤ 2 px; 'tall' / 'wide' = the picture is shown whole with bands at the sides / above and below.
+ */
+export type PictureFitKind = 'picture' | 'tall' | 'wide' | 'capped';
+export function pictureFitKind(exact: boolean, natural: Size): PictureFitKind {
+  if (exact) return 'picture';
+  return natural.h >= natural.w ? 'tall' : 'wide';
+}
+export function pictureFitNote(kind: PictureFitKind): string {
+  if (kind === 'tall') return 'Very tall picture: shown whole with bands at the sides (the card cannot get narrower or taller here).';
+  if (kind === 'wide') return 'Very wide picture: shown whole with bands above and below (the card cannot get wider or shorter here).';
+  if (kind === 'capped') return 'Picture shown whole with bands at the sides: the card stops at 80 % of the visible canvas. Zoom out, then double-click a corner to give it the full height.';
+  return '';
+}
+
+/**
+ * The size a picture fit writes (planned fit, settle frames, batch follow): `pictureFitSize` + two R17 FIX rules —
+ *  • `max` = the visible-canvas cap (ADV-02); when the cap is what stops the fit, kind = 'capped' (said, never claimed);
+ *  • an inexact fit never makes the card NARROWER than it is: a narrow card wraps its words and the picture loses the
+ *    height it was meant to win (walk: 3:4 capped → 204 px card, 182 px bands). Width stays, height = what the cap gives.
+ */
+export function pictureFitTarget(opts: Parameters<typeof pictureFitSize>[0]): Size & { exact: boolean; kind: PictureFitKind } {
+  const cap = opts.max?.h;
+  const want = pictureFitSize(opts);
+  if (cap !== undefined) {
+    const free = pictureFitSize({ ...opts, max: { ...opts.max, h: undefined } });
+    if (free.h > cap + 1) {
+      // The cap is what stops the fit: keep the width (an exact but narrower card re-wraps its words and loses the
+      // picture's height again) and take all the height the cap gives — the picture is whole, with side bands.
+      const h = Math.max(want.h, Math.min(cap, free.h));
+      return { w: Math.max(want.w, Math.round(opts.current.w)), h, exact: false, kind: free.exact ? 'capped' : pictureFitKind(false, opts.natural) };
+    }
+  }
+  if (want.exact) return { w: want.w, h: want.h, exact: true, kind: 'picture' };
+  return { w: Math.max(want.w, Math.round(opts.current.w)), h: want.h, exact: false, kind: pictureFitKind(false, opts.natural) };
+}
 
 /** Does the face card need a fit at all (the ⤢ button shows only then)? */
 export function faceNeedsFit(current: Size): boolean {
@@ -191,13 +277,20 @@ export function bindFitStore(store: FitStore, names: (id: string) => string): vo
   nameOf = names;
 }
 
+/** The History label of a fit: "Fitted Generate to its picture" / "… as close as it goes (very tall picture)". */
+export function fitLabel(name: string, what: 'content' | PictureFitKind = 'content'): string {
+  if (what === 'tall' || what === 'wide') return `Fitted ${name} as close as it goes (very ${what} picture)`;
+  if (what === 'capped') return `Fitted ${name} to the visible canvas (picture shown whole)`;
+  return `Fitted ${name} to its ${what}`;
+}
+
 /**
  * After a fit's own size writes (same tick / same 160 ms undo group): remember the free size the card had BEFORE the
  * fit (`before`; a re-fit of a fitted card keeps the first one) and the neighbours the fit nudged (`moved`, F5: "Back to
  * your size" returns them too), and name the undo step "Fitted <name> to its content".
  */
 export function markFitted(
-  nodeId: string, before: { width?: number; height?: number }, moved: FitMove[] = [], what: 'content' | 'picture' = 'content',
+  nodeId: string, before: { width?: number; height?: number }, moved: FitMove[] = [], what: 'content' | PictureFitKind = 'content',
 ): void {
   if (!fitStore) return;
   const { nodes } = fitStore.getState();
@@ -222,12 +315,12 @@ export function markFitted(
     return { ...n, sizeBeforeFit: mem };
   });
   if (changed) fitStore.setState({ nodes: next });
-  fitStore.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its ${what}`);
+  fitStore.getState().labelLastEdit(fitLabel(nameOf(nodeId), what));
 }
 
 /** Re-apply the fit label after a late (next-frame) fit write in the same undo group. */
-export function relabelFit(nodeId: string, what: 'content' | 'picture' = 'content'): void {
-  fitStore?.getState().labelLastEdit(`Fitted ${nameOf(nodeId)} to its ${what}`);
+export function relabelFit(nodeId: string, what: 'content' | PictureFitKind = 'content'): void {
+  fitStore?.getState().labelLastEdit(fitLabel(nameOf(nodeId), what));
 }
 
 /** A manual resize ends the fitted state (call right after the resize's own write: same undo step). */

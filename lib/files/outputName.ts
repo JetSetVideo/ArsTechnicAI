@@ -180,9 +180,42 @@ export function checkedNamesFrom(query: { stems: string[]; lastAt: number }, nam
   return { first: names[0] as string, last: query.lastAt >= 0 ? (names[query.lastAt] as string) : '' };
 }
 
+// ── R17 FIX FACE (M6 / ADV-03): file names are never cut before the part that differs ─────────────────────────
+
+/**
+ * Split a file name for a MIDDLE ellipsis: `tail` = the part that tells sibling files apart (the run / clash numbers
+ * + extension, e.g. "_4.png", "_1_2.webp"; else the last 8 characters) and is always drawn; `head` = the rest, which
+ * the UI may cut with "…". `head + tail === name`. Pure.
+ */
+export function nameParts(name: string): { head: string; tail: string } {
+  const s = String(name ?? '');
+  const m = /(?:[_-]\d+)+(?:\.[A-Za-z0-9]{1,5})?$/.exec(s) ?? /\.[A-Za-z0-9]{1,5}$/.exec(s);
+  let at = m ? m.index : s.length;
+  // Keep at least 8 characters in the tail (an extension alone does not tell files apart).
+  at = Math.max(0, Math.min(at, s.length - 8));
+  return { head: s.slice(0, at), tail: s.slice(at) };
+}
+
+/** Plain-text middle ellipsis (titles, narrow rows): keeps `nameParts().tail`, cuts the head to fit `max` chars. */
+export function middleEllipsis(name: string, max = 28): string {
+  const s = String(name ?? '');
+  if (s.length <= max) return s;
+  const { head, tail } = nameParts(s);
+  const room = Math.max(1, max - tail.length - 1);
+  return `${head.slice(0, room)}…${tail}`;
+}
+
+/** R17 FIX M6: the last file a card saved (its newest picture version), for "Saved <last file> · next <name>". */
+export interface SavedFile { name: string; where?: string }
+
 export interface OutputLine {
   /** Next file name (first of the batch), e.g. "Paris_Generate_1.webp". '' when nothing will be saved. */
   name: string;
+  /** R17 FIX M6: next file (first of the batch) alone, and how many more the batch writes after it. */
+  next?: string;
+  more?: number;
+  /** R17 FIX M6: the last file this card saved (newest version), when known. */
+  saved?: string;
   /** Where it goes: "Library" (flat project library, H9) or the real folder. */
   where: string;
   /** Visible line: "Library · Paris_Generate_1.webp" / "Library · Paris_1.webp … Paris_6.webp". */
@@ -201,7 +234,16 @@ export interface OutputLine {
  * the place; Same folder / Sub-folder with pictures that have no folder on this machine (imports) also land in the
  * library — exactly what the plan's stems already say.
  */
-export function outputLine(plan: OutputLinePlan, params: Record<string, unknown> = {}, checked?: CheckedNames | null): OutputLine {
+export function outputLine(plan: OutputLinePlan, params: Record<string, unknown> = {}, checked?: CheckedNames | null, saved?: SavedFile | null): OutputLine {
+  const line = outputLineNext(plan, params, checked);
+  if (!saved?.name) return line;
+  // R17 FIX M6 (ADV-06): the LAST saved file first, then the next name — the next names are never read as saved files.
+  const savedWhere = saved.where && saved.where !== line.where ? ` in ${saved.where}` : '';
+  const text = line.name ? `Saved ${saved.name} · next ${line.next}${line.more ? ` +${line.more} more` : ''}` : `Saved ${saved.name}`;
+  return { ...line, saved: saved.name, text, title: `Last saved: ${saved.name}${savedWhere}. ${line.title}` };
+}
+
+function outputLineNext(plan: OutputLinePlan, params: Record<string, unknown> = {}, checked?: CheckedNames | null): OutputLine {
   const items = plan.items ?? [];
   const files = items.length;
   const guessFirst = plan.names?.first ?? '';
@@ -214,7 +256,9 @@ export function outputLine(plan: OutputLinePlan, params: Record<string, unknown>
   const useChecked = !!(checked?.first && guessFirst && library);
   const first = useChecked ? checked!.first : guessFirst;
   const last = useChecked && checked!.last ? checked!.last : (plan.names?.last ?? '');
-  const where = library ? 'Library'
+  // R17 FIX M7 (panel P3): a project save is listed under Projects › <project> — the "Project folder" ("Library" = the
+  // Explorer's shared folder only).
+  const where = library ? 'Project folder'
     : saveTo === 'folder' ? (folder || 'the folder you choose')
     : saveTo === 'same' ? 'the picture’s folder'
     : `sub-folder “${sub || 'generated'}” beside the picture`;
@@ -225,9 +269,9 @@ export function outputLine(plan: OutputLinePlan, params: Record<string, unknown>
   const repeats = plan.names?.repeats ?? 0;
   const title = `Next file${files > 1 ? `s (${files})` : ''}: ${files > 1 && last !== first ? `${first} to ${last}` : first} in ${where}`
     + (useChecked
-      ? ` — the name${files > 1 ? 's' : ''} the next run writes, checked against the Library`
+      ? ` — the name${files > 1 ? 's' : ''} the next run writes, checked against the project folder`
         + (first !== guessFirst ? ` (${guessFirst} is taken)` : '') + '; nothing is overwritten.'
       : ' — a preview of the next free name; a taken name gets _2, nothing is overwritten.')
     + (repeats > 0 ? ` ${repeats} name${repeats > 1 ? 's repeat' : ' repeats'} in this batch.` : '');
-  return { name, where, text: `${where} · ${name}`, title, files, library };
+  return { name, where, text: `${where} · ${name}`, title, files, library, next: first, more: Math.max(0, files - 1) };
 }

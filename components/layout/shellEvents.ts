@@ -8,10 +8,32 @@ export const OPEN_EXPLORER_EVENT = 'ars:open-explorer';
 /** Settings tab ids (SettingsModal) a caller may ask for. */
 export type ShellSettingsTab = 'account' | 'models' | 'appearance' | 'security' | 'publishing' | 'admin' | 'shortcuts' | 'search' | 'data' | 'storage' | 'usage' | 'about';
 
-/** Open Settings, on `tab` when given (the Google key lives under AI Models = 'models'). */
-export function openSettings(tab?: ShellSettingsTab): void {
+export const SETTINGS_TABS: readonly ShellSettingsTab[] = ['account', 'models', 'appearance', 'security', 'publishing', 'admin', 'shortcuts', 'search', 'data', 'storage', 'usage', 'about'];
+
+/** R17 FIX M10 (BRK-08): only real tab ids open a tab — anything else (a typo, markup) opens the default tab. */
+export function isSettingsTab(v: unknown): v is ShellSettingsTab {
+  return typeof v === 'string' && (SETTINGS_TABS as readonly string[]).includes(v);
+}
+
+/** A field Settings scrolls to and focuses when it opens ("Check the key" → the API key field). */
+export type ShellSettingsFocus = 'key';
+
+/**
+ * What an `ars:open-settings` event asks for, checked: an unknown tab → no tab (Settings opens on its default);
+ * AI Models opens ON the key field unless the caller says otherwise (every caller that sends someone there is
+ * "check / add your key"). Pure.
+ */
+export function settingsRequest(detail: unknown): { tab?: ShellSettingsTab; focus?: ShellSettingsFocus } {
+  const d = (detail && typeof detail === 'object' ? detail : {}) as { tab?: unknown; focus?: unknown };
+  const tab = isSettingsTab(d.tab) ? d.tab : undefined;
+  const focus = d.focus === 'key' ? 'key' : d.focus === undefined && tab === 'models' ? 'key' : undefined;
+  return { ...(tab ? { tab } : {}), ...(focus ? { focus } : {}) };
+}
+
+/** Open Settings, on `tab` when given (the Google key lives under AI Models = 'models'; it opens on the key field). */
+export function openSettings(tab?: ShellSettingsTab, opts: { focus?: ShellSettingsFocus | 'none' } = {}): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail: tab ? { tab } : {} }));
+  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { ...(tab ? { tab } : {}), ...(opts.focus ? { focus: opts.focus } : {}) } }));
 }
 
 /** Show the left Explorer (no-op when it is already open). */

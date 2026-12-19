@@ -40,7 +40,7 @@ import {
   type OutputFormat,
 } from '@/lib/files/outputName';
 import { checkSaveFolder } from '@/lib/files/saveFolder';
-import { CHARACTER_TYPE, characterName, characterRefs, characterVersion } from '@/lib/pipeline/characterRefs';
+import { CHARACTER_TYPE, characterName, characterRefs, characterVersion, isCharacterVersion } from '@/lib/pipeline/characterRefs';
 import { STYLE_DNA_TYPE, bibleFor, hasStoredBible, negativeText, refCap, styleFromNode, styleRefsOf } from '@/lib/bible';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
@@ -384,7 +384,11 @@ function payloadOf(input: RunInput): { pics: NodeVariant[]; text: string } {
     .filter((v): v is NodeVariant => !!v);
   // A Prompt's text may live only in its params (starters, workflow inserts): the authoring helper reads the
   // working version and falls back to params, so a freshly inserted Prompt runs as it reads.
-  const text = (input.source.type === 'prompt' ? promptPayload(input.source, input.variant).text : str(input.variant?.text)).trim();
+  // R17 FIX FACE P1 (M6): a Character's words = what its runner writes from its params right before this card runs
+  // (`characterVersion`) — its stored working version can lag a rename, and the card's prompt head, the panel's
+  // "What will be sent" and the request must say the SAME name. In-sync Characters: byte-identical text (same keys).
+  const live = input.source.type === CHARACTER_TYPE && isCharacterVersion(input.variant) ? characterVersion(input.source) : null;
+  const text = (input.source.type === 'prompt' ? promptPayload(input.source, input.variant).text : live ? live.text : str(input.variant?.text)).trim();
   return { pics, text };
 }
 
@@ -924,7 +928,8 @@ export function generatePlan(node: PlanNode, inputs: RunInput[], ctx: PlanContex
     : saveTo === 'same' ? 'the same folder as the picture'
     : saveTo === 'subfolder' ? `a sub-folder “${str(params.subfolder).trim() || 'generated'}” beside the picture`
     // R16 (H9): the library is flat — say "Library", never "<project>/Generated"; a sub-folder is a name prefix.
-    : `Library${sub ? ` · names start with ${sub}-` : ''}`;
+    // R17 FIX M7: it is the project's own folder (Explorer › Projects › <project>), not the shared Library.
+    : `Project folder${sub ? ` · names start with ${sub}-` : ''}`;
   return {
     mode, model, modelLabel: mode === 'text' ? textModelLabel(params) : GENERATE_MODELS[model].label, call, blockers,
     ...(shorts.length ? { blockerShort: shorts[0], blockerShorts: shorts } : {}), emptyInputs, warnings,

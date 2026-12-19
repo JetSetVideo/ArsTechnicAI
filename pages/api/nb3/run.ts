@@ -12,6 +12,7 @@ import { withPrincipal } from '@/lib/auth/requestAuth';
 import { validateOp, type Nb3Op } from '@/lib/nb3/ops';
 import { Nb3Error, fromDataUrl, runNb3 } from '@/lib/nb3/server';
 import { nb3ErrorResponse } from '@/lib/nb3/errorShape';
+import { isModelMissingMessage, optionRefusalSentence, refusedOptionOf, sentExtras, type SentOptions } from '@/lib/pipeline/generateModels';
 
 export const config = { api: { bodyParser: { sizeLimit: '60mb' }, responseLimit: '2mb' } };
 
@@ -47,12 +48,25 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   } catch (err) {
     // R12 LK1: a key that cannot reach Nano Banana 3 answers the structured R4 shape (card → "Fix model").
     if (err instanceof Nb3Error) {
+      // R17 FIX M1 (BRK-01): a 400 that names an option Nano Banana 3 refused (or any 400 when the op carried R17
+      // options) is the request's fault — say which option and how to reset it, never "model unavailable".
+      const refusal = optionRefusal(v.op, err.status, err.message);
+      if (refusal) return res.status(400).json(refusal);
       const shaped = nb3ErrorResponse(err.status, err.message);
       return res.status(shaped.status).json(shaped.body);
     }
     const message = String(err instanceof Error ? err.message : err).split(apiKey).join('***');
     return res.status(500).json({ error: message });
   }
+}
+
+/** R17 FIX M1: the option-refused answer for a failed edit, or null (then the R12 shape applies). Exported for tests. */
+export function optionRefusal(op: Partial<Nb3Op>, status: number, message: string): { error: string; code: 'option-refused'; option?: string; model: string; google: string } | null {
+  if (op.kind !== 'edit' || status !== 400 || isModelMissingMessage(message)) return null;
+  const sent: SentOptions = { thinking: op.thinking, grounding: op.grounding, safety: op.safety, background: op.background, imageSize: op.size, aspectRatio: op.aspectRatio };
+  const option = refusedOptionOf(400, message, sent);
+  if (!option && !sentExtras({ grounding: op.grounding, safety: op.safety, background: op.background === 'auto' ? undefined : op.background }).length) return null;
+  return { error: optionRefusalSentence('nb3', option, sent), code: 'option-refused', ...(option ? { option } : {}), model: 'gemini-nano-banana-3', google: message.slice(0, 500) };
 }
 
 export default withPrincipal(handler, { allowLocal: true });

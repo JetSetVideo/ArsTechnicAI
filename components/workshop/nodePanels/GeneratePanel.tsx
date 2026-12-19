@@ -24,8 +24,8 @@ import { AddInputChips, GenerateInputList, radioStep, requestSummary, WhatWillBe
 import { planBlockers, saveFolderProblem } from '@/lib/pipeline/runners/generate';
 import { NAME_TOKENS, outputLine } from '@/lib/files/outputName';
 import { MODEL_OPTIONS, modelIdOf, modelTakes, ratioOptionsFor, sizeOptionsFor, thinkingFor } from '@/lib/pipeline/generateModels';
-import { versionRows, batchText, whenText, type VersionRow } from '@/lib/pipeline/versionInfo';
-import { revealInExplorer } from '@/components/layout/explorerReveal';
+import { versionRows, batchText, whenText, lastSaved, type VersionRow } from '@/lib/pipeline/versionInfo';
+import { placeText, placeWord, PROJECT_PLACE, revealInExplorer } from '@/components/layout/explorerReveal';
 import { requestExpandStop } from '@/lib/expand/client';
 import wf from '../WorkshopFlow.module.css';
 import s from './GeneratePanel.module.css';
@@ -35,6 +35,7 @@ import { useCheckedNames } from './nextNames';
 import { currentGenerateField, subscribeGenerateField } from './generateFaceModel';
 import { ModelFixNote, useGenerateRunState, useModelFixFocus } from './GenerateRunState';
 import { ModelChip } from './ModelChip';
+import { stepCount } from './GenerateCardFaceCount';
 import { usePanelSections } from './panelSections';
 
 const DEF = () => PIPELINE_NODE_DEFS.generate;
@@ -117,6 +118,36 @@ export const GENERATE_SECTIONS = [
   { key: 'results', title: 'Results', fields: ['results'] },
 ] as const;
 export type GenerateSectionKey = typeof GENERATE_SECTIONS[number]['key'];
+/**
+ * R17 FIX M9 (panel was 4 screens): the FIRST open of a Generate shows What will be sent + Inputs; the rest start folded
+ * with a one-line summary on their header. A section the user opened or folded keeps that choice (per card type).
+ */
+export const SECTION_OPEN: Record<GenerateSectionKey, boolean> = { sent: true, inputs: true, model: false, output: false, results: false };
+
+/** M9: "Nano Banana 3 · 1:1 · 1K · think medium" — the folded Model & picture header. Pure. */
+export function modelSectionSummary(a: { mode: 'image' | 'text'; model?: string; aspect?: string; size?: string; thinking?: string; count?: number; textPreset?: string }): string {
+  const each = a.count && a.count > 1 ? `${a.count} each` : '';
+  if (a.mode === 'text') return [a.model, a.textPreset, each].filter(Boolean).join(' · ');
+  const shape = !a.aspect ? '' : a.aspect === 'source' ? 'as the source shape' : a.aspect;
+  const think = a.thinking && a.thinking !== 'off' && a.thinking !== 'none' ? `think ${a.thinking}` : '';
+  return [a.model, shape, a.size, think, each].filter(Boolean).join(' · ');
+}
+/** M9: "PNG · Project folder · next R17_Generate_1.png" — the folded Output header. Pure. */
+export function outputSectionSummary(a: { format?: string; where: string; next?: string }): string {
+  const fmt = a.format ? (a.format === 'jpg' ? 'JPEG' : a.format.toUpperCase()) : '';
+  return [fmt, a.where, a.next ? `next ${a.next}` : ''].filter(Boolean).join(' · ');
+}
+/** M9: "3 results · newest today 13:13" — the folded Results header. Pure. */
+export function resultsSectionSummary(rows: readonly Pick<VersionRow, 'at'>[], now = Date.now()): string {
+  if (!rows.length) return 'none yet';
+  const newest = Math.max(...rows.map((r) => r.at || 0));
+  return [`${rows.length} result${rows.length === 1 ? '' : 's'}`, newest ? `newest ${whenText(newest, now)}` : ''].filter(Boolean).join(' · ');
+}
+/** M6: the panel's output line — "Saved <last file> · next <name>" (the next name alone before the first save). Pure. */
+export function savedNextLine(last: string | undefined, next: string, where: string): string {
+  const n = next ? `next ${next}` : 'no file yet';
+  return last ? `Saved ${last} · ${n} · in ${where}` : `${n.charAt(0).toUpperCase()}${n.slice(1)} · in ${where}`;
+}
 /** The section a face word / field request opens (pure). */
 export const sectionOfField = (field: string): GenerateSectionKey | undefined =>
   GENERATE_SECTIONS.find((x) => (x.fields as readonly string[]).includes(field))?.key;
@@ -125,9 +156,9 @@ export const sectionOfField = (field: string): GenerateSectionKey | undefined =>
  * A foldable section. Open/closed is remembered per card TYPE (`usePanelSections`), so folding Inputs on one Generate
  * folds it on every Generate (and after a reload). A face word for one of its fields opens it (a reveal: not a choice).
  */
-const Section: React.FC<{ nodeId: string; type: string; k: GenerateSectionKey; title?: string; count?: string; children: React.ReactNode }> = ({ nodeId, type, k, title, count, children }) => {
+const Section: React.FC<{ nodeId: string; type: string; k: GenerateSectionKey; title?: string; count?: string; summary?: string; children: React.ReactNode }> = ({ nodeId, type, k, title, count, summary, children }) => {
   const sections = usePanelSections(type);
-  const open = sections.isOpen(k);
+  const open = sections.isOpen(k, SECTION_OPEN[k]);
   const def = GENERATE_SECTIONS.find((x) => x.key === k)!;
   const bodyId = useId();
   const request = useSyncExternalStore(subscribeGenerateField, currentGenerateField, () => null);
@@ -143,9 +174,56 @@ const Section: React.FC<{ nodeId: string; type: string; k: GenerateSectionKey; t
         title={open ? `Fold ${label} (remembered for every ${type === 'generate' ? 'Generate' : type} card)` : `Open ${label}`}>
         <ChevronRight size={12} aria-hidden style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 0.15s' }} />
         <span className={s.sectionTitle}>{label}</span>
-        {count && <small className={s.sectionCount}>{count}</small>}
+        {/* M9: a folded section says what it holds in one line ("Nano Banana 3 · 1:1 · 1K · think medium"). */}
+        {!open && summary ? <small className={s.sectionSummary} data-gen-section-summary>{summary}</small>
+          : count && <small className={s.sectionCount}>{count}</small>}
       </button>
       <div id={bodyId} hidden={!open} className={s.sectionBody}>{open && children}</div>
+    </div>
+  );
+};
+
+/**
+ * R17 FIX M8 (ADV-11): How many = a stepper (− n +), never a slider — one click changes it by exactly one, the number
+ * can be typed, and the face word / a fix request focuses the number (`data-gen-param` on the input).
+ */
+const CountStepper: React.FC<{ node: PipelineNode; id: string; extra?: React.ReactNode }> = ({ node, id, extra }) => {
+  const p = paramDef(id);
+  const fid = useId();
+  const setParam = usePipelineStore((st) => st.setParam);
+  const min = p?.min ?? 1;
+  const max = p?.max ?? 6;
+  const value = Math.min(max, Math.max(min, Math.round(Number(val(node, id) ?? min)) || min));
+  const [draft, setDraft] = useState<string | null>(null);
+  const set = (n: number) => { const v = Math.min(max, Math.max(min, Math.round(n))); if (v !== value) setParam(node.id, id, v); };
+  // R17 FIX M8 (face P2): ONE stepper for How many — this one; − / + move by exactly one (`stepCount`, shared rule).
+  const step = (d: -1 | 1) => set(stepCount(value, d, min, max));
+  const commit = () => { if (draft !== null) { const n = Number(draft); if (Number.isFinite(n) && draft.trim() !== '') set(n); setDraft(null); } };
+  if (!p) return null;
+  const unit = value === 1 ? 'picture each' : 'pictures each';
+  return (
+    <div className={wf.field}>
+      <label className={wf.fieldLabel} htmlFor={fid}>{p.label}</label>
+      <div className={s.stepper} role="group" aria-label={`${p.label}: ${value}`} data-gen-stepper={id}>
+        <button type="button" className={s.stepBtn} aria-label={`One fewer (${Math.max(min, value - 1)})`} title={value <= min ? `At least ${min}` : 'One fewer'}
+          aria-disabled={value <= min || undefined} data-gen-step="-1" onClick={() => { if (value > min) step(-1); }}>−</button>
+        <input id={fid} className={s.stepValue} type="text" inputMode="numeric" pattern="[0-9]*" size={2} value={draft ?? String(value)}
+          data-gen-param={id} aria-describedby={undefined}
+          onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') { e.preventDefault(); commit(); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setDraft(null); set(value + 1); }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); setDraft(null); set(value - 1); }
+            else if (e.key === 'Escape') setDraft(null);
+          }} />
+        <button type="button" className={s.stepBtn} aria-label={`One more (${Math.min(max, value + 1)})`} title={value >= max ? `At most ${max}` : 'One more'}
+          aria-disabled={value >= max || undefined} data-gen-step="1" onClick={() => { if (value < max) step(1); }}>+</button>
+        <span className={s.stepUnit}>{unit}</span>
+      </div>
+      {extra}
+      {p.help && withoutPrice(p.help) && <div className={wf.fieldHelp}>{withoutPrice(p.help)}</div>}
     </div>
   );
 };
@@ -286,15 +364,23 @@ export function keepSpaceInPanel(e: { key: string; code?: string; target: EventT
 
 const MODES = ['image', 'text'] as const;
 
+/** M6: "File missing — <name>" (+ where it was). */
+export const missingText = (r: Pick<VersionRow, 'name' | 'where' | 'library'>): string =>
+  `File missing — ${r.name} (not in ${r.library ? 'the project folder' : r.where} any more)`;
+
 /** R17 L8 section 5: one row per version (newest first) — batch, time, file, where; click = the card shows it. */
 const ResultsList: React.FC<{ node: PipelineNode }> = ({ node }) => {
   const rows = useMemo(() => versionRows(node), [node]);
   const selectVariant = usePipelineStore((st) => st.selectVariant);
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
+  // R17 FIX M6 (BRK-07): a version whose file is gone says so (thumbnail error) instead of a blank square.
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   if (!rows.length) return <div className={s.note} data-gen-results-empty>No results yet — Run selection on the toolbar makes the first one.</div>;
   const reveal = async (r: VersionRow) => {
+    if (missing.has(r.id)) { setNote({ id: r.id, text: missingText(r) }); return; }
+    // M7 (ADV-04): revealed where the Explorer lists it (the project folder for project saves).
     const res = await revealInExplorer({ nodeId: node.id, variantId: r.id, src: r.url });
-    setNote(res.ok ? null : { id: r.id, text: res.reason === 'no-row' ? `Kept in ${r.where} as ${r.name} (no Explorer row for it).` : 'Open the Explorer (left side bar) to see it.' });
+    setNote(res.ok ? null : { id: r.id, text: res.reason === 'no-row' ? `In ${r.library ? 'the project folder' : r.where} as ${r.name} (no Explorer row lists it).` : 'Open the Explorer (left side bar) to see it.' });
   };
   return (
     <ol className={s.results} data-gen-results aria-label={`Results of ${node.title}`}>
@@ -303,11 +389,15 @@ const ResultsList: React.FC<{ node: PipelineNode }> = ({ node }) => {
           <button type="button" className={s.resultPick} aria-pressed={r.front} data-gen-result-pick
             title={r.front ? 'The card shows this one' : 'Show this one on the card'}
             onClick={() => { if (!r.front) selectVariant(node.id, r.id); }}>
-            {r.url && !r.text ? <img src={r.url} alt="" className={s.resultThumb} /> : <span className={s.resultThumb} aria-hidden />}
+            {r.url && !r.text && !missing.has(r.id)
+              ? <img src={r.url} alt="" className={s.resultThumb} onError={() => setMissing((m) => new Set(m).add(r.id))} />
+              : <span className={`${s.resultThumb} ${missing.has(r.id) ? s.resultThumbMissing : ''}`} aria-hidden>{missing.has(r.id) ? '?' : null}</span>}
             <span className={s.resultText}>
               <b>{r.n} / {r.of} · {batchText(r)}</b>
               <span>{whenText(r.at)}{r.w && r.h ? ` · ${r.w} × ${r.h}` : ''}</span>
-              <span className={s.resultFile}>{r.where} · {r.name}</span>
+              {missing.has(r.id)
+                ? <span className={`${s.resultFile} ${s.resultMissing}`} data-gen-result-missing>{missingText(r)}</span>
+                : <span className={s.resultFile}>{placeWord(r.where)} · {r.name}</span>}
             </span>
           </button>
           <button type="button" className={`${s.chip} ${s.chipSmall}`} data-gen-result-reveal onClick={() => { void reveal(r); }}
@@ -350,7 +440,10 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const saveTo = String(val(node, 'saveTo') ?? 'project');
   const first = plan.items[0];
   // R16 FIX K5 (ADV-01/11): the names the next run really writes (server-checked; the plan's guess until then).
-  const out = outputLine(plan, node.params, checkedNames);
+  // R17 FIX FACE P3 (M6): the same line as the card — "Saved <last> · next <name>" (title included).
+  const out = outputLine(plan, node.params, checkedNames, lastSaved(versionRows(node)));
+  // M7: one word per place ("Library" from the shared line → "Project folder" until FACE's outputName says it).
+  const outWhere = placeWord(out.where);
 
   const folderProblem = saveFolderProblem(plan, node.params);
   const blockers = planBlockers(plan, node.params);
@@ -384,7 +477,9 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   const modelNote = run.state === 'failed:model' ? (
     <ModelFixNote node={node} failure={run.failure} model={run.model} error={node.error} apiKey={apiKey} hasPicture={hasPicture} />
   ) : null;
-  const latest = node.variants[0];
+  // M6: newest version (versionRows = newest first) for the output line + Results summary.
+  const rows = versionRows(node);
+  const lastRow = rows.find((r) => !r.text) ?? rows[0];
   const setMode = (m: typeof MODES[number], el?: HTMLElement | null) => {
     if (m !== mode) setParam(node.id, 'mode', m);
     const group = el?.parentElement;
@@ -393,9 +488,9 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   // H5: the shapes / sizes this model accepts ("Same as the picture" stays first).
   const shapeOptions: Option[] = [{ value: 'source', label: 'Same as the picture' }, ...ratioOptionsFor(model)];
   const sizeOptions: Option[] = sizeOptionsFor(model).map((o) => ({ ...o, label: String(o.value) }));
-  // H9: the library is flat — say "Library", never "<project>/Generated" (the def label predates H9).
+  // H9 → R17 FIX M7: "Library" means the app's shared library only; a project save is listed in the project's folder.
   const saveToOptions: Option[] = ((paramDef('saveTo')?.options ?? []) as Option[])
-    .map((o) => (o.value === 'project' ? { ...o, label: 'Library' } : o));
+    .map((o) => (o.value === 'project' ? { ...o, label: PROJECT_PLACE } : o));
   const formatOptions: Option[] = (paramDef('format')?.options ?? []) as Option[];
   const transparent = modelTakes(model, 'background') && String(val(node, 'background') ?? '') === 'transparent';
   const formatWhy = (v: string) => (transparent && v === 'jpg' ? 'JPEG has no transparency — choose PNG or WebP, or set Background to Solid' : undefined);
@@ -416,6 +511,12 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
   };
   const extraOptions = (def.params ?? []).filter((p) => p.section === 'Picture' && !PLACED.has(p.id));
   const sum = requestSummary(plan);
+  const modelSummary = modelSectionSummary({
+    mode, model: modelShort, aspect: String(val(node, 'aspectRatio') ?? ''), size: mode === 'image' ? size : undefined,
+    thinking: mode === 'image' && modelTakes(model, 'thinking') ? String(thinkingFor(model, node.params.thinking) ?? '') : undefined,
+    count: Number(val(node, 'variantCount') ?? 1),
+    textPreset: mode === 'text' ? TEXT_PRESETS[String(val(node, 'textPreset')) as keyof typeof TEXT_PRESETS]?.label : undefined,
+  });
   const versions = node.variants.length;
 
   return (
@@ -472,13 +573,13 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
       </Section>
 
       {/* 3. The model and what it makes. */}
-      <Section nodeId={node.id} type={type} k="model" title={mode === 'image' ? 'Model & picture' : 'Model & text'}>
+      <Section nodeId={node.id} type={type} k="model" title={mode === 'image' ? 'Model & picture' : 'Model & text'} summary={modelSummary}>
         {mode === 'image' ? (
           <>
             <ParamField node={node} id="aspectRatio" options={shapeOptions} />
             <ChipRadios node={node} id="imageSize" options={sizeOptions}
               help={maskNote ? <div className={s.warning} data-gen-mask-size>{maskNote}</div> : <div className={wf.fieldHelp}>Bigger pictures take longer and cost more (the price is on Run).</div>} />
-            <ParamField node={node} id="variantCount" extra={<div className={s.note} data-gen-formula>{plan.formula}{batchWhy}</div>} />
+            <CountStepper node={node} id="variantCount" extra={<div className={s.note} data-gen-formula>{plan.formula}{batchWhy}</div>} />
             {modelOption('thinking')}
             {modelOption('background')}
             {modelOption('grounding')}
@@ -491,17 +592,22 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
             <ParamField node={node} id="textFormat" />
             {val(node, 'textFormat') === 'json' && <ParamField node={node} id="jsonFields"
               extra={<small className={s.note}>Fields: {plan.jsonFields.join(', ')}</small>} />}
-            <ParamField node={node} id="variantCount" extra={<div className={s.note} data-gen-formula>{plan.formula}{batchWhy}</div>} />
+            <CountStepper node={node} id="variantCount" extra={<div className={s.note} data-gen-formula>{plan.formula}{batchWhy}</div>} />
             <small className={s.note}>{TEXT_PRESETS[String(val(node, 'textPreset')) as keyof typeof TEXT_PRESETS]?.task}</small>
           </>
         )}
       </Section>
 
       {/* 4. Output: where, under which name, which format. */}
-      <Section nodeId={node.id} type={type} k="output">
+      <Section nodeId={node.id} type={type} k="output" summary={outputSectionSummary({ format: mode === 'image' ? String(val(node, 'format') ?? '') : undefined, where: outWhere, next: out.name })}>
         {/* GN-6: where the next file goes and its name (the same line as the card face). */}
-        <div className={s.outLine} data-gen-out title={out.title} id={namesId}>
-          <span><span data-gen-out-where>{out.where}</span>{out.name ? <> · <b data-gen-out-name>{out.name}</b></> : ' · no file yet'}</span>
+        {/* M6 (ADV-06): the LAST saved file, then the next name — labelled, so the next names are not read as saves. */}
+        <div className={s.outLine} data-gen-out title={placeText(out.title)} id={namesId} aria-label={savedNextLine(lastRow?.name, out.name, outWhere)}>
+          <span>
+            {lastRow && <>Saved <b data-gen-out-last>{lastRow.name}</b>{placeWord(lastRow.where) !== outWhere ? <> in {placeWord(lastRow.where)}</> : null} · </>}
+            {out.name ? <>{lastRow ? 'next' : 'Next'} <b data-gen-out-name>{out.name}</b></> : lastRow ? 'no file yet' : 'No file yet'}
+            {' · in '}<span data-gen-out-where>{outWhere}</span>
+          </span>
         </div>
         {mode === 'image' && <ChipRadios node={node} id="format" options={formatOptions} disabledWhy={formatWhy} />}
         <ParamField node={node} id="nameTemplate" describedBy={namesId} extra={(
@@ -514,7 +620,7 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
             <div className={s.names} data-gen-names>
               <div>→ <b data-gen-name-first>{plan.names.first || '—'}</b></div>
               {plan.counts.runs > 1 && <div>… <b data-gen-name-last>{plan.names.last}</b> <span className={s.dim}>(+{plan.counts.runs - 1} more)</span></div>}
-              <div className={s.dim}>in <span data-gen-folder>{out.where}</span> · never overwrites (a taken name gets _2)</div>
+              <div className={s.dim}>in <span data-gen-folder>{outWhere}</span> · never overwrites (a taken name gets _2)</div>
             </div>
           </>
         )} />
@@ -530,16 +636,16 @@ export function GeneratePanel({ node, apiKey }: NodePanelProps) {
           )} />
         )}
         <ParamField node={node} id="subfolder" extra={saveTo === 'project'
-          ? <small className={s.note}>In the Library a sub-folder becomes a name prefix (shop-…).</small>
+          ? <small className={s.note}>In the project folder a sub-folder becomes a name prefix (shop-…).</small>
           : undefined} />
         <ParamField node={node} id="confirmAbove" />
-        {latest?.meta?.outputPath ? (
-          <div className={s.note} data-gen-last>Last saved: {String(latest.meta.outputPath)}</div>
+        {lastRow && !lastRow.library && lastRow.path ? (
+          <div className={s.note} data-gen-last>Last saved to {lastRow.path}</div>
         ) : null}
       </Section>
 
       {/* 5. Results: every version this card holds. */}
-      <Section nodeId={node.id} type={type} k="results" count={versions ? String(versions) : undefined}>
+      <Section nodeId={node.id} type={type} k="results" count={versions ? String(versions) : undefined} summary={resultsSectionSummary(rows)}>
         <ResultsList node={node} />
       </Section>
 

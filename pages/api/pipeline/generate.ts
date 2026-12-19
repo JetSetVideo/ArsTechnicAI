@@ -11,7 +11,10 @@ import {
 } from '@/lib/pipeline/bananaModels';
 import { recordUsage } from '@/lib/usage/ledger';
 import { costOf, tokensFromGenerateContent } from '@/lib/usage/pricing';
-import { SAFETY_CATEGORIES, SAFETY_THRESHOLDS, modelByApiId, type ModelSafety, type ModelThinking } from '@/lib/pipeline/generateModels';
+import {
+  SAFETY_CATEGORIES, SAFETY_THRESHOLDS, groundingFor, isModelMissingMessage, modelByApiId, optionRefusalSentence, ratioFor,
+  refusedOptionOf, sentExtras, sizeFor, type ModelSafety, type ModelThinking, type SentOptions,
+} from '@/lib/pipeline/generateModels';
 
 // Workshop pipeline generation — Nano Banana 2 (Gemini image) + Gemini text.
 // Uses the user's own Google API key. Other model providers plug in later.
@@ -176,18 +179,39 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const imageConfig: Record<string, string> = {};
   if (isImage && aspectRatio) imageConfig.aspectRatio = aspectRatio;
   if (isImage && imageSize) imageConfig.imageSize = imageSize;
-  const extras = isImage ? imageCallOptions({ thinking, grounding, safety }) : {};
-  const body: Record<string, unknown> = {
-    contents: [{ role: 'user', parts }],
-    generationConfig: {
-      ...(isImage ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
-      ...(typeof temperature === 'number' ? { temperature: Math.max(0, Math.min(2, temperature)) } : {}),
-      ...(Object.keys(imageConfig).length ? { imageConfig } : {}),
-      ...(extras.thinkingConfig ? { thinkingConfig: extras.thinkingConfig } : {}),
-    },
-    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-    ...(extras.tools ? { tools: extras.tools } : {}),
-    ...(extras.safetySettings ? { safetySettings: extras.safetySettings } : {}),
+  const requestedId = (model ?? '') || (isImage ? IMAGE_MODELS[0] : TEXT_MODELS[0]);
+  // R17 FIX M1 (BRK-01): what the request carried — a 400 naming one of these is the REQUEST's fault, never a missing model.
+  const sent: SentOptions = isImage ? { thinking, grounding, safety, imageSize: imageConfig.imageSize, aspectRatio: imageConfig.aspectRatio } : {};
+  /**
+   * The body for ONE candidate. The requested model gets exactly what the card asked; a fallback model gets only the
+   * options IT takes (`thinkingFor`/`groundingFor`/`ratioFor`/`sizeFor` of its own table) — never a refused level.
+   */
+  const bodyFor = (candidate: string): { body: Record<string, unknown>; imageConfig: Record<string, string> } => {
+    const m = candidate === requestedId ? undefined : modelByApiId(candidate);
+    const own = candidate === requestedId || !isImage;
+    const cfgImage: Record<string, string> = { ...imageConfig };
+    if (!own && m && cfgImage.aspectRatio) { const r = ratioFor(m.id, cfgImage.aspectRatio); if (r.ratio) cfgImage.aspectRatio = r.ratio; }
+    if (!own && m && cfgImage.imageSize) { if (m.sendsSize) cfgImage.imageSize = sizeFor(m.id, cfgImage.imageSize).size; else delete cfgImage.imageSize; }
+    const ex = !isImage ? {} : own ? imageCallOptions({ thinking, grounding, safety }) : imageCallOptions({
+      thinking: m?.thinking?.includes(thinking as ModelThinking) ? thinking : undefined,
+      grounding: m ? groundingFor(m.id, grounding).grounding : undefined,
+      safety,
+    });
+    return {
+      imageConfig: cfgImage,
+      body: {
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          ...(isImage ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
+          ...(typeof temperature === 'number' ? { temperature: Math.max(0, Math.min(2, temperature)) } : {}),
+          ...(Object.keys(cfgImage).length ? { imageConfig: cfgImage } : {}),
+          ...(ex.thinkingConfig ? { thinkingConfig: ex.thinkingConfig } : {}),
+        },
+        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+        ...(ex.tools ? { tools: ex.tools } : {}),
+        ...(ex.safetySettings ? { safetySettings: ex.safetySettings } : {}),
+      },
+    };
   };
 
   const tried: string[] = [];
@@ -208,7 +232,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const usd = requestCostUsd(candidate, isImage, refImages.length, prompt.length);
     return usd !== null && usd <= refUsd + 1e-9;
   };
-  type Outcome = { done: true; payload: unknown; status?: number } | { done: false; fatal?: { status: number; error: string } };
+  type Outcome = { done: true; payload: unknown; status?: number } | { done: false; fatal?: { status: number; error: string; body?: Record<string, unknown> } };
 
   const call = async (candidate: string, b: Record<string, unknown>) => {
     upstream += 1;
@@ -217,10 +241,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   const attempt = async (candidate: string): Promise<Outcome> => {
     tried.push(candidate);
+    const { body, imageConfig } = bodyFor(candidate);
     let result = await call(candidate, body);
     let sentImageSize: string | undefined = imageConfig.imageSize;
+    const firstMessage = String(result.json?.error?.message || '');
+    // R17 FIX M1: a 400 naming thinking / search / safety / background is refused AS SENT — stripping the size would
+    // not change Google's answer (BRK-01 made 2 useless calls). Only a size/shape/unnamed 400 keeps R16's retry.
+    const namedFirst = isImage && !result.ok ? refusedOptionOf(result.status, firstMessage, sent) : null;
+    const retrySize = !namedFirst || namedFirst === 'imageSize' || namedFirst === 'aspectRatio';
 
-    if (!result.ok && result.status === 400 && upstream < MAX_UPSTREAM) {
+    if (!result.ok && result.status === 400 && upstream < MAX_UPSTREAM && retrySize) {
       // Older image models refuse imageSize (and some refuse temperature): retry without them,
       // keeping the aspect ratio; only then drop imageConfig entirely. A 400 is not billed.
       const cfg = { ...((body.generationConfig ?? {}) as Record<string, unknown>) };
@@ -284,6 +314,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if (result.status === 429 || lower.includes('quota') || lower.includes('rate limit')) {
       return { done: false, fatal: { status: 429, error: message } };
     }
+    // R17 FIX M1 (BRK-01): a 400 that names an option (or any 400 when the card sent R17 options) is the request's
+    // fault: stop on the REQUESTED model, say which option it refused and how to reset it. No fallback (another model
+    // would make a picture the user did not pick), no model marked failed (no `model-unavailable` code).
+    if (isImage && result.status === 400 && !isModelMissingMessage(message)) {
+      const option = refusedOptionOf(400, message, sent) ?? (namedFirst && namedFirst !== 'imageSize' && namedFirst !== 'aspectRatio' ? namedFirst : null);
+      if (option || sentExtras(sent).length) {
+        const card = modelByApiId(candidate) ?? modelByApiId(requested);
+        const error = card
+          ? optionRefusalSentence(card.id, option, sent)
+          : `${candidate} refused this request — reset the options you changed and run again; nothing was made or paid.`;
+        return { done: false, fatal: { status: 400, error, body: { code: 'option-refused', ...(option ? { option } : {}), model: candidate, google: message.slice(0, 500) } } };
+      }
+    }
     if (isUnavailableModelError(result.status, message) || result.status === 400 || result.status === 403) {
       unavailableSeen = true;
       return { done: false };
@@ -301,7 +344,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     try {
       const outcome = await attempt(candidate);
       if (outcome.done) return answer(outcome);
-      if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate });
+      if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate, ...(outcome.fatal.body ?? {}) });
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }
@@ -318,7 +361,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         if (!priceOk(candidate)) { skippedPricier.push(candidate); continue; }
         const outcome = await attempt(candidate);
         if (outcome.done) return answer(outcome);
-        if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate });
+        if (outcome.fatal) return res.status(outcome.fatal.status).json({ error: outcome.fatal.error, model: candidate, ...(outcome.fatal.body ?? {}) });
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);

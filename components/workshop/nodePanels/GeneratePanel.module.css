@@ -163,3 +163,20 @@
 .regions, .names, .count, .bad, .warning, .blocker, .groupHead small, .roleChip { font-size: 0.69rem; }
 .panel [class*='fieldLabel'], .panel [class*='fieldHelp'], .panel [class*='sliderValue'], .panel [class*='errorText'] { font-size: 0.69rem; }
 .panel [class*='fieldHelp'] { color: #a6a6bf; }
+
+/* ── R17 FIX lane PANEL ─────────────────────────────────────────────────────────────────────────────────────── */
+/* M9: a folded section's one-line summary ("Nano Banana 3 · 1:1 · 1K · think medium"), cut at the right edge. */
+.sectionSummary { margin-left: 8px; min-width: 0; flex: 1 1 auto; text-align: right; font-size: 0.69rem; color: #a6a6bf; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* M8: How many = stepper (− n +), 26 px targets, workshop chip look. */
+.stepper { display: inline-flex; align-items: center; gap: 4px; }
+.stepBtn { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgb(34, 34, 40); color: #e4e4f0; font-size: 0.9rem; line-height: 1; cursor: pointer; }
+.stepBtn:hover { border-color: rgba(255, 255, 255, 0.3); color: #fff; }
+.stepBtn[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+.stepBtn:focus-visible, .stepValue:focus-visible { outline: 2px solid #00d4aa; outline-offset: 1px; }
+.stepValue { width: 34px; height: 26px; text-align: center; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(0, 0, 0, 0.3); color: #fff; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.stepUnit { margin-left: 2px; font-size: 0.69rem; color: #a6a6bf; }
+/* M6: a version whose file is gone. */
+.resultThumbMissing { display: inline-flex; align-items: center; justify-content: center; color: #ffb4a6; border: 1px dashed rgba(255, 140, 120, 0.6); font-size: 0.75rem; }
+.resultMissing { color: #ffb4a6; }
+/* M9: the section title never wraps under its summary — the summary is the part that gets cut. */
+.sectionToggle .sectionTitle { flex: 0 0 auto; white-space: nowrap; }

@@ -94,7 +94,8 @@ describe('1 · a Prompt with text only in params runs (starters out of the box)'
     expect(plan.items[0].stem).toBe('shop-SKU101_white_v{v}');
     expect(plan.names.first).toBe('shop-SKU101_white_v1.png'); // R17 OPTIONS (L6/GX-6): unstored format = the new default, PNG
     // R16 H9: the library is flat — "Library", the sub-folder is a name prefix (no internal "W11" jargon).
-    expect(plan.folderLabel).toBe('Library · names start with shop-');
+    // R17 FIX M7: the project's own folder is "Project folder" (the shared Library is another place).
+    expect(plan.folderLabel).toBe('Project folder · names start with shop-');
     const calls: Call[] = [];
     approveGenerateRun(shots.id, 'first', 1);
     await runGenerate(ctxFor(shots, inputs, { nodes: s.nodes, edges: s.edges }, []), deps(calls));

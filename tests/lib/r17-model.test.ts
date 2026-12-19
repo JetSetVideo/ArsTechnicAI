@@ -106,28 +106,31 @@ describe('L2 · model menu rows (pure)', () => {
 
   it('menu note + price helpers', () => {
     expect(modelMenuNote({ status: 'no-key' })).toMatch(/No Google key yet/);
-    expect(modelMenuNote({ status: 'ready' })).toBe('Models on your key come first. Prices are for one 1K picture.');
+    // R17 FIX M4: menu prices are the card's own (toolbar) price for one picture, not the 1K list price.
+    expect(modelMenuNote({ status: 'ready' })).toBe('Models on your key come first. Prices are for one picture with this card’s settings.');
     expect(pictureUsdLabel(pictureUsd1K('gemini-3-pro-image'))).toBe('≈ $0.134 per picture');
     expect(pictureUsdLabel(pictureUsd1K('gemini-2.5-flash-image'))).toBe('≈ $0.039 per picture');
     expect(pictureUsdLabel(null)).toBe('price unknown');
   });
 });
 
+const noMem = (p: Record<string, unknown>) => { const { __perModel, ...rest } = p; void __perModel; return rest; };  // R17 FIX M2: the switch also writes the per-model memory (out of every key)
+
 describe('L2 · modelSwitch (pure): one patch, refused options snap with a notice', () => {
   it('NB3 1:8 · 8K · web+image search → Pro: 9:16, 4K, web only; label "Switched Night to Nano Banana Pro"', () => {
     const sw = modelSwitch(card({ model: 'nb3', aspectRatio: '1:8', imageSize: '8K', thinking: 'medium', grounding: 'web-image' }, 'Night'), 'pro')!;
     expect(sw.label).toBe('Switched Night to Nano Banana Pro');
-    expect(sw.patch).toEqual({ model: 'pro', aspectRatio: '9:16', imageSize: '4K', grounding: 'web' });
+    expect(noMem(sw.patch)).toEqual({ model: 'pro', aspectRatio: '9:16', imageSize: '4K', grounding: 'web' });
     expect(sw.notices).toHaveLength(3);
     expect(sw.notices.join(' | ')).toMatch(/Shape 1:8 → 9:16.*Size 8K → 4K.*web only/);
   });
   it('thinking "medium" → NB2 (minimal/high) snaps to the nearest lower level; background is announced, not sent', () => {
     const sw = modelSwitch(card({ model: 'nb3', thinking: 'medium', background: 'transparent', aspectRatio: '16:9', imageSize: '1K' }), 'nb2')!;
-    expect(sw.patch).toEqual({ model: 'nb2', thinking: 'minimal' });
+    expect(noMem(sw.patch)).toEqual({ model: 'nb2', thinking: 'minimal' });
     expect(sw.notices.some((n) => /background/.test(n))).toBe(true);
   });
   it('a choice the new model takes is kept untouched; same model / unknown id → null', () => {
-    expect(modelSwitch(card({ model: 'nb3', aspectRatio: '16:9', imageSize: '2K' }), 'nb2')!.patch).toEqual({ model: 'nb2' });
+    expect(noMem(modelSwitch(card({ model: 'nb3', aspectRatio: '16:9', imageSize: '2K' }), 'nb2')!.patch)).toEqual({ model: 'nb2' });
     expect(modelSwitch(card({ model: 'nb3' }), 'nb3')).toBeNull();
     expect(modelSwitch(card({ model: 'nb3' }), 'imagen-9')).toBeNull();
   });

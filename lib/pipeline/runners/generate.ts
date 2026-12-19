@@ -135,7 +135,8 @@ function isNotSent(k: string): boolean {
 /** Params that change what is sent (prompt, model, shape…); naming / saving params are left out (H6). */
 function batchParams(params: Record<string, unknown>): string {
   return JSON.stringify(Object.keys(params ?? {}).sort()
-    .filter((k) => !isNotSent(k))
+    // R17 FIX M2: a field written back as undefined (a model round trip restoring "unset") = the field absent.
+    .filter((k) => !isNotSent(k) && params[k] !== undefined)
     .map((k) => [k, params[k]]));
 }
 
@@ -189,6 +190,19 @@ export function madeKeys(node: { id: string; params?: Record<string, unknown> })
   return raw.keys.filter((k): k is string => typeof k === 'string');
 }
 
+/**
+ * R17 FIX M3 (BRK-03/04): the ledger keys written BEFORE R17 FIX code ran on this card — the only ones an R16
+ * compatibility key may match. `r17` = the first key this code added (keys are appended in order, so every key before
+ * it is older); no marker = every key is older; a marker no longer in the list (cap dropped it) = none is.
+ */
+export function madeKeysBefore17(node: { id: string; params?: Record<string, unknown> }): string[] {
+  const keys = madeKeys(node);
+  const mark = (node.params?.[MADE_PARAM] as { r17?: unknown } | undefined)?.r17;
+  if (typeof mark !== 'string') return keys;
+  const at = keys.indexOf(mark);
+  return at < 0 ? [] : keys.slice(0, at);
+}
+
 /** The ledger with `keys` added (same object when nothing is new). Capped by count, oldest dropped. */
 export function withMade(node: { id: string; params: Record<string, unknown> }, keys: readonly string[]): Record<string, unknown> {
   const have = madeKeys(node);
@@ -196,8 +210,14 @@ export function withMade(node: { id: string; params: Record<string, unknown> }, 
   const add = keys.filter((k) => typeof k === 'string' && k && !set.has(k) && (set.add(k), true));
   if (!add.length) return node.params;
   const all = [...have, ...add];
-  return { ...node.params, [MADE_PARAM]: { of: node.id, keys: all.length > MADE_CAP ? all.slice(all.length - MADE_CAP) : all } };
+  const prev = (node.params?.[MADE_PARAM] as { of?: unknown; r17?: unknown } | undefined);
+  // M3: mark where the keys made by this code start (kept once set; `__made` is out of every key).
+  const r17 = prev?.of === node.id && typeof prev.r17 === 'string' ? prev.r17 : add[0];
+  return { ...node.params, [MADE_PARAM]: { of: node.id, keys: all.length > MADE_CAP ? all.slice(all.length - MADE_CAP) : all, r17 } };
 }
+
+/** R17 FIX M3: stamped on every version this code makes — R16 compatibility keys never match it (`meta.keyV17`). */
+export const KEY_V17_META = 'keyV17';
 
 const metaStr = (v: NodeVariant | undefined, k: string): string | undefined =>
   typeof v?.meta?.[k] === 'string' ? (v.meta[k] as string) : undefined;
@@ -218,6 +238,12 @@ function onCardKeys(variants: readonly NodeVariant[]): Set<string> {
   return on;
 }
 
+/** R17 FIX M3: the same, from versions made BEFORE R17 FIX only (no `meta.keyV17`) — what the R16 call key may match. */
+function onCardKeysBefore17(variants: readonly NodeVariant[], all: Set<string>): Set<string> {
+  const older = variants.filter((v) => v.meta?.[KEY_V17_META] !== true);
+  return older.length === variants.length ? all : onCardKeys(older);
+}
+
 /**
  * What a Run (scope) would do now. Pure: card, toolbar quote and runner share it.
  * R16 FIX K1 (BRK-01/02/03): freshness is per ITEM, across every batch on the card — an item whose key is on a kept
@@ -234,8 +260,14 @@ export function pendingRun(node: { id: string; params: Record<string, unknown>; 
   const batchKeyNow = () => (batchKeyMemo ??= batchKeyOf(plan, 'all', node.params));
   const variants = node.variants ?? [];
   const on = onCardKeys(variants);
+  // R17 FIX M3 (BRK-03): the R16 CALL key (r16CallOf maps an R17-only NB2 value onto the R16 call) counts only against
+  // a version made before R17 — a deliberate R17 change (NB2 thinking high, 512, a strip) is a NEW item. The older key
+  // families (d807c11 run-number keys, R10–R15 file-name keys) hash a different recipe and stay recognised on EVERY
+  // version (money guard H6: a batch saved before R16 is never paid again).
+  const old = on.size ? onCardKeysBefore17(variants, on) : on;
   const isDone = (it: PlanItem): boolean => on.has(itemKey(plan, it))
-    || (on.size > 0 && (on.has(r16v1ItemKey(plan, it)) || on.has(legacyItemKey(plan, it)) || on.has(r16CallItemKey(plan, it))));
+    || (on.size > 0 && (on.has(r16v1ItemKey(plan, it)) || on.has(legacyItemKey(plan, it))))
+    || (old.size > 0 && old.has(r16CallItemKey(plan, it)));
   const left = on.size ? all.filter((it) => !isDone(it)) : all;
   const leftSet = new Set(left);
   const doneItems = left.length === all.length ? [] : all.filter((it) => !leftSet.has(it)).map((it) => itemKey(plan, it));
@@ -255,7 +287,13 @@ export function pendingRun(node: { id: string; params: Record<string, unknown>; 
   }
   const items = scope === 'first' ? left.slice(0, 1) : left;
   const ledger = new Set(madeKeys(node));
-  const again = ledger.size ? items.filter((it) => ledger.has(itemKey(plan, it))) : [];
+  // R17 FIX M3 (BRK-04): "made before and taken off the card" checks the same key family as "done" — the item key,
+  // and for keys written before R17 the older keys too (an R16-made edge card asks first, K1).
+  const ledgerOld = ledger.size ? new Set(madeKeysBefore17(node)) : ledger;
+  const madeBefore = (it: PlanItem): boolean => ledger.has(itemKey(plan, it))
+    || ledger.has(r16v1ItemKey(plan, it)) || ledger.has(legacyItemKey(plan, it))
+    || (ledgerOld.size > 0 && ledgerOld.has(r16CallItemKey(plan, it)));
+  const again = ledger.size ? items.filter(madeBefore) : [];
   return {
     items, usd: items.reduce((sum, it) => sum + it.usd, 0), saved: all.length - left.length,
     resuming: left.length < all.length, upToDate: false, get batchKey() { return batchKeyNow(); },
@@ -316,11 +354,20 @@ export const CHANGED_DURING_RUN = 'changed during the run — applies next run (
 /** R16 STR-07: an answer that says the model does not exist / is not served — every later item fails the same way. */
 export const MODEL_GONE_RE = /not found|not supported|no longer available|is not available|unknown model|model .*does not exist/i;
 
+/** R17 FIX M1: route code for "the model refused an option of this request" (400, nothing billed). */
+export const OPTION_REFUSED = 'option-refused';
+/** Thrown for an `option-refused` answer: the message is the card's one sentence (which option, how to reset it). */
+export class OptionRefusedError extends Error {
+  constructor(message: string, readonly option?: string) { super(message); this.name = 'OptionRefusedError'; }
+}
+
 async function postJson(f: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}, model?: string): Promise<any> {
   const resp = await f(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const data = await resp.json().catch(() => ({}));
   // R12 R4: `code: 'model-unavailable'` answers become a ModelUnavailableError (the card shows "Fix model").
   // R16 STR-07: the model rides along so a raw "not found" becomes a model failure that stops the batch.
+  // R17 FIX M1: an option the model refused is NOT a model failure (no fallback, no model marked failed).
+  if (!resp.ok && data?.code === OPTION_REFUSED) throw new OptionRefusedError(String(data.error || 'The model refused an option.'), typeof data.option === 'string' ? data.option : undefined);
   if (!resp.ok) throw apiErrorFrom(url, resp.status, data, model);
   return data;
 }
@@ -412,6 +459,8 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
   /** R16 STAB-01: every item of this batch saved so far (earlier runs + this one), stamped on each new version. */
   const doneItems = [...pending.doneItems];
   let switchNote: string | undefined;
+  /** R17 FIX M1: the one sentence of an option the model refused (the whole batch stops on it). */
+  let refused: string | undefined;
   const params = node.params;
   const saveTo = String(paramOf<string>(params, 'saveTo') ?? 'project');
   const headers: Record<string, string> = project.id ? { 'x-ars-project': encodeURIComponent(project.id) } : {};
@@ -524,7 +573,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
           name: savedFile.fileName, outputPath: savedFile.outputPath, folder: savedFile.folder, url: savedFile.url,
           width: savedFile.width, height: savedFile.height, model: usedModel, __prompt: item.prompt,
           vars: item.vars, item: item.setLabel, run: item.n, generated: true,
-          batchKey: pending.batchKey, batchRun: pending.batchRun, batchTotal, itemKey: itemKey(plan, item),
+          batchKey: pending.batchKey, batchRun: pending.batchRun, batchTotal, itemKey: itemKey(plan, item), [KEY_V17_META]: true,
           doneItems: [...doneItems, itemKey(plan, item)],
           ...(switchNote ? { fellBackFrom: plan.call.model } : {}),
           // R17 (OPTIONS P4): Google requires showing its search suggestions with grounded results [IG] — keep them.
@@ -537,6 +586,13 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
       if (saveStop) throw new SaveStop(saveStop, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      // R17 FIX M1: every later item would be refused the same way — stop, say it once, mark no model failed.
+      if (err instanceof OptionRefusedError) {
+        refused = message;
+        if (items.length - done - 1 > 0 && saved > 0) problems.push(`${message} (${items.length - done - 1} not run)`);
+        else if (saved > 0) problems.push(message);
+        break;
+      }
       if (!(err instanceof SaveStop && err.kept)) problems.push(`Run ${item.n}${item.setLabel ? ` (${item.setLabel})` : ''}: ${message}`);
       if (err instanceof SaveStop) {
         problems.push(`Stopped: the file could not be saved, so nothing more was sent (${items.length - done - 1} not run). Fix Save to and press Run all — saved items are not paid again.`);
@@ -565,6 +621,7 @@ export async function runGenerate(ctx: RunContext, deps: GenerateDeps): Promise<
     const live = await Promise.resolve(deps.liveBatchKey(node.id)).catch(() => undefined);
     if (live && live !== startKey) problems.push(CHANGED_DURING_RUN);
   }
+  if (saved === 0 && refused) throw new OptionRefusedError(refused);
   if (saved === 0) throw new Error(problems.join('\n') || 'Nothing was generated');
   if (problems.length) ctx.warn?.(`${before + saved} of ${batchTotal} saved · ${problems.join(' · ')}`);
 }

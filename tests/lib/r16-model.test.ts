@@ -148,8 +148,8 @@ describe('generatePlan — H1 NB3 from words, any picture role', () => {
     const empty = generatePlan(gen(), [wire(mk('import', 'e1', { title: 'Shots' }), 'out', 'pictures')]);
     expect(empty.blockerShort).toBe('Give “Shots” (Pictures is empty)');
   });
-  it('folder label says Library (H9)', () => {
-    expect(generatePlan(gen(), [wire(promptOf('x'), 'text', 'prompt')], { project: 'Paris' }).folderLabel).toBe('Library');
+  it('folder label says Project folder (H9 → R17 FIX M7)', () => {
+    expect(generatePlan(gen(), [wire(promptOf('x'), 'text', 'prompt')], { project: 'Paris' }).folderLabel).toBe('Project folder');
   });
 });
 

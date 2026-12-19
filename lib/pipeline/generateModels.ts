@@ -329,3 +329,194 @@ export function modelTakes(model: GenerateModelId, param: 'thinking' | 'backgrou
 
 /** "up to 14 pictures: 10 objects + 4 people" — the reference limit line for Inputs / the model menu. */
 export const refLimitLine = (model: GenerateModelId): string => MODEL_OPTIONS[model].refs.note;
+
+// ── R17 FIX MONEY M1 — a refused option is not a missing model ─────────────────────────────────────────────────────
+
+/** Options Google may refuse with a 400 that names them (field words in its message). */
+export type RefusableOption = 'thinking' | 'grounding' | 'safety' | 'background' | 'imageSize' | 'aspectRatio';
+/** What the request carried (stored values or request values, any spelling). */
+export type SentOptions = Partial<Record<RefusableOption, unknown>>;
+
+/** Field words Google uses for each option (snake or camel case, as in its 400 messages). */
+const OPTION_RE: [RefusableOption, RegExp][] = [
+  ['thinking', /thinking/i],
+  ['grounding', /google_?search|image_?search|web_?search|search_?types|grounding|\btools?\b|retrieval/i],
+  ['safety', /safety|harm_?(category|block)|\bthreshold\b/i],
+  ['background', /background/i],
+  ['imageSize', /image_?size/i],
+  ['aspectRatio', /aspect_?ratio/i],
+];
+/** A message that says the MODEL is missing (never an option refusal). */
+const MODEL_MISSING_RE = /\bmodels\/[\w.\-]+|not supported for (generatecontent|interactions)|\bmodel\b[^.]*\bnot (found|available)\b|\bis not found\b/i;
+
+/** A value the request really carried (grounding 'off' and safety 'default' are what an empty request means). */
+const sentValue = (v: unknown, option?: RefusableOption): boolean => v !== undefined && v !== null && v !== ''
+  && !(option === 'grounding' && v === 'off') && v !== 'default' && !(option === 'background' && v === 'auto');
+
+/**
+ * The option a 400 answer refused, or null. Only a 400 (Google's "bad request") can be an option refusal; a message
+ * that names a missing model never is. Among the options the message names, the ones the request really carried win.
+ */
+export function refusedOptionOf(status: number, message: string, sent: SentOptions = {}): RefusableOption | null {
+  if (status !== 400 || !message || MODEL_MISSING_RE.test(message)) return null;
+  const named = OPTION_RE.filter(([, re]) => re.test(message)).map(([o]) => o);
+  if (!named.length) return null;
+  return named.find((o) => sentValue(sent[o], o)) ?? named[0];
+}
+
+/** True when a 400 message says the model itself is missing / not served (then a fallback may be tried). */
+export const isModelMissingMessage = (message: string): boolean => MODEL_MISSING_RE.test(message);
+
+/** The R17 options a request carried beyond R16's (a generic 400 with any of them is the request's fault, M1). */
+export function sentExtras(sent: SentOptions): RefusableOption[] {
+  return (['thinking', 'grounding', 'safety', 'background'] as const).filter((o) => sentValue(sent[o], o));
+}
+
+/** Field label as the panel shows it (lib/pipeline/nodes/generate.ts). */
+export const OPTION_FIELD_LABELS: Record<RefusableOption, string> = {
+  thinking: 'Thinking', grounding: 'Search Google', safety: 'Safety filter', background: 'Background', imageSize: 'Size', aspectRatio: 'Shape',
+};
+
+const lowerOf = (v: unknown) => (typeof v === 'string' ? v.toLowerCase() : v);
+/** Plain words for one option value ("Think hard (slowest)", "Search the web and Google Images"). */
+export function optionValueLabel(option: RefusableOption, value: unknown): string {
+  const v = lowerOf(value);
+  if (option === 'thinking') return THINKING_LABELS[v as ModelThinking] ?? String(value);
+  if (option === 'grounding') return GROUNDING_LABELS[v as ModelGrounding] ?? String(value);
+  if (option === 'safety') {
+    const id = (Object.keys(SAFETY_THRESHOLDS) as (keyof typeof SAFETY_THRESHOLDS)[]).find((k) => k === v || SAFETY_THRESHOLDS[k] === v);
+    return SAFETY_LABELS[(id ?? v) as ModelSafety] ?? String(value);
+  }
+  if (option === 'background') return BACKGROUND_LABELS[v as ModelBackground] ?? String(value);
+  if (option === 'imageSize') return SIZE_LABELS[String(value).toUpperCase()] ?? String(value);
+  return String(value);
+}
+
+/** The value that resets a refused option (what an empty request means) + its words. */
+export function optionResetOf(option: RefusableOption, model: GenerateModelId): { value: string; label: string } {
+  const m = MODEL_OPTIONS[model];
+  if (option === 'thinking') { const t = m.thinkingUnset ?? 'minimal'; return { value: t, label: THINKING_LABELS[t] }; }
+  if (option === 'grounding') return { value: 'off', label: GROUNDING_LABELS.off };
+  if (option === 'safety') return { value: 'default', label: SAFETY_LABELS.default };
+  if (option === 'background') return { value: 'auto', label: BACKGROUND_LABELS.auto };
+  if (option === 'imageSize') return { value: m.defaultSize, label: SIZE_LABELS[m.defaultSize] ?? m.defaultSize };
+  return { value: 'source', label: 'Same as the picture' };
+}
+
+/** Marker words every option-refusal sentence carries (`optionRefusalOf` reads a stored card error back). */
+const REFUSED_WORDS = 'refused the option';
+const REFUSED_SETTINGS = 'refused the settings';
+
+/**
+ * M1: ONE sentence for the card — which option the model refused, and the fix (reset that option). When Google names
+ * no option but R17 options were sent, every sent option is listed.
+ */
+export function optionRefusalSentence(model: GenerateModelId, option: RefusableOption | null, sent: SentOptions = {}): string {
+  const short = MODEL_OPTIONS[model].short;
+  if (option) {
+    const field = OPTION_FIELD_LABELS[option];
+    const value = sent[option];
+    const reset = optionResetOf(option, model);
+    return `${short} ${REFUSED_WORDS} ${field}${sentValue(value, option) ? ` “${optionValueLabel(option, value)}”` : ''} — set ${field} back to “${reset.label}” and run again; nothing was made or paid.`;
+  }
+  const extras = sentExtras(sent);
+  const list = extras.map((o) => `${OPTION_FIELD_LABELS[o]} “${optionValueLabel(o, sent[o])}”`).join(', ');
+  return `${short} ${REFUSED_SETTINGS} ${list} — set ${extras.length === 1 ? 'it' : 'them'} back to the default and run again; nothing was made or paid.`;
+}
+
+/** A stored card error → the refused option (null = not an option refusal; 'settings' = several, none named). */
+export function optionRefusalOf(error: unknown): { option: RefusableOption | 'settings'; sentence: string } | null {
+  if (typeof error !== 'string') return null;
+  const line = error.split('\n').find((l) => l.includes(` ${REFUSED_WORDS} `) || l.includes(` ${REFUSED_SETTINGS} `));
+  if (!line) return null;
+  if (line.includes(` ${REFUSED_SETTINGS} `)) return { option: 'settings', sentence: line };
+  const after = line.split(` ${REFUSED_WORDS} `)[1] ?? '';
+  const option = (Object.keys(OPTION_FIELD_LABELS) as RefusableOption[]).find((o) => after.startsWith(OPTION_FIELD_LABELS[o]));
+  return { option: option ?? 'settings', sentence: line };
+}
+
+// ── R17 FIX MONEY M2 — settings survive a model round trip ─────────────────────────────────────────────────────────
+
+/** Per-model memory of the card's own options: `params.__perModel[modelId]` (`__` = out of every key, H6). */
+export const PER_MODEL_PARAM = '__perModel';
+/** The options a switch may snap (safety, background, prompt… are never touched by a switch). */
+export const PER_MODEL_FIELDS = ['aspectRatio', 'imageSize', 'thinking', 'grounding'] as const;
+type PerModelField = typeof PER_MODEL_FIELDS[number];
+type PerModelMemory = Partial<Record<GenerateModelId, Partial<Record<PerModelField, unknown>>>>;
+
+const THINK_ORDER: readonly ModelThinking[] = ['minimal', 'medium', 'high'];
+const FIELD_NAMES: Record<PerModelField, string> = { aspectRatio: 'Shape', imageSize: 'Size', thinking: 'Thinking', grounding: 'Search Google' };
+
+/** Words for a remembered value (undefined = what the empty field means on that model). */
+function memoryWords(f: PerModelField, v: unknown, to: GenerateModelId): string {
+  if (f === 'aspectRatio') return v === undefined || v === 'source' ? '“Same as the picture”' : String(v);
+  if (f === 'imageSize') return String(v ?? MODEL_OPTIONS[to].defaultSize);
+  if (f === 'thinking') { const t = thinkingFor(to, v); return t ? `“${THINKING_LABELS[t]}”` : '“not sent”'; }
+  return `“${GROUNDING_LABELS[groundingFor(to, v).grounding]}”`;
+}
+
+export interface ModelSwitchPatch {
+  /** Params to write in ONE store write (model + options + the memory). */
+  patch: Record<string, unknown>;
+  /** One per option that had to snap, or that came back from memory (plain words). */
+  notices: string[];
+  /** True when the card's own options for `to` came back from memory (a round trip). */
+  restored: boolean;
+}
+
+/**
+ * M2: switch a Generate card's options from its model to `to`. The options the card has NOW are remembered for the
+ * model it leaves (`params.__perModel[from]`); when the card was on `to` before, ITS options come back exactly — a
+ * round trip A → B → A restores the same call, so the same item keys (0 calls) — and each one that differs from what
+ * the card shows now is announced ("Size back to 8K (Nano Banana 3's own setting)"). A first visit snaps what `to`
+ * refuses to the nearest value it takes, each with a notice (L2). Pure.
+ */
+export function modelSwitchPatch(params: Record<string, unknown>, to: GenerateModelId): ModelSwitchPatch {
+  const from = modelIdOf(params);
+  const next = MODEL_OPTIONS[to];
+  const stored = params[PER_MODEL_PARAM] && typeof params[PER_MODEL_PARAM] === 'object' ? params[PER_MODEL_PARAM] as PerModelMemory : {};
+  const own: Partial<Record<PerModelField, unknown>> = {};
+  for (const f of PER_MODEL_FIELDS) if (params[f] !== undefined) own[f] = params[f];
+  const memory: PerModelMemory = { ...stored, [from]: own };
+  const patch: Record<string, unknown> = { model: to };
+  const notices: string[] = [];
+  const back = from !== to ? stored[to] : undefined;
+  if (back) {
+    for (const f of PER_MODEL_FIELDS) {
+      const want = back[f];
+      if (want === params[f]) continue;
+      patch[f] = want;  // undefined = unset on `to` (paramOf / sizeFor / thinkingFor read it as the empty field)
+      notices.push(`${FIELD_NAMES[f]} back to ${memoryWords(f, want, to)} (${next.short}'s own setting on this card)`);
+    }
+    patch[PER_MODEL_PARAM] = memory;
+    return { patch, notices, restored: true };
+  }
+  const r = ratioFor(to, params.aspectRatio);
+  if (r.changed && r.ratio) {
+    patch.aspectRatio = r.ratio;
+    notices.push(`Shape ${params.aspectRatio} → ${r.ratio}${RATIO_HINTS[r.ratio] ? ` (${RATIO_HINTS[r.ratio]})` : ''} — ${next.short} has no ${params.aspectRatio}`);
+  }
+  if (typeof params.imageSize === 'string' && params.imageSize) {
+    const z = sizeFor(to, params.imageSize);
+    if (z.changed) { patch.imageSize = z.size; notices.push(`Size ${params.imageSize} → ${z.size} — ${next.short} has no ${params.imageSize}`); }
+  }
+  const levels = next.thinking;
+  if (levels && typeof params.thinking === 'string' && !levels.includes(params.thinking as ModelThinking)) {
+    const at = THINK_ORDER.indexOf(params.thinking as ModelThinking);
+    const best = at < 0 ? levels[0] : [...levels].sort((a, b) => Math.abs(THINK_ORDER.indexOf(a) - at) - Math.abs(THINK_ORDER.indexOf(b) - at) || THINK_ORDER.indexOf(a) - THINK_ORDER.indexOf(b))[0];
+    patch.thinking = best;
+    notices.push(`Thinking “${THINKING_LABELS[params.thinking as ModelThinking] ?? params.thinking}” → “${THINKING_LABELS[best]}” — ${next.short} has no such level`);
+  }
+  if (next.grounding && typeof params.grounding === 'string' && params.grounding !== 'off') {
+    const g = groundingFor(to, params.grounding);
+    if (g.changed) {
+      patch.grounding = g.grounding;
+      notices.push(g.grounding === 'off' ? `Search Google turned off — ${next.short} cannot search` : `Search Google → web only — ${next.short} has no image search`);
+    }
+  }
+  if (!next.background && (params.background === 'transparent' || params.background === 'opaque')) {
+    notices.push(`${next.short} has no background choice — “${BACKGROUND_LABELS[params.background]}” is not sent`);
+  }
+  patch[PER_MODEL_PARAM] = memory;
+  return { patch, notices, restored: false };
+}

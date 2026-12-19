@@ -192,7 +192,7 @@ export async function runSaveButton(nodeId: string, button: Pick<SaveButton, 'id
     case 'save-project':
     case 'save-library': {
       const r = await saveCharacter(nodeId, button.id === 'save-project' ? 'project' : 'library');
-      return { title: r.scope === 'library' ? 'Saved to the library' : 'Saved to this project', message: find(r, `find it in Explorer › Characters › ${r.scope === 'library' ? 'Library' : 'Saved in this project'}`) };
+      return { title: r.scope === 'library' ? 'Saved to shared characters' : 'Saved to this project', message: find(r, `find it in Explorer › Characters › ${r.scope === 'library' ? 'Shared characters' : 'Saved in this project'}`) };
     }
     case 'update': {
       const r = await updateSavedCopy(nodeId);
@@ -202,7 +202,7 @@ export async function runSaveButton(nodeId: string, button: Pick<SaveButton, 'id
     case 'move-library':
     case 'move-project': {
       const r = await moveSavedCopy(nodeId, button.id === 'move-library' ? 'library' : 'project');
-      return { title: r.scope === 'library' ? 'Moved to the library' : 'Moved to this project', message: find(r, `now in Explorer › Characters › ${r.scope === 'library' ? 'Library' : 'Saved in this project'}`) };
+      return { title: r.scope === 'library' ? 'Moved to shared characters' : 'Moved to this project', message: find(r, `now in Explorer › Characters › ${r.scope === 'library' ? 'Shared characters' : 'Saved in this project'}`) };
     }
     case 'save-new': {
       const r = await saveAsNewCharacter(nodeId, button.scope ?? 'library');

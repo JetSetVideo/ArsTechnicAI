@@ -88,7 +88,8 @@
   color: #fcd0d0;
   font-weight: 500;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  /* R17 fix-integrate: a refused-option sentence names the option AND its reset — 3 lines so it is never cut. */
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -159,24 +160,44 @@
 }
 .more { flex: none; color: #c4c4d6; padding-top: 4px; white-space: nowrap; }
 
-.output { flex-wrap: nowrap; align-items: flex-start; }
-.arrow { flex-shrink: 0; color: #b3b3c9; margin-top: 6px; }
-/* The real file name must be readable: wrap (any character) up to three lines (a batch range: first … last) instead of an ellipsis (R16 FIX ADV-10). */
+.output { flex-wrap: nowrap; align-items: center; }
+.arrow { flex-shrink: 0; color: #b3b3c9; }
+/* R17 FIX M6 / M5: ONE line, never wraps — "Saved <last> · next <name>"; each name keeps its distinguishing tail
+   (middle ellipsis, GenerateVersionStrip `MidName`), so the face height is the same before and after a batch. */
 .file {
   font-weight: 500;
   color: #e6e6f2;
   min-width: 0;
   flex: 1 1 auto;
   text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
   line-height: 1.3;
-  padding-top: 3px;
-  padding-bottom: 3px;
 }
+.fileLead { flex: none; color: #c4c4d6; font-weight: 500; }
+.file > span[title] { flex: 0 1 auto; }
+.fileMore { flex: none; color: #c4c4d6; font-weight: 500; }
+
+/* R17 FIX M6 (BRK-07): the shown picture's file is gone. */
+.missing {
+  align-self: stretch;
+  justify-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 10px;
+  color: #fcd0d0;
+  text-align: center;
+  border: 1px dashed rgba(252, 208, 208, 0.45);
+  border-radius: 6px;
+  margin: 4px;
+}
+.missingText { font-weight: 600; overflow-wrap: anywhere; }
 
 .body {
   flex: 1;

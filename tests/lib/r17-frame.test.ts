@@ -47,8 +47,10 @@ describe('L4 · hand resize keeps the picture whole', () => {
     expect(CARD).toMatch(/img\[data-gen-face-picture\]/);
   });
   it('the first picture of a run refits a sliver preview (before J03: 3 px) — once, never on load', () => {
-    expect(CARD).toMatch(/const FIRST_PICTURE_MIN_BOX = 96;/);
-    expect(CARD).toMatch(/useRef<'none' \| 'waiting' \| 'had'>\(active\?\.image \? 'had' : 'none'\)/);
+    // R17 FIX M5: the sliver constant moved to cardFit (FIRST_PICTURE_SLIVER = 96, pure `firstPictureFits`, which also
+    // refits on bands > 2 px — ADV-01) and the state is cardFit's FirstPictureState (re-armed on picture loss, BRK-05).
+    expect(CARD).toMatch(/firstPictureFits\(\{ box:/);
+    expect(CARD).toMatch(/useRef<FirstPictureState>\(active\?\.image \? 'had' : 'none'\)/);
   });
 });
 

@@ -26,13 +26,14 @@ describe('L7 versionRows — batch n of m, time, file, place (pure)', () => {
   it('user card: newest first, 2 batches, Library, front flagged', () => {
     const rows = versionRows(userCard());
     expect(rows.map((r) => [r.id, r.n, r.of, r.batch, r.batchOf, r.front, r.where, r.w, r.h])).toEqual([
-      ['v2', 2, 2, 2, 2, true, 'Library', 1344, 756],
-      ['v1', 1, 2, 1, 2, false, 'Library', 1152, 864],
+      // R17 FIX M7: the project's own folder is "Project folder".
+      ['v2', 2, 2, 2, 2, true, 'Project folder', 1344, 756],
+      ['v1', 1, 2, 1, 2, false, 'Project folder', 1152, 864],
     ]);
     expect(rows[0].name).toBe('New-character---Asset-Graph_generate_1.png');
     expect(rows[0].prompt).toBe('A Renault 1910 car');
-    expect(versionLine(rows[0], T2 + 60_000)).toBe('2 / 2 · Batch 2 of 2 · today 11:52 · Library · New-character---Asset-Graph_generate_1.png');
-    expect(versionLine(rows[1], T2 + 86_400_000)).toBe('1 / 2 · Batch 1 of 2 · yesterday 11:48 · Library · New-character---Asset-Graph_generate_1_2.webp');
+    expect(versionLine(rows[0], T2 + 60_000)).toBe('2 / 2 · Batch 2 of 2 · today 11:52 · Project folder · New-character---Asset-Graph_generate_1.png');
+    expect(versionLine(rows[1], T2 + 86_400_000)).toBe('1 / 2 · Batch 1 of 2 · yesterday 11:48 · Project folder · New-character---Asset-Graph_generate_1_2.webp');
   });
   it('one batch of 3 pictures: picture k of 3; resumed batch keeps its batchRun; legacy versions = own batch', () => {
     const v = (id: string, at: number, batchRun?: string): NodeVariant => ({ id, label: `${id}.png`, createdAt: at, image: `/generated/${id}.png`,
@@ -95,7 +96,8 @@ describe('L5 the exact prompt on the card (pure)', () => {
 describe('L2 the model word sits in the sentence', () => {
   it('4th word = model, from the plan label (short name only)', () => {
     const w = faceSentence(plan(), { model: 'nb3' });
-    expect(w[3]).toMatchObject({ lead: 'with', text: 'Nano Banana 3', field: 'model', dim: false });
+    // R17 FIX M8: the lead carries the " · " separator ("… · 1K · with Nano Banana 3").
+    expect(w[3]).toMatchObject({ lead: '· with', text: 'Nano Banana 3', field: 'model', dim: false });
   });
 });
 
@@ -103,7 +105,9 @@ describe('L10 a failed run = one plain sentence + fixes; raw text only in detail
   it('model failures name the model and offer the switch first, then the key', () => {
     const f = faceFailure('404 models/gemini-nano-banana-3 is not found for API version v1beta', { modelFailed: true, model: 'Nano Banana 3', alternative: { id: 'nb2', short: 'Nano Banana 2' } });
     expect(f.text).toBe('Nano Banana 3 is not available to your key.');
-    expect(f.fixes.map((x) => x.label)).toEqual(['Use Nano Banana 2', 'Check the key']);
+    // R17 FIX (integrate): ONE fix per failure — the served alternative, else the key (was: switch + key).
+    expect(f.fixes.map((x) => x.label)).toEqual(['Use Nano Banana 2']);
+    expect(faceFailure('404 not found', { modelFailed: true, model: 'Nano Banana 3' }).fixes.map((x) => x.label)).toEqual(['Check your key in Settings → AI Models']);
     expect(f.details).toContain('v1beta');
     expect(f.text).not.toContain('v1beta');
   });

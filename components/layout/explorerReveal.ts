@@ -73,10 +73,56 @@ export async function revealInExplorer(t: RevealTarget): Promise<RevealResult> {
   if (!(await ensureExplorerOpen())) return { ok: false, reason: 'no-explorer' };
   const project = useUserStore.getState().currentProject as { id?: string } | null | undefined;
   const path = useFileStore.getState().currentProjectPath;
-  const candidates = revealCandidates(t, { id: project?.id, path });
-  if (t.src) candidates.push(...filesListingPicture(useFileStore.getState().rootNodes, t.src));
+  const candidates = revealOrder(revealCandidates(t, { id: project?.id, path }),
+    t.src ? filesListingPicture(useFileStore.getState().rootNodes, t.src) : []);
   for (const c of candidates) {
     if (await trySelect(c)) return { ok: true, path: c };
   }
   return { ok: false, reason: 'no-row' };
+}
+
+/** Folder of the Explorer that lists the app's shared Library (public/generated files no project owns). */
+export const LIBRARY_FOLDER = '/library';
+
+/**
+ * R17 FIX M7 (ADV-04): one meaning per word. "Library" = the app's shared picture library only (the Explorer's Library
+ * folder: files no project owns). A Generate save with `saveTo: 'project'` is owned by the project, so the Explorer lists
+ * it under the PROJECT's folder (disk scan: owner → project folder; live: the canvas row) — that place is called
+ * "Project folder" on every surface, and Show in Explorer reveals that row.
+ */
+export const PROJECT_PLACE = 'Project folder';
+/** The word for a save place: the plan/version word "Library" (saveTo 'project') → "Project folder"; real folders unchanged. */
+export const placeWord = (where: string): string => (where === 'Library' ? PROJECT_PLACE : where);
+/** The same in a sentence (tooltips of the shared output line): "in Library" / "the Library" → the project folder. */
+export const placeText = (text: string): string =>
+  text.replace(/\bthe Library\b/g, 'the project folder').replace(/\bin Library\b/g, 'in the project folder').replace(/\bLibrary\b/g, PROJECT_PLACE);
+
+/**
+ * Rows to try, in order: the project folder's canvas row (where the Explorer lists a card's saved picture), then a
+ * Library folder row naming the file (older saves no project owns), then any other row naming it. Pure.
+ */
+export function revealOrder(canvasRows: string[], fileRows: string[]): string[] {
+  const lib = fileRows.filter((p) => p.startsWith(`${LIBRARY_FOLDER}/`));
+  const other = fileRows.filter((p) => !p.startsWith(`${LIBRARY_FOLDER}/`));
+  return [...new Set([...canvasRows, ...lib, ...other])];
+}
+
+/**
+ * R17 FIX M6 (ADV-03): a file name split for a MIDDLE ellipsis — the head may be cut (CSS text-overflow), the tail
+ * never: it keeps the part that tells the files of one batch apart (`_generate_4.png`, `_1_2.webp`) and the
+ * extension. Tail = the last two `_`/`-` parts + extension when that fits in `max` characters, else the last part,
+ * else the last `max - 4` characters. Pure.
+ */
+export function splitFileName(name: string, max = 16): { head: string; tail: string } {
+  const s = String(name ?? '');
+  if (s.length <= max) return { head: '', tail: s };
+  const ext = /\.[A-Za-z0-9]{1,5}$/.exec(s)?.[0] ?? '';
+  const stem = s.slice(0, s.length - ext.length);
+  const cuts: number[] = [];
+  for (let i = stem.length - 1; i > 0 && cuts.length < 2; i -= 1) if (stem[i] === '_' || stem[i] === '-') cuts.push(i);
+  // `cuts` = [last separator, the one before]: try the longer tail first, then the shorter one.
+  const fits = [...cuts].reverse().find((c) => s.length - c <= max);
+  const at = fits ?? s.length - Math.max(4, max - 4);
+  if (at <= 0) return { head: '', tail: s };
+  return { head: s.slice(0, at), tail: s.slice(at) };
 }

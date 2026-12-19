@@ -4,7 +4,8 @@
  * Admin, Data, Storage, Search, Usage, Help & About.
  * Larger window (900x700), all essential options.
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { isSettingsTab } from './shellEvents';
 import {
   X, Key, Palette, Save, RotateCcw, Info, UserRound,
   HelpCircle, Wifi, Pencil, Check, Keyboard, Search,
@@ -99,11 +100,15 @@ interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultTab?: SettingsTab;
+  /** R17 FIX M10 (ADV-07): a field to scroll to and focus when Settings opens ("Check the key" → the API key). */
+  focusField?: 'key';
 }
 
 // ─── Component ──────────────────────────────────────────────────────
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, defaultTab = 'account' }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, defaultTab: askedTab = 'account', focusField }) => {
+  // R17 FIX M10 (BRK-08): a tab id Settings does not have opens the default tab, never a blank modal.
+  const defaultTab: SettingsTab = isSettingsTab(askedTab) ? askedTab : 'account';
   const { settings, updateSettings, updateAIProvider, updateAppearance, resetSettings } = useSettingsStore();
   const log = useLogStore((s) => s.log);
   const publishingAccounts = useDashboardStore((s) => s.publishingAccounts);
@@ -115,6 +120,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, d
   useEffect(() => {
     if (isOpen && defaultTab) setActiveTab(defaultTab);
   }, [isOpen, defaultTab]);
+
+  // R17 FIX M10 (ADV-07): "Check the key" lands ON the key field — scrolled to the middle and focused (setTimeout, not
+  // rAF: a hidden tab never fires rAF). Only when asked; ⌘, and the tab list keep their plain behaviour.
+  const keyFieldRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!isOpen || focusField !== 'key' || activeTab !== 'models') return;
+    const t = window.setTimeout(() => {
+      const el = keyFieldRef.current;
+      if (!el) return;
+      el.scrollIntoView({ block: 'center' });
+      el.focus({ preventScroll: true });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [isOpen, focusField, activeTab]);
 
   // Auth state
   const authUser = useAuthStore((s) => s.user);
@@ -425,7 +444,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, d
                       <label className={styles.connField}>
                         <span>API key (all models)</span>
                         <span style={{ display: 'flex', gap: 6 }}>
-                          <input style={inputStyle} type={showApiKey['global'] ? 'text' : 'password'} autoComplete="off"
+                          <input ref={keyFieldRef} data-settings-api-key aria-label="API key (all models)" style={inputStyle} type={showApiKey['global'] ? 'text' : 'password'} autoComplete="off"
                             value={localApiKey} onChange={e => setLocalApiKey(e.target.value)} placeholder="Paste your provider key" />
                           <button type="button" onClick={() => toggleApiKey('global')} aria-label={showApiKey['global'] ? 'Hide key' : 'Show key'}
                             style={{ background: 'none', border: '1px solid var(--border-color)', borderRadius: 5, cursor: 'pointer', color: 'var(--text-muted)', padding: '0 8px' }}>

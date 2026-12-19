@@ -56,6 +56,8 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import styles from './ExplorerPanel.module.css';
 import { CharacterList } from '../workshop/cast/CharacterList';
+import { splitFileName } from './explorerReveal';
+import { whenText } from '@/lib/pipeline/versionInfo';
 import type { FileNode, Asset } from '@/types';
 import { WORKSPACE_DEFAULTS, WORKSPACE_PROTECTED_PATHS, WORKSPACE_ROOT_PATHS } from '@/constants/workspace';
 
@@ -294,6 +296,16 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
   // A picture the canvas no longer holds, still listed in the project's folder (G2).
   const kept = node.type !== 'folder' && node.path.includes(KEPT_FILE_SEGMENT);
   const [trashFree, setTrashFree] = useState(false);
+  // R17 FIX M6 (ADV-03 / BRK-07): which file and when — the name keeps its tail (`_4.png`) under a middle ellipsis, the
+  // row shows its date + time, and a file that is gone says so instead of a blank thumbnail.
+  const [missing, setMissing] = useState(false);
+  useEffect(() => { setMissing(false); }, [picture]);
+  const at = node.type !== 'folder' ? (node.asset?.modifiedAt || node.asset?.createdAt || 0) : 0;
+  const when = at > 0 ? whenText(at) : '';
+  const parts = splitFileName(node.name);
+  const rowTitle = node.type === 'folder' ? undefined
+    : [missing ? `File missing — ${node.name}` : node.name, when ? `saved ${when}` : '', kept ? 'not on the canvas any more; kept in this project\'s folder' : '']
+      .filter(Boolean).join(' · ');
 
   useEffect(() => {
     if (!menuOpen || !kept || !onCheckTrash) { setTrashFree(false); return; }
@@ -339,7 +351,8 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
         role="treeitem"
         aria-selected={isSelected}
         data-kept={kept ? 'true' : undefined}
-        title={kept ? `${node.name} — not on the canvas any more; kept in this project's folder` : undefined}
+        data-file-missing={missing ? 'true' : undefined}
+        title={rowTitle}
       >
         {depth > 0 && (
           <span className={styles.guides} aria-hidden>
@@ -365,10 +378,12 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
           >
             {folderShowsOpen ? <FolderOpen size={16} /> : <Folder size={16} />}
           </button>
-        ) : picture ? (
+        ) : picture && !missing ? (
           <span className={styles.fileThumb} style={kept ? { opacity: 0.5 } : undefined}>
-            <img src={picture} alt="" />
+            <img src={picture} alt="" onError={() => setMissing(true)} />
           </span>
+        ) : picture ? (
+          <span className={`${styles.fileThumb} ${styles.fileThumbMissing}`} aria-hidden>?</span>
         ) : (
           <span className={styles.icon} style={{ color: node.asset ? (ICON_COLORS[node.asset.type] ?? undefined) : undefined }}>{getFileIcon({ ...node, expanded: isExpanded })}</span>
         )}
@@ -388,11 +403,19 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
-          <span className={styles.name} style={kept ? { opacity: 0.6, fontStyle: 'italic' } : undefined}>
-            {node.name}
+          <span className={`${styles.name} ${node.type !== 'folder' ? styles.fileName : ''}`} style={kept ? { opacity: 0.6, fontStyle: 'italic' } : undefined}
+            data-file-name={node.type !== 'folder' ? node.name : undefined}>
+            {node.type === 'folder' ? node.name : (
+              <>
+                {missing && <span className={styles.missingWord}>File missing — </span>}
+                {parts.head && <span className={styles.nameHead}>{parts.head}</span>}
+                <span className={styles.nameTail}>{parts.tail}</span>
+              </>
+            )}
             {kept && <span className="sr-only"> (not on the canvas)</span>}
           </span>
         )}
+        {!editing && when && <span className={styles.when} data-file-when>{when}</span>}
 
         {!editing && node.type === 'folder' && (
           <span className={styles.childCount}>{node.children?.length ?? 0}</span>

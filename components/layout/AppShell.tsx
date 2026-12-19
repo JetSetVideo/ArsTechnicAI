@@ -3,7 +3,7 @@ import { TopBar } from './TopBar';
 import { ExplorerPanel } from './ExplorerPanel';
 import { WorkshopFlow } from '../workshop/WorkshopFlow';
 import { SettingsModal, type SettingsTab } from './SettingsModal';
-import { OPEN_EXPLORER_EVENT, OPEN_SETTINGS_EVENT } from './shellEvents';
+import { OPEN_EXPLORER_EVENT, OPEN_SETTINGS_EVENT, settingsRequest, type ShellSettingsFocus } from './shellEvents';
 import { PanelErrorBoundary } from '../ui/PanelErrorBoundary';
 import { useLogStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
@@ -41,6 +41,7 @@ export const AppShell: React.FC = () => {
   const [layout, setLayout] = useState<WorkspaceLayout>(DEFAULT_LAYOUT);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string | undefined>(undefined);
+  const [settingsFocus, setSettingsFocus] = useState<ShellSettingsFocus | undefined>(undefined);
 
   // A trackpad pinch never zooms the whole interface: over the canvas it zooms
   // the canvas (WorkshopFlow); over panels and bars it does nothing.
@@ -152,8 +153,10 @@ export const AppShell: React.FC = () => {
   // (`ars:open-explorer`) through window events — no synthetic ⌘, keydown, no click on the rail by its title.
   useEffect(() => {
     const openSettings = (e: Event) => {
-      const tab = (e as CustomEvent<{ tab?: SettingsTab }>).detail?.tab;
-      if (tab) setSettingsInitialTab(tab);
+      // R17 FIX M10 (BRK-08): only real tab ids; an unknown tab opens the default tab (never a blank modal).
+      const req = settingsRequest((e as CustomEvent).detail);
+      setSettingsInitialTab(req.tab);
+      setSettingsFocus(req.focus);
       setSettingsOpen(true);
     };
     const openExplorer = () => setLayout((prev) => (prev.explorer.visible ? prev : { ...prev, explorer: { ...prev.explorer, visible: true } }));
@@ -245,7 +248,7 @@ export const AppShell: React.FC = () => {
         </div>
       </div>
 
-      <SettingsModal isOpen={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} defaultTab={settingsInitialTab as SettingsTab | undefined} />
+      <SettingsModal isOpen={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); setSettingsFocus(undefined); }} defaultTab={settingsInitialTab as SettingsTab | undefined} focusField={settingsFocus} />
 
       {/* First-run onboarding overlay — Design.md §22 */}
       {onboardingStep > 0 && (

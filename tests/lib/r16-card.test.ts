@@ -15,16 +15,17 @@ const plan = (over: Partial<FacePlan> = {}): FacePlan => ({
 describe('GN-6 outputLine — one truth for card + panel (H9)', () => {
   it('names the flat library, never <project>/Generated', () => {
     const l = outputLine(plan(), { saveTo: 'project' });
-    expect(l).toMatchObject({ name: 'Paris_Generate_1.webp', where: 'Library', text: 'Library · Paris_Generate_1.webp', files: 1, library: true });
+  // R17 FIX M7 (panel P3): a project save is the "Project folder" (Explorer › Projects › <project>), not the shared Library.
+    expect(l).toMatchObject({ name: 'Paris_Generate_1.webp', where: 'Project folder', text: 'Project folder · Paris_Generate_1.webp', files: 1, library: true });
     expect(l.text).not.toContain('Generated');
     expect(l.title).toContain('nothing is overwritten');
   });
   it('defaults to the library when saveTo is unset', () => {
-    expect(outputLine(plan()).where).toBe('Library');
+    expect(outputLine(plan()).where).toBe('Project folder');
   });
   it('a batch shows first … last and the count', () => {
     const l = outputLine(plan({ names: { first: 'a_1.webp', last: 'a_6.webp', repeats: 0 }, items: Array.from({ length: 6 }, () => ({ name: 'a', ext: 'webp' })) }), {});
-    expect(l.text).toBe('Library · a_1.webp … a_6.webp');
+    expect(l.text).toBe('Project folder · a_1.webp … a_6.webp');
     expect(l.files).toBe(6);
     expect(l.title).toContain('(6)');
   });
@@ -35,7 +36,7 @@ describe('GN-6 outputLine — one truth for card + panel (H9)', () => {
     expect(outputLine(plan(), { saveTo: 'same' }).library).toBe(true);
   });
   it('nothing to save yet → says so', () => {
-    expect(outputLine(plan({ names: { first: '', last: '', repeats: 0 }, items: [] }), {}).text).toBe('Library · no file yet');
+    expect(outputLine(plan({ names: { first: '', last: '', repeats: 0 }, items: [] }), {}).text).toBe('Project folder · no file yet');
   });
 });
 
@@ -44,11 +45,13 @@ describe('H3 face sentence — every option word opens its field', () => {
   it('image: Make ‹N pictures› ‹shape› ‹size› with ‹model›, defaults dim (S3)', () => {
     const w = faceSentence(plan(), {});
     expect(w.map((x) => [x.lead ?? '', x.text, x.field, !!x.dim])).toEqual([
-      ['Make', '1 picture', 'variantCount', true], ['', 'square', 'aspectRatio', true], ['', '1K', 'imageSize', true],
-      ['with', 'Nano Banana 2', 'model', true],
+      // R17 FIX M8 (ADV-10): parts separated by " · " — "Make 1 picture · square · 1K · with Nano Banana 2".
+      ['Make', '1 picture', 'variantCount', true], ['·', 'square', 'aspectRatio', true], ['·', '1K', 'imageSize', true],
+      ['· with', 'Nano Banana 2', 'model', true],
     ]);
     const set = faceSentence(plan({ counts: { sets: 1, lists: 1, count: 2, runs: 2 }, items: [{ pictures: [{}] }], modelLabel: 'Nano Banana 3 · words or pictures → picture' }), { variantCount: 2, aspectRatio: 'source', imageSize: '2K', model: 'nb3' });
-    expect(set.map((x) => x.text)).toEqual(['2 pictures', 'shape of the picture', '2K', 'Nano Banana 3']);
+    // R17 FIX M8: the source ratio reads "as the source shape" (was "shape of the picture" — broken grammar, ADV-10).
+    expect(set.map((x) => x.text)).toEqual(['2 pictures', 'as the source shape', '2K', 'Nano Banana 3']);
     expect(faceSentence(plan(), { aspectRatio: '16:9' })[1]).toMatchObject({ text: '16:9', dim: false });
   });
   it('text: Write ‹task› as ‹format› with ‹text model›', () => {
@@ -59,15 +62,16 @@ describe('H3 face sentence — every option word opens its field', () => {
   it('every word has an accessible name ending in "change it"', () => {
     for (const w of faceSentence(plan(), {})) expect(w.label).toMatch(/— change it$/);
   });
-  it('S4: a blocker is a question (short form first), a batch shows its formula, a single run shows nothing', () => {
+  it('S4: a blocker is a question (short form first); a batch or a single run shows nothing (R17 FIX M8: batch maths in the panel only)', () => {
     expect(faceStatus(plan({ blockers: ['Long blocker sentence'], blockerShort: 'Wire a Prompt or a picture' }))).toMatchObject({ kind: 'question', text: 'Wire a Prompt or a picture', field: 'inputs' });
     expect(faceStatus(plan({ blockers: ['A', 'B'] }))?.text).toBe('A (+1 more in the inspector)');
-    expect(faceStatus(plan({ counts: { sets: 3, lists: 2, count: 1, runs: 6 }, formula: '3 × 2 × 1 = 6 runs' }))).toMatchObject({ kind: 'batch', text: '3 × 2 × 1 = 6 runs' });
+    // R17 FIX M8 (ADV-10, parent decision): "1 × 1 × 4 = 4 runs" was formula jargon on the face — the panel keeps it.
+    expect(faceStatus(plan({ counts: { sets: 3, lists: 2, count: 1, runs: 6 }, formula: '3 × 2 × 1 = 6 runs' }))).toBeNull();
     expect(faceStatus(plan())).toBeNull();
   });
   it('faceModel joins sentence + status + output line', () => {
     const m = faceModel(plan(), { saveTo: 'project' });
-    expect(m.output.text).toBe('Library · Paris_Generate_1.webp');
+    expect(m.output.text).toBe('Project folder · Paris_Generate_1.webp');  // R17 FIX M7
     expect(m.words).toHaveLength(4);
   });
   it('field requests reach subscribers; selectors target the panel fields', () => {
@@ -89,7 +93,7 @@ describe('real plan → face (fresh Generate, no inputs)', () => {
   it('asks for an input (never red), names the library', () => {
     expect(p.blockers.length).toBeGreaterThan(0);
     expect(m.status?.kind).toBe('question');
-    expect(m.output.where).toBe('Library');
+    expect(m.output.where).toBe('Project folder');  // R17 FIX M7
     expect(m.output.text).not.toMatch(/Paris film\/Generated/);
   });
 });

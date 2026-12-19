@@ -9,7 +9,7 @@
 //
 // Status · model live in the header subtitle (R17 L1: never a price on the card).
 import { outputLine, type OutputLine, type OutputLinePlan } from '@/lib/files/outputName';
-import { MODEL_OPTIONS } from '@/lib/pipeline/generateModels';
+import { MODEL_OPTIONS, optionRefusalOf } from '@/lib/pipeline/generateModels';
 
 /** Inspector fields a face word opens (= `data-gen-param` ids in GeneratePanel, plus the inputs list). */
 export type GenerateFaceField =
@@ -61,15 +61,17 @@ export function faceSentence(plan: FacePlan, params: Record<string, unknown>): F
   }
   const ratio = str(params.aspectRatio) || 'source';
   const hasPicture = (plan.items ?? []).some((it) => (it.pictures?.length ?? 0) > 0);
-  const shape = ratio === 'source' ? (hasPicture ? 'shape of the picture' : 'square') : ratio;
+  // R17 FIX M8 (ADV-10): "Make 4 pictures · as the source shape · 1K · with Nano Banana 3" — the source ratio reads as
+  // words, the parts are separated by " · " (no broken grammar), and the batch maths stay in the panel.
+  const shape = ratio === 'source' ? (hasPicture ? 'as the source shape' : 'square') : ratio;
   const size = str(params.imageSize) || '1K';
   const model = faceModelName(plan, params);
   return [
-    { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many each: ${count} — change it` },
-    { text: shape, field: 'aspectRatio', dim: ratio === 'source', label: `Shape: ${ratio === 'source' ? `same as the picture (${shape} now)` : shape} — change it` },
-    { text: size, field: 'imageSize', dim: !params.imageSize, label: `Size: ${size} — change it` },
+    { lead: 'Make', text: plural(count, 'picture'), field: 'variantCount', dim: params.variantCount === undefined, label: `How many: ${plural(count, 'picture')} — change it` },
+    { lead: '·', text: shape, field: 'aspectRatio', dim: ratio === 'source', label: `Shape: ${ratio === 'source' ? (hasPicture ? 'the same shape as the source picture' : 'square (no source picture yet)') : shape} — change it` },
+    { lead: '·', text: size, field: 'imageSize', dim: !params.imageSize, label: `Size: ${size} — change it` },
     // R17 L2: the 4th word = the model (the face draws it as the ModelChip; the menu says what each model does).
-    { lead: 'with', text: model, field: 'model', dim: !params.model, label: `Model: ${model} — change it` },
+    { lead: '· with', text: model, field: 'model', dim: !params.model, label: `Model: ${model} — change it` },
   ];
 }
 
@@ -126,6 +128,9 @@ export interface FaceFailure {
   details: string;
 }
 
+/** The key fix, in the words every failure surface uses (runState `modelFailureFix`). */
+export const KEY_FIX_LABEL = 'Check your key in Settings → AI Models';
+
 const KEY_RE = /api[_ ]?key|unauthori[sz]ed|permission[_ ]denied|\b40[13]\b|invalid key|key (?:is )?not valid/i;
 const QUOTA_RE = /quota|rate[- ]?limit|resource[_ ]exhausted|\b429\b|too many requests/i;
 
@@ -137,11 +142,16 @@ export function faceFailure(error: string, ctx: { modelFailed?: boolean; model?:
   const details = error.trim();
   const model = ctx.model || 'This model';
   if (ctx.modelFailed) {
+    // R17 FIX (integrate): ONE fix — a served model to switch to, else the key (never "choose another model").
     const fixes: FaceFailure['fixes'] = ctx.alternative
       ? [{ id: 'switch', label: `Use ${ctx.alternative.short}`, model: ctx.alternative.id }]
-      : [{ id: 'models', label: 'Choose another model' }];
-    fixes.push({ id: 'key', label: 'Check the key' });
+      : [{ id: 'key', label: KEY_FIX_LABEL }];
     return { kind: 'model', text: `${model} is not available to your key.`, fixes, details };
+  }
+  // R17 FIX M1 (money P4): an option the model refused — its own sentence (which option + how to reset it), opens the settings.
+  const refusal = optionRefusalOf(details);
+  if (refusal) {
+    return { kind: 'other', text: refusal.sentence, fixes: [{ id: 'models', label: refusal.option === 'settings' ? 'Open the settings' : 'Open that setting' }], details };
   }
   if (KEY_RE.test(details)) {
     return { kind: 'key', text: 'Google refused the key.', fixes: [{ id: 'key', label: 'Check the key' }], details };
@@ -186,9 +196,8 @@ export function faceStatus(plan: FacePlan, waitsFor: readonly string[] = []): Fa
     // R16 FIX K4 (ADV-07): the tooltip repeats the same short fix as toolbar + subtitle; long reasons stay in the inspector.
     return { kind: 'question', text: `${text}${more}`, title: `${text}${more}`, field: 'inputs' };
   }
-  if ((plan.counts?.runs ?? 1) > 1) {
-    return { kind: 'batch', text: plan.formula, title: `${plan.formula} — pictures × list values × how many each`, field: 'variantCount' };
-  }
+  // R17 FIX M8 (ADV-10): the batch maths ("1 × 1 × 4 = 4 runs") live in the panel only — the sentence already says
+  // how many pictures; a formula line on the face was jargon and took the picture's height (ADV-01).
   return null;
 }
 

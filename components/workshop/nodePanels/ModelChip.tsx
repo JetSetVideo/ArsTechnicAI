@@ -22,6 +22,8 @@ import { usePipelineStore } from '@/stores/pipelineStore';
 import { useSettingsStore } from '@/stores';
 import { useToastStore } from '@/stores/toastStore';
 import { useKeyModels } from '@/lib/ai/keyModels';
+import { modelMenuPrices } from '@/lib/pipeline/runQuote';
+import { useUserStore } from '@/stores/userStore';
 import {
   cardModel, modelFailureFor, modelFailuresVersion, modelMenuNote, modelMenuRows, modelParamOf, modelSwitch,
   subscribeModelFailures, type ModelMenuRow,
@@ -82,7 +84,13 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
   const cardTitle = node.title || 'Generate';
 
   const rows: ModelMenuRow[] = useMemo(
-    () => (open ? modelMenuRows(node, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key }) : []),
+    () => {
+      if (!open) return [];
+      // R17 FIX M4 (money P3): the menu price = the toolbar's 1-picture price with THIS card's settings (once per open).
+      const st = usePipelineStore.getState();
+      const prices = node.type === 'generate' ? modelMenuPrices(st.nodes.find((n) => n.id === node.id) ?? node, st.nodes, st.edges, { project: useUserStore.getState().currentProject?.name || undefined }) : undefined;
+      return modelMenuRows(node, { served: km.served, worked: km.worked, failed: km.failed, failure: modelFailureFor(node.id), apiKey: key, ...(prices ? { prices } : {}) });
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [open, node.params, node.type, node.id, km, key],
   );
@@ -232,7 +240,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({ node, apiKey, placement, c
               <span className={s.rowHead}>
                 <span className={s.check} aria-hidden="true">{r.current ? <Check size={12} /> : null}</span>
                 <span className={s.rowName}>{r.short}</span>
-                {r.keyNote && <span className={`${s.key} ${r.enabled ? '' : s.keyOff}`}>{r.keyNote}</span>}
+                {r.keyNote && <span className={`${s.key} ${r.enabled && !r.keyNote.startsWith('failed') ? '' : s.keyOff}`} data-gen-model-key>{r.keyNote}</span>}
                 <span className={s.price} data-gen-model-price>{r.price}</span>
               </span>
               <span className={s.rowLine}>{[r.does, r.refs].filter(Boolean).join(' · ')}</span>
