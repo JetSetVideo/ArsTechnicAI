@@ -15,7 +15,7 @@ import { CUT_NAME_TEMPLATE, CUT_TYPE } from '@/lib/cut/types';
 import { cutFacts, cutPlan, cutSentence, keepShapes, piecesOf, pieceStem, sentenceText, specFromParams } from '@/lib/cut/plan';
 import { lastSaved, versionRows } from '@/lib/pipeline/versionInfo';
 import { nodePosition, usePipelineStore } from '@/stores/pipelineStore';
-import { PanelSection, WhatWillBeMade, OutputBlock, NameTokens, NamePreview, useFolderPicker, ChooseFolderRow, RunThisCardButton } from '../nodePanels/panelKit';
+import { PanelSection, WhatWillBeMade, OutputBlock, NameTokens, NamePreview, useFolderPicker, ChooseFolderRow, RunThisCardButton, ResultsList, resultsSectionSummary } from '../nodePanels/panelKit';
 import { registerNodePanel, type NodePanelEntry, type NodePanelProps } from '../nodePanels/registry';
 import wf from '../WorkshopFlow.module.css';
 import gs from '../nodePanels/GeneratePanel.module.css';
@@ -236,6 +236,12 @@ export const CutPanel: React.FC<NodePanelProps> = ({ node: propNode }) => {
           <p className={styles.muted}>Free — runs on this computer, no AI. Run again with the same cuts makes no new files.</p>
         </OutputBlock>
       </PanelSection>
+
+      {node.variants.some((v) => v.image) && (
+        <PanelSection type={CUT_TYPE} k="results" title="Pieces" typeWord="Cut" summary={resultsSectionSummary(versionRows(node))} reveal={reveal(node.id)}>
+          <ResultsList node={node} hook="cut" />
+        </PanelSection>
+      )}
 
       {large && <CutEditor node={node} sources={sources} index={index} onIndex={setIndex} onClose={() => setLarge(false)} />}
     </div>

@@ -10,8 +10,7 @@ import { useEffect } from 'react';
 import { focusTargetFilmBand, publishFilmSelection, sendSelectionToFilm } from '../film/links/filmActions';
 import { revealCards } from '../film/links/revealCards';
 import { focusCanvas } from './canvasAnnouncer';
-// The Import card's "▶ Make a film" chip registers itself (registerCardNote holds one note per type).
-import '../film/links/MakeFilmChip';
+// Film from pictures: F, Add to film, or a wire into a Film card. The Import card no longer draws a Make a film chip.
 
 interface SelectionLike {
   pickedOrSelected: readonly string[];

@@ -62,7 +62,7 @@ export const EDIT_TOOLS: EditTool[] = [
     ],
   },
   {
-    id: 'edit-character', label: 'Character & expression', hint: 'Swap or restyle a character, change a face or pose', icon: 'user', group: 'fix',
+    id: 'edit-character', label: 'Character & expression', hint: 'Replace a character, or change clothes, face or pose', icon: 'user', group: 'fix',
     modes: [
       { id: 'character', label: 'Character', hint: 'Swap or restyle a character', engine: { kind: 'retouch', op: 'character' } },
       { id: 'expression', label: 'Expression', hint: 'Change face / pose', engine: { kind: 'retouch', op: 'expression' } },

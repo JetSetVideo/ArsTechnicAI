@@ -3,7 +3,6 @@
 // Film, the chip shows that Film instead.
 import React, { useMemo } from 'react';
 import { usePipelineStore, nodePosition, nodeSize } from '@/stores/pipelineStore';
-import { registerCardNote } from '@/components/workshop/nodePanels/registry';
 import { sourceAssets } from '@/lib/film/entries';
 import { FILM_CARD_W, FILM_MEDIA_PORT, FILM_TYPE } from '@/lib/film/model';
 import { freeSpot } from '@/lib/pipeline/placement';
@@ -67,4 +66,5 @@ export const MakeFilmChip: React.FC<{ node: PipelineNode }> = ({ node }) => {
   );
 };
 
-registerCardNote('import', MakeFilmChip);
+// The Import card no longer draws this chip: the picture, kind tag and versions badge own the face.
+// Film from an Import still works with F, Add to film, or a wire into a Film card.

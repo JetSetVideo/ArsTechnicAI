@@ -272,7 +272,7 @@ export const AppShell: React.FC = () => {
               <div className={styles.onboardingBody}>
                 <div className={styles.onboardingIcon}>📥</div>
                 <h2 className={styles.onboardingTitle}>Import or Generate</h2>
-                <p className={styles.onboardingText}>Click <b>+ Add node</b> (or press N), add an <b>Import</b> card and bring in your pictures, then press <b>▶ Make a film</b> on it — a Film card that plays in one click. Files dragged into the Explorer on the left work too.</p>
+                <p className={styles.onboardingText}>Click <b>+ Add node</b> (or press N), add an <b>Import</b> card and bring in your pictures, then press <b>F</b> to make a Film card that plays in one click. Files dragged into the Explorer on the left work too.</p>
               </div>
             )}
             {onboardingStep === 2 && (

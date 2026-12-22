@@ -34,7 +34,7 @@ export function thumbLabel(r: VersionRow, now = Date.now()): string {
   return `Version ${r.n} of ${r.of} — ${batchText(r)}, ${whenText(r.at, now)}, ${r.where}, ${r.name}${r.front ? ' (shown)' : ''}`;
 }
 
-export function GenerateVersionStrip({ node }: { node: PipelineNode }) {
+export function GenerateVersionStrip({ node, compact = false }: { node: PipelineNode; compact?: boolean }) {
   // Rows depend on versions + the front id only (cheap; n ≤ 24) — never on positions or params.
   const rows = React.useMemo(() => versionRows(node), [node.variants, node.activeVariantId]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useSyncExternalStore(subscribeMissingFiles, missingFilesVersion, missingFilesVersion);
@@ -45,6 +45,8 @@ export function GenerateVersionStrip({ node }: { node: PipelineNode }) {
     return () => clearTimeout(t);
   }, [note]);
   if (!rows.length) return null;
+  // Compact (Cut): the sentence and the thumbnails already name the pieces. The file line and Show in Explorer live in the panel.
+  if (compact && rows.length < 2) return null;
   const shown = rows.find((r) => r.front) ?? rows[0];
   const pictured = rows.filter((r) => !r.text).length;
   const all = !!node.outputAll;
@@ -101,24 +103,26 @@ export function GenerateVersionStrip({ node }: { node: PipelineNode }) {
           {sends}
         </div>
       )}
-      <div className={s.row}>
-        <p className={s.info} data-gen-version-info title={`${rows.length > 1 ? `Version ${shown.n} of ${shown.of} · ` : ''}${info} · ${shown.where} · ${shown.name}${shown.path ? `\n${shown.path}` : ''}`}>
-          <span className={s.meta}>{info}</span>
-          {shownMissing ? (
-            <span className={`${s.name} ${s.missing}`} data-gen-version-name data-gen-version-missing>
-              <span className={s.where}>File missing — </span><MidName name={shown.name} />
-            </span>
-          ) : (
-            <span className={s.name} data-gen-version-name><span className={s.where}>{shown.where} · </span><MidName name={shown.name} /></span>
-          )}
-        </p>
-        <button type="button" className={s.reveal} data-gen-reveal onClick={() => { void reveal(); }}
-          aria-label={`Show ${shown.name} in the Explorer`} title={`Show ${shown.name} in the Explorer (left panel)`}>
-          <FolderSearch size={12} aria-hidden />
-          <span>Show in Explorer</span>
-        </button>
-      </div>
-      {note && <p className={s.note} role="status" data-gen-reveal-note>{note}</p>}
+      {!compact && (
+        <div className={s.row}>
+          <p className={s.info} data-gen-version-info title={`${rows.length > 1 ? `Version ${shown.n} of ${shown.of} · ` : ''}${info} · ${shown.where} · ${shown.name}${shown.path ? `\n${shown.path}` : ''}`}>
+            <span className={s.meta}>{info}</span>
+            {shownMissing ? (
+              <span className={`${s.name} ${s.missing}`} data-gen-version-name data-gen-version-missing>
+                <span className={s.where}>File missing — </span><MidName name={shown.name} />
+              </span>
+            ) : (
+              <span className={s.name} data-gen-version-name><span className={s.where}>{shown.where} · </span><MidName name={shown.name} /></span>
+            )}
+          </p>
+          <button type="button" className={s.reveal} data-gen-reveal onClick={() => { void reveal(); }}
+            aria-label={`Show ${shown.name} in the Explorer`} title={`Show ${shown.name} in the Explorer (left panel)`}>
+            <FolderSearch size={12} aria-hidden />
+            <span>Show in Explorer</span>
+          </button>
+        </div>
+      )}
+      {!compact && note && <p className={s.note} role="status" data-gen-reveal-note>{note}</p>}
       {suggestions && (
         // R17 integrate (OPTIONS P4): Google requires showing its search suggestions with grounded results [IG].
         // Its HTML runs in a sandboxed frame: no scripts, no access to the app; links open in a new tab.

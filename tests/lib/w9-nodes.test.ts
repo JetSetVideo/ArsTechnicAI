@@ -182,6 +182,9 @@ describe('W9 prompts reuse Retouch wording', () => {
     expect(both && both.ok && both.prompt).toContain('Replace her with a knight. Keep pose: no.');
     expect(both && both.ok && both.prompt).toContain('New expression / pose: arms raised.');
     expect(editInstruction('edit-character', { who: 'her' })).toMatchObject({ ok: false });
+    expect(editInstruction('edit-character', { who: 'the main character' }, { wiredCharacter: 'Len Ancestor' })).toMatchObject({
+      ok: true, prompt: expect.stringContaining('Replace the main character with Len Ancestor.'),
+    });
   });
   it('color grade: old params give EXACTLY the old template prompt; direction/mood prepend Retouch color', () => {
     const def = PIPELINE_NODE_DEFS['color-grade'];

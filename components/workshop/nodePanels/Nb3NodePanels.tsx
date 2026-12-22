@@ -58,7 +58,7 @@ type SentenceApi = {
   editSentenceText?: (s: unknown) => string;
   editFacts?: (type: string, params: Record<string, unknown>, ctx: Record<string, unknown>) => string;
 };
-export function nb3Sentence(type: string, params: Record<string, unknown>, ctx: { wired: number; masked: boolean; wiredText: boolean }, title: string): { sentence: string; facts: string } {
+export function nb3Sentence(type: string, params: Record<string, unknown>, ctx: { wired: number; used?: number; masked: boolean; wiredText: boolean; wiredCharacter?: string }, title: string): { sentence: string; facts: string } {
   const api = editModes as unknown as SentenceApi;
   let sentence = '';
   let facts = '';
@@ -211,6 +211,7 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
     .filter(Boolean).join('\n');
   const wiredPrompt = wiredText('prompt');
   const wiredPalette = node.type === 'color-grade' ? wiredText('palette') : '';
+  const wiredCharacter = node.type === 'edit-character' ? editModes.wiredCharacterLabel(node.id, nodes, edges) : '';
 
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
@@ -235,8 +236,9 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
     () => planNb3Node(node.type, params, {
       hasPicture: !!srcImage, hasMask, wiredPrompt, width: dims?.w, height: dims?.h,
       ...(node.type === 'color-grade' ? { legacyPrompt: legacyColorGradePrompt(params, wiredPalette ? { palette: wiredPalette } : {}) } : {}),
+      ...(wiredCharacter ? { wiredCharacter } : {}),
     }),
-    [node.type, params, srcImage, hasMask, wiredPrompt, dims?.w, dims?.h, wiredPalette],
+    [node.type, params, srcImage, hasMask, wiredPrompt, dims?.w, dims?.h, wiredPalette, wiredCharacter],
   );
   const staleBlock = node.type === 'nb3-edit' && params.onlyMasked !== false && !wiredMask && mStatus === 'stale';
 
@@ -282,7 +284,11 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
 
   const rows = versionRows(node);
   const last = lastSaved(rows);
-  const words = nb3Sentence(node.type, params, { wired: srcImage ? 1 : 0, masked: wiredMask, wiredText: !!wiredPrompt }, def.title);
+  const use = pictureUse(node.id, nodes, edges, 'image');
+  const words = nb3Sentence(node.type, params, {
+    wired: use?.wired ?? (srcImage ? 1 : 0), used: use?.used ?? (srcImage ? 1 : 0),
+    masked: wiredMask, wiredText: !!wiredPrompt, ...(wiredCharacter ? { wiredCharacter } : {}),
+  }, def.title);
   const sentPrompts = plan.ok
     ? plan.calls.map((c) => (c.op as { prompt?: string }).prompt ?? '').filter((x) => x.trim())
     : [];
@@ -359,6 +365,7 @@ export const Nb3NodePanel: React.FC<NodePanelProps> = ({ node, apiKey }) => {
           </div>
         )}
         {wiredPrompt && <small className={styles.note} data-nb3-wired-text>Wired text is added to the prompt.</small>}
+        {wiredCharacter && <small className={styles.note} data-nb3-wired-character>Replace with <b>{wiredCharacter}</b>. The character references are sent with each picture. Clothes, expression and pose below are optional.</small>}
       </PanelSection>
 
       {/* 3. Settings */}

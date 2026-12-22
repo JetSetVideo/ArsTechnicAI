@@ -77,10 +77,21 @@ describe('Edit "Character & expression" (CB-03)', () => {
     const body = (call.mock.calls[0] as unknown[])[0] as { op: { prompt: string }; refs: { src: string; label: string }[] };
     expect(body.refs.map((r) => r.label)).toEqual(['Reference 1 — Mara Voss hero master', 'Reference 2 — Mara Voss left profile view', 'Reference 3 — Mara Voss right profile view']);
     expect(body.refs[0].src).toBe('data:/generated/c0.webp');
-    expect(body.op.prompt).toContain('Mara Voss');
-    expect(body.op.prompt).not.toContain('the main character');
+    expect(body.op.prompt).toContain('Replace the main character with Mara Voss.');
+    expect(body.op.prompt).toContain('a broad smile');
     expect(body.op.prompt).toContain("Keep Mara Voss's face exactly as in the character references.");
     expect(body.refs.length).toBeLessThanOrEqual(NB3_MAX_REFS);
+  });
+  it('a wired Character alone replaces the person in the picture', async () => {
+    const call = okNb3();
+    const run = makeNb3Runner('edit-character', { call, prepareMask: async () => null, toDataUrl: async (s) => `data:${s}` });
+    const { ctx } = ctxFor({ type: 'edit-character', params: { who: 'the main character', change: '', to: '' } }, [SRC], [input(charNode('c'), 'characters')]);
+    await run(ctx);
+    expect(call).toHaveBeenCalledTimes(1);
+    const body = (call.mock.calls[0] as unknown[])[0] as { op: { prompt: string }; refs: { label: string }[] };
+    expect(body.op.prompt).toContain('Replace the main character with Mara Voss.');
+    expect(body.op.prompt).toContain('Keep the pose exactly.');
+    expect(body.refs.length).toBeGreaterThan(0);
   });
 });
 

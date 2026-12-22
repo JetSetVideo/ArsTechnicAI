@@ -394,7 +394,7 @@ export const WorkshopFlow: React.FC = () => {
               <h3>Workshop — Creation Pipeline</h3>
               <p>
                 Fastest film: add an Import card (press N, type &ldquo;import&rdquo;), bring in your pictures, then
-                press <strong>▶ Make a film</strong> on the card and Play. Or build a full pipeline left to right:
+                press <strong>F</strong> to make a Film card and Play. Or build a full pipeline left to right:
                 moodboard → script → storyboard → visuals → motion → Film → delivery.
               </p>
               <button className={styles.emptyCta} onPointerDown={(e) => e.stopPropagation()} onClick={() => setShowWorkflowPicker(true)}>

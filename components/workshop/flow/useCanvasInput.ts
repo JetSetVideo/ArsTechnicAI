@@ -128,6 +128,13 @@ mountLegacyPromotion();
 /** A dropped Explorer asset: a library file is used AS IS (no re-encode, no new file); anything else is uploaded. */
 type DropSource = { kind: 'library'; url: string; name: string } | { kind: 'upload'; src: string; name: string } | { kind: 'file'; file: File; name: string };
 
+/** A served library picture (`/generated/…`), query stripped. */
+function generatedUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  const clean = value.split('?')[0];
+  return clean.startsWith('/generated/') ? clean : null;
+}
+
 /** Explorer drag payload → sources. Exported for tests. */
 export function explorerDropSources(json: string): DropSource[] {
   if (!json) return [];
@@ -137,7 +144,9 @@ export function explorerDropSources(json: string): DropSource[] {
     for (const asset of Array.isArray(parsed) ? parsed : [parsed]) {
       const name = typeof asset.name === 'string' && asset.name ? asset.name : 'Explorer asset';
       const path = typeof asset.path === 'string' ? asset.path : '';
-      if (path.startsWith('/generated/')) { out.push({ kind: 'library', url: path.split('?')[0], name }); continue; }
+      // Project-folder rows (a Cut piece, a Generate save) keep a virtual path and the real file as `thumbnail`.
+      const library = generatedUrl(path) || generatedUrl(asset.thumbnail) || generatedUrl(asset.dataUrl);
+      if (library) { out.push({ kind: 'library', url: library, name }); continue; }
       const src = [asset.dataUrl, asset.thumbnail, path.startsWith('/') ? path : ''].find((x): x is string => typeof x === 'string' && !!x);
       if (src) out.push({ kind: 'upload', src, name });
     }

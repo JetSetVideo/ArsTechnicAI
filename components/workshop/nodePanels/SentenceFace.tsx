@@ -23,7 +23,7 @@ import { openSettings } from '@/components/layout/shellEvents';
 import { pictureUse } from '@/lib/pipeline/generatePlan';
 import { cardModel, modelFailuresVersion, resizeFailure, subscribeModelFailures } from '@/lib/pipeline/runState';
 import {
-  editFacts, editSentence, editSentenceText, isPictureEditType, PICTURE_EDIT_FAMILY,
+  editFacts, editSentence, editSentenceText, isPictureEditType, PICTURE_EDIT_FAMILY, wiredCharacterLabel,
   type EditSentenceContext, type SentenceWord,
 } from '@/lib/nb3/editModes';
 import type { NodePanelEntry } from './registry';
@@ -105,8 +105,8 @@ export interface SentenceFaceProps {
   empty?: { text: string; title: string; field: string };
   /** Extra content inside the body (overlays: CUT-UI's cut lines). */
   children?: React.ReactNode;
-  /** Draw the results strip (default true). */
-  strip?: boolean;
+  /** Draw the results strip (default true). `compact` keeps the thumbnails and the send switch. */
+  strip?: boolean | 'compact';
   /** `data-*` hook prefix stays `sentence`; this names the face kind for walks ("edit", "cut"). */
   kind?: string;
 }
@@ -159,7 +159,7 @@ export function SentenceFace({ node, active, words, onWord, model, modelLead = '
           </button>
         ) : null}
       </div>
-      {strip && <GenerateVersionStrip node={node} />}
+      {strip ? <GenerateVersionStrip node={node} compact={strip === 'compact'} /> : null}
     </div>
   );
 }
@@ -220,7 +220,8 @@ export function editContextKey(nodeId: string, type: string, nodes: readonly Pip
     else if (e.toPort === 'mask') masked = 1;
     else if (notePort && e.toPort === notePort) text = 1;
   }
-  if (!image) return `0|0|${masked}|${text}||`;
+  const cast = encodeURIComponent(wiredCharacterLabel(nodeId, nodes, edges));
+  if (!image) return `0|0|${masked}|${text}|||${cast}`;
   const src = nodes.find((n) => n.id === image!.from);
   const v = src ? (src.variants.find((x) => x.id === src.activeVariantId) ?? src.variants[0]) : undefined;
   let wired = 0;
@@ -231,12 +232,14 @@ export function editContextKey(nodeId: string, type: string, nodes: readonly Pip
     wired = use ? use.wired : pictured > 0 ? 1 : 0;
     used = use ? use.used : wired;
   } else { wired = pictured; used = pictured; }
-  return `${wired}|${used}|${masked}|${text}|${src?.id ?? ''}|${v?.image ? v.id : ''}`;
+  return `${wired}|${used}|${masked}|${text}|${src?.id ?? ''}|${v?.image ? v.id : ''}|${cast}`;
 }
 
 function parseContext(key: string): EditSentenceContext & { srcId: string; variantId: string } {
-  const [w, u, m, t, srcId = '', variantId = ''] = key.split('|');
-  return { wired: Number(w) || 0, used: Number(u) || 0, masked: m === '1', wiredText: t === '1', srcId, variantId };
+  const [w, u, m, t, srcId = '', variantId = '', cast = ''] = key.split('|');
+  let wiredCharacter = '';
+  try { wiredCharacter = decodeURIComponent(cast); } catch { wiredCharacter = cast; }
+  return { wired: Number(w) || 0, used: Number(u) || 0, masked: m === '1', wiredText: t === '1', srcId, variantId, ...(wiredCharacter ? { wiredCharacter } : {}) };
 }
 
 function useEditContext(node: PipelineNode) {

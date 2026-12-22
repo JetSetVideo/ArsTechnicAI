@@ -19,6 +19,7 @@ import {
   MoreVertical,
   PanelLeft,
   Filter,
+  FolderInput,
   Box,
   Layers,
   Type,
@@ -56,6 +57,9 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import styles from './ExplorerPanel.module.css';
 import { CharacterList } from '../workshop/cast/CharacterList';
+import { FolderImportDialog, rememberedFolderLabel } from './FolderImportDialog';
+import { forgetProjectFolderHandle, loadProjectFolderHandle } from '@/lib/import/browserFolder';
+import { clearLocalFolder, fetchLocalFolderMeta, readCachedFolder } from '@/lib/import/localFolderClient';
 import { splitFileName } from './explorerReveal';
 import { whenText } from '@/lib/pipeline/versionInfo';
 import type { FileNode, Asset } from '@/types';
@@ -538,6 +542,32 @@ function retitleNode(nodes: FileNode[], path: string, name: string): FileNode[] 
   });
 }
 
+/** The tree the Explorer is showing, including project-folder rows that are not in the file store. */
+let displayedExplorerNodes: FileNode[] = [];
+
+function findDisplayedNode(nodes: FileNode[], path: string): FileNode | null {
+  for (const node of nodes) {
+    if (node.path === path) return node;
+    if (node.children) {
+      const hit = findDisplayedNode(node.children, path);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Assets for an Explorer drag. Project-folder rows (Cut pieces, Generate saves) live only in the displayed tree. */
+export function explorerDragAssets(node: FileNode, paths: string[], findStore: (path: string) => FileNode | null): Asset[] {
+  const out: Asset[] = [];
+  for (const path of paths) {
+    const asset = (path === node.path ? node.asset : undefined)
+      ?? findDisplayedNode(displayedExplorerNodes, path)?.asset
+      ?? findStore(path)?.asset;
+    if (asset) out.push(asset);
+  }
+  return out;
+}
+
 // R16 PERF-03: memoised — a row re-renders only when its own node / depth / highlight (or a store it reads) changes.
 const FileTreeItemWrapper = React.memo(function FileTreeItemWrapper({ node, depth, parentHighlighted = false }: { node: FileNode; depth: number; parentHighlighted?: boolean }) {
   const { expandedPaths, toggleExpanded, moveNode, deleteNode, renameNode, findNodeByPath } = useFileStore();
@@ -554,9 +584,7 @@ const FileTreeItemWrapper = React.memo(function FileTreeItemWrapper({ node, dept
     const paths = selectedPaths.has(n.path) && selectedPaths.size > 1
       ? [...selectedPaths]
       : [n.path];
-    const assets = paths
-      .map((path) => findNodeByPath(path)?.asset)
-      .filter((asset): asset is Asset => Boolean(asset));
+    const assets = explorerDragAssets(n, paths, findNodeByPath);
     if (assets.length === 1) {
       e.dataTransfer.setData('application/json', JSON.stringify(assets[0]));
     } else if (assets.length > 1) {
@@ -857,6 +885,8 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   const [sortBy, setSortBy] = useState<'name' | 'date'>('name');
   const [tab, setTab] = useState<Tab>('local');
   const [selectedPaths, setSelectedPaths] = useState<string[]>(() => (selectedPath ? [selectedPath] : []));
+  const [folderImportOpen, setFolderImportOpen] = useState(false);
+  const [rememberedFolder, setRememberedFolder] = useState<{ name: string; location: string; source: 'browser' | 'server' } | null>(null);
   const anchorRef = useRef<string | null>(selectedPath);
 
   const { assets: cloudAssets, loading: cloudLoading, refresh: refreshCloud } = useAssetLibrary();
@@ -897,6 +927,37 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   const openProject = useUserStore((s) => s.currentProject);
   const openProjectPath = useFileStore((s) => s.currentProjectPath);
   const liveProjectId = usePipelineStore((s) => s.currentProjectId);
+  const importProjectId = openProject?.id || liveProjectId || '';
+
+  useEffect(() => {
+    if (!importProjectId) {
+      setRememberedFolder(null);
+      return;
+    }
+    let live = true;
+    (async () => {
+      const cached = readCachedFolder(importProjectId);
+      const meta = await fetchLocalFolderMeta(importProjectId).catch(() => null);
+      if (!live) return;
+      const serverPath = meta?.remembered?.path || cached;
+      if (serverPath) {
+        setRememberedFolder({
+          name: meta?.remembered?.name || rememberedFolderLabel(serverPath) || serverPath,
+          location: serverPath,
+          source: 'server',
+        });
+        return;
+      }
+      const stored = await loadProjectFolderHandle(importProjectId);
+      if (!live) return;
+      if (stored?.name) {
+        setRememberedFolder({ name: stored.name, location: stored.name, source: 'browser' });
+      } else {
+        setRememberedFolder(null);
+      }
+    })();
+    return () => { live = false; };
+  }, [importProjectId, folderImportOpen]);
   // R16 PERF-03: the canvas' pictures, not the whole `nodes` (a keystroke or a drag must not rebuild the tree).
   const livePictures = usePipelineStore((s) => livePicturesOf(s.nodes));
   const canvasProjects = useCanvasPictures();
@@ -914,6 +975,7 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
   ), [rootNodes, listedProjects, canvasProjects, openProject?.id, openProject?.name, openProjectPath, liveProjectId, livePictures]);
 
   const filteredNodes = useMemo(() => sortNodes(filterTree(projectTree, filter, kindFilters)), [sortNodes, projectTree, filter, kindFilters]);
+  displayedExplorerNodes = filteredNodes;
   const visibleRows = useMemo(
     () => flattenVisible(filteredNodes, expandedPaths),
     [filteredNodes, expandedPaths],
@@ -1004,6 +1066,15 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
           <Button variant="ghost" size="sm" onClick={handleImportClick} title="Import local files">
             <Upload size={14} />
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setFolderImportOpen(true)}
+            title="Import pictures from a folder"
+            data-folder-import-open
+          >
+            <FolderInput size={14} />
+          </Button>
           {tab === 'cloud' && (
             <Button variant="ghost" size="sm" onClick={refreshCloud} title="Refresh cloud assets">
               {cloudLoading ? <Loader2 size={14} className={styles.spin} /> : <RefreshCw size={14} />}
@@ -1045,10 +1116,11 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
             className={`${styles.filterToggle} ${filtersOpen ? styles.filterToggleOn : ''}`}
             aria-expanded={filtersOpen}
             aria-label={filtersOpen ? 'Close filters' : 'Open filters'}
-            title={filtersOpen ? 'Close filters' : 'Open filters'}
+            title={filtersOpen ? 'Close filters' : 'Open filters, sort, and file types'}
             onClick={() => setFiltersOpen((open) => !open)}
           >
             <Filter size={14} />
+            <span className={styles.filterToggleLabel}>Filters</span>
             {activeFilters > 0 && <span className={styles.filterBadge}>{activeFilters}</span>}
           </button>
         </div>
@@ -1095,6 +1167,43 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
 
       {/* R15 CH-6: Characters of the open canvas (renders nothing outside the workshop or with no Character). */}
       {tab === 'local' && <CharacterList />}
+
+      {tab === 'local' && (
+        <div className={styles.folderMemory} data-folder-import-memory>
+          <button
+            type="button"
+            className={styles.folderMemoryBtn}
+            onClick={() => setFolderImportOpen(true)}
+            title={rememberedFolder ? rememberedFolder.location : 'Choose a folder of pictures on this computer'}
+          >
+            <FolderOpen size={12} />
+            <span>
+              {rememberedFolder
+                ? `Folder: ${rememberedFolder.name}`
+                : 'Choose a pictures folder…'}
+            </span>
+          </button>
+          {rememberedFolder && (
+            <span className={styles.folderMemoryPath} title={rememberedFolder.location}>{rememberedFolder.location}</span>
+          )}
+          <div className={styles.folderMemoryActions}>
+            <button type="button" onClick={() => setFolderImportOpen(true)}>Change</button>
+            {rememberedFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!importProjectId) return;
+                  void forgetProjectFolderHandle(importProjectId);
+                  void clearLocalFolder(importProjectId);
+                  setRememberedFolder(null);
+                }}
+              >
+                Forget
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Local tab */}
       {tab === 'local' && (
@@ -1158,6 +1267,9 @@ export const ExplorerPanel: React.FC<ExplorerPanelProps> = ({ width, onToggle })
         className={styles.hiddenInput}
         onChange={handleFileChange}
       />
+      {folderImportOpen && importProjectId && (
+        <FolderImportDialog projectId={importProjectId} onClose={() => setFolderImportOpen(false)} />
+      )}
     </aside>
     </ExplorerSelectionContext.Provider>
   );

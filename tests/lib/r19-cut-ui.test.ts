@@ -168,6 +168,30 @@ describe('card sentence words (engine → SentenceFace)', () => {
   });
 });
 
+describe('piece hover follows the piece boxes', () => {
+  it('a point inside a piece is that piece, and a gutter hands off to the nearer piece', async () => {
+    const { pieceAt } = await import('@/lib/cut/hit');
+    const pieces = [
+      { piece: 1, box: { x: 0, y: 0, w: 463, h: 384 } },
+      { piece: 2, box: { x: 463, y: 0, w: 452, h: 384 } },
+      { piece: 3, box: { x: 915, y: 0, w: 461, h: 384 } },
+      { piece: 4, box: { x: 0, y: 384, w: 463, h: 384 } },
+      { piece: 5, box: { x: 463, y: 384, w: 452, h: 384 } },
+      { piece: 6, box: { x: 915, y: 384, w: 461, h: 384 } },
+    ];
+    expect(pieceAt(20, 20, pieces)).toBe(1);
+    expect(pieceAt(470, 20, pieces)).toBe(2);
+    expect(pieceAt(470, 400, pieces)).toBe(5);
+    expect(pieceAt(1000, 400, pieces)).toBe(6);
+    // Crossing the vertical edge between piece 1 and piece 2, and the horizontal edge between piece 2 and piece 5.
+    expect(pieceAt(462, 100, pieces)).toBe(1);
+    expect(pieceAt(464, 100, pieces)).toBe(2);
+    expect(pieceAt(500, 383, pieces)).toBe(2);
+    expect(pieceAt(500, 385, pieces)).toBe(5);
+    expect(pieceAt(-80, -80, pieces)).toBeNull();
+  });
+});
+
 describe('wired pictures', () => {
   const v = (id: string, w = 600, h = 800) => ({ id, label: id, image: `/generated/${id}.png`, meta: { width: w, height: h, name: `${id}.png` }, createdAt: 0 });
   it('an Import of N gives every picture (names without extension); another card gives its front version', () => {

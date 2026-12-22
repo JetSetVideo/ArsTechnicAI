@@ -167,9 +167,9 @@ export function nb3ShotPlan(type: string, params: Record<string, unknown>, shot:
   const hasMask = !!shot.wiredMask || painted === 'ok';
   const legacyPrompt = type === 'color-grade' ? legacyColorGradePrompt(params, shot.texts) : undefined;
   const cast = type === 'edit-character' ? castFrom(shot.inputs, 'characters', { budget: NB3_MAX_REFS }) : EMPTY_CAST;
-  const who = typeof params.who === 'string' ? params.who.trim() : '';
-  const planParams = cast.members.length && (!who || who === 'the main character') ? { ...params, who: cast.names.join(' and ') } : params;
-  const plan = planNb3Node(type, planParams, { hasPicture: !!pic, hasMask, wiredPrompt: shot.texts.prompt, width: pic?.width, height: pic?.height, legacyPrompt });
+  // `who` stays the person in the picture. The wired Character is the replacement, even when no look is typed.
+  const wiredCharacter = cast.names.join(' and ') || undefined;
+  const plan = planNb3Node(type, params, { hasPicture: !!pic, hasMask, wiredPrompt: shot.texts.prompt, width: pic?.width, height: pic?.height, legacyPrompt, wiredCharacter });
   if (!plan.ok) return { plan, cast, keys: [], usd: [], staleMask };
   const castText = [cast.text, castKeepSentence(cast)].filter(Boolean).join(' ');
   const refs = cast.refs.slice(0, NB3_MAX_REFS).map((r) => [pictureIdentityOf({ image: r.url }) ?? r.url, r.label]);

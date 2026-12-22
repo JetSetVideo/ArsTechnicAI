@@ -2,14 +2,16 @@
 // ONE node for every file kind: pick files or a folder (mixed kinds OK) or drop them on the card. A mixed pick
 // makes one Import per kind, grouped (importFlow.ts). The card face shows the kind chip, counts per format, px size,
 // 🔒 "original kept" for pictures and "skipped N (why)". Contract: artifacts/w10-generate/CONTRACT.md §Import.
-import React, { useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Box, FileAudio, FileText, FileVideo, FolderOpen, Image as ImageIcon, Images, Loader2, Lock, Trash2, Upload,
+  Box, FileAudio, FileText, FileVideo, FolderOpen, Image as ImageIcon, Images, Layers, Loader2, Lock, Trash2, Upload,
   type LucideIcon,
 } from 'lucide-react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { importSummary, formatBytes, formatDuration, variantFormat, type FileKind } from '@/lib/import/importKinds';
+import { importSummary, formatBytes, formatDuration, formatToken, variantFormat, type FileKind } from '@/lib/import/importKinds';
+import { versionsLabel } from '@/lib/pipeline/runState';
+import { VERSIONS_TAB } from '../inspector/tabs';
 import { registerNodePanel, type NodePanelProps } from './registry';
 import { AudioPlayer } from '../voice/AudioPlayer';
 import {
@@ -66,14 +68,43 @@ function useFileDrop(nodeId: string) {
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
+/** Versions count, drawn inside the import face (the card footer is gone so the picture can fill the body). */
+function VersionsBadge({ node }: { node: PipelineNode }) {
+  const n = node.variants.length;
+  return (
+    <button
+      type="button"
+      data-deck
+      className={styles.versionsBadge}
+      title={`Open ${VERSIONS_TAB.label} in the inspector`}
+      aria-label={`${versionsLabel(n)} — open ${VERSIONS_TAB.label}`}
+      onPointerDown={stop}
+      onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().openInspectorTab(node.id, 'layers'); }}
+    >
+      <Layers size={10} aria-hidden />
+      {n > 0 ? n : '+'}
+    </button>
+  );
+}
+
 const numOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
-/** "1 PNG · 2 JPG" from the ORIGINAL formats (the working copies are all WebP). */
+/** Source file format: the name the user imported (PNG, JPG…), never the WebP card copy. */
+export function pictureSourceFormat(meta: Record<string, unknown> | undefined, label?: string): string {
+  const name = typeof meta?.name === 'string' ? meta.name : label ?? '';
+  const fromName = formatToken(name);
+  if (fromName !== 'FILE') return fromName;
+  if (typeof meta?.masterFormat === 'string' && meta.masterFormat) {
+    return meta.masterFormat.toUpperCase().replace('JPEG', 'JPG');
+  }
+  return variantFormat({ meta, label });
+}
+
+/** "1 PNG · 2 JPG" from the source file names (the working copies are all WebP). */
 export function pictureFormats(variants: NodeVariant[]): string {
   const counts = new Map<string, number>();
   for (const v of variants) {
-    const m = (v.meta ?? {}) as Record<string, unknown>;
-    const f = typeof m.masterFormat === 'string' ? m.masterFormat.toUpperCase().replace('JPEG', 'JPG') : variantFormat(v);
+    const f = pictureSourceFormat((v.meta ?? {}) as Record<string, unknown>, v.label);
     counts.set(f, (counts.get(f) ?? 0) + 1);
   }
   return [...counts.entries()].map(([f, n]) => `${n} ${f}`).join(' · ');
@@ -89,25 +120,95 @@ export function pictureSizes(meta: Record<string, unknown>): { line: string; det
   const ww = numOf(meta.width); const wh = numOf(meta.height);
   const mw = numOf(meta.modelWidth); const mh = numOf(meta.modelHeight);
   const masterKept = typeof meta.masterUrl === 'string';
-  const format = typeof meta.masterFormat === 'string' ? meta.masterFormat.toUpperCase().replace('JPEG', 'JPG') : undefined;
+  const format = pictureSourceFormat(meta);
   if (!ow || !oh) return { line: '', detail: '', masterKept, format };
   const orig = `${ow} × ${oh} px`;
   const scaled = !!ww && !!wh && (ww !== ow || wh !== oh);
   const copy = scaled ? `${ww} × ${wh}` : '';
   if (masterKept) {
-    const sent = mw && mh && (mw !== ow || mh !== oh) ? ` · AI gets ${mw} × ${mh}` : ' · AI gets the original';
+    const sent = mw && mh && (mw !== ow || mh !== oh) ? ` · AI gets ${mw} × ${mh}` : ' · AI gets the source file';
     return {
-      line: `original ${orig}${copy ? ` · card copy ${copy}` : ''}`,
-      detail: `Original ${format ?? ''} ${orig}${meta.masterBytes ? ` · ${formatBytes(meta.masterBytes)}` : ''} (kept unchanged)${copy ? ` · card copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}` : ''}${sent}`.replace(/\s+/g, ' '),
+      line: copy ? `${orig} · shown ${copy}` : orig,
+      detail: `${format} ${orig}${meta.masterBytes ? ` · ${formatBytes(meta.masterBytes)}` : ''} kept unchanged${copy ? ` · card copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}` : ''}${sent}`.replace(/\s+/g, ' '),
       masterKept, format,
     };
   }
   // Imported before the master was kept: the library holds only the working copy — say so.
   return {
-    line: scaled ? `copy ${copy} of ${orig}` : orig,
-    detail: scaled ? `Working copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''} — the only copy here (original ${orig} not kept; re-import to keep it)` : `${orig}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}`,
+    line: scaled ? `shown ${copy} of ${orig}` : orig,
+    detail: scaled ? `Working copy WebP ${copy}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''} — the only copy here (${orig} source not kept; re-import to keep it)` : `${orig}${meta.bytes ? ` · ${formatBytes(meta.bytes)}` : ''}`,
     masterKept, format,
   };
+}
+
+/** 2+ imported files: a rail in file order. Wheel or a click changes the preview; cursor scrub stays on the picture. */
+function ImportFilmstrip({ node, active }: { node: PipelineNode; active?: NodeVariant }) {
+  const items = node.variants;
+  const railRef = useRef<HTMLDivElement>(null);
+  const activeId = active?.id ?? items[0]?.id;
+  const index = Math.max(0, items.findIndex((v) => v.id === activeId));
+  const step = (dir: number) => {
+    const next = items[Math.min(items.length - 1, Math.max(0, index + dir))];
+    if (next && next.id !== activeId) usePipelineStore.getState().selectVariant(node.id, next.id);
+  };
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = (e.deltaY || e.deltaX) > 0 ? 1 : -1;
+      step(dir);
+    };
+    rail.addEventListener('wheel', onWheel, { passive: false });
+    return () => rail.removeEventListener('wheel', onWheel);
+  });
+  useEffect(() => {
+    const rail = railRef.current;
+    const thumb = rail?.querySelector<HTMLElement>(`[data-import-thumb="${activeId}"]`);
+    thumb?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [activeId]);
+  if (items.length < 2) return null;
+  const current = items[index];
+  return (
+    <div className={styles.film} data-import-film data-canvas-overlay>
+      <div className={styles.filmMeta} data-import-order>
+        <span>{index + 1} / {items.length} · {current?.label ?? ''}</span>
+        {items.some((v) => v.image) && (
+          <span className={styles.filmSwitch} role="group" aria-label="What the output sends">
+            <button type="button" data-output-mode="one" aria-pressed={!node.outputAll}
+              onPointerDown={stop}
+              onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().setOutputAll(node.id, false); }}>
+              This one
+            </button>
+            <button type="button" data-output-mode="all" aria-pressed={!!node.outputAll}
+              onPointerDown={stop}
+              onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().setOutputAll(node.id, true); }}>
+              All {items.length}
+            </button>
+          </span>
+        )}
+      </div>
+      <div className={styles.filmRail} ref={railRef} role="list" aria-label="Imported files in order">
+        {items.map((v, i) => (
+          <button
+            key={v.id}
+            type="button"
+            role="listitem"
+            data-import-thumb={v.id}
+            className={`${styles.filmThumb} ${v.id === activeId ? styles.filmThumbOn : ''}`}
+            aria-pressed={v.id === activeId}
+            title={`${i + 1}. ${v.label}`}
+            onPointerDown={stop}
+            onClick={(e) => { e.stopPropagation(); usePipelineStore.getState().selectVariant(node.id, v.id); }}
+          >
+            {v.image ? <img src={v.image} alt="" draggable={false} /> : <span>{i + 1}</span>}
+            <span className={styles.filmIndex}>{i + 1}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function PickButtons({ nodeId }: { nodeId: string }) {
@@ -142,6 +243,7 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
         <span className={styles.faceHint}>Pictures, video, audio, documents (txt, md, csv, pdf) or 3D</span>
         {!busy && <PickButtons nodeId={node.id} />}
         {s.skipped && <span className={styles.skipped} data-import-skipped>{s.skipped}</span>}
+        <VersionsBadge node={node} />
       </div>
     );
   }
@@ -151,9 +253,11 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
   const sizes = s.kind === 'picture' ? pictureSizes(meta) : null;
   const sizeText = sizes ? sizes.line : s.size;
   const formats = s.kind === 'picture' ? pictureFormats(node.variants) : s.formats;
+  const sourceFormat = s.kind === 'picture' ? pictureSourceFormat(meta, front?.label) : undefined;
   const poster = typeof meta.poster === 'string' ? meta.poster : undefined;
+  const pictureDock = s.kind === 'picture';
   return (
-    <div className={`${styles.face} ${opaque ? styles.faceFile : styles.faceOverlay} ${over ? styles.faceOver : ''}`}
+    <div className={`${pictureDock ? styles.faceDock : `${styles.face} ${opaque ? styles.faceFile : styles.faceOverlay}`} ${over ? styles.faceOver : ''}`}
       data-import-face={s.kind} {...handlers}>
       {opaque && (
         <div className={styles.fileBody}>
@@ -178,20 +282,22 @@ export function ImportCardFace({ node, active }: { node: PipelineNode; active?: 
           )}
         </div>
       )}
+      <ImportFilmstrip node={node} active={front} />
       <div className={styles.strip} data-import-strip>
         <div className={styles.stripRow}>
           <KindChip node={node} />
           {formats && <span className={styles.stat} data-import-formats>{formats}</span>}
           {busy && <span className={styles.stat}><Loader2 size={10} className={styles.spin} /> {busy.done}/{busy.total}</span>}
+          <VersionsBadge node={node} />
         </div>
         {(sizeText || s.originalKept || s.unread > 0) && (
           <div className={styles.stripRow}>
             {sizeText && <span className={styles.stat} data-import-size title={sizes?.detail || undefined}>{sizeText}</span>}
             {s.originalKept && (
               <span className={styles.kept} data-import-kept title={sizes?.masterKept
-                ? 'The original file is kept unchanged in the library and is what Generate sends (up to 4096 px)'
+                ? `The ${sourceFormat ?? 'source'} file is kept unchanged in the library and is what Generate sends (up to 4096 px)`
                 : 'Your file on disk is never modified; this import keeps only a working copy'}>
-                <Lock size={9} /> {sizes?.masterKept ? 'original kept' : 'copy only'}
+                <Lock size={9} /> {sizes?.masterKept ? `${sourceFormat ?? 'File'} kept` : 'copy only'}
               </span>
             )}
             {s.unread > 0 && <span className={styles.warnStat}>{s.unread} not read</span>}
@@ -280,7 +386,7 @@ export function ImportNodePanel({ node }: NodePanelProps) {
           <KindChip node={node} />
           <span>{s.kind === 'picture' ? pictureFormats(node.variants) : s.formats}</span>
           {s.size && <span>· {s.kind === 'picture' ? (pictureSizes((node.variants.find((v) => v.id === node.activeVariantId) ?? node.variants[0])?.meta ?? {}).line || s.size) : s.size}</span>}
-          {s.originalKept && <span className={styles.kept}><Lock size={9} /> original kept</span>}
+          {s.originalKept && <span className={styles.kept}><Lock size={9} /> file kept</span>}
         </div>
       ) : (
         <div className={styles.help}>
@@ -316,4 +422,4 @@ export function ImportNodePanel({ node }: NodePanelProps) {
 }
 
 // ownsRun: hides the inspector's no-op "Apply" (an Import never runs; its card button already reads "Open").
-registerNodePanel('import', { Panel: ImportNodePanel, replaceForm: true, ownsRun: true, Card: ImportCardFace });
+registerNodePanel('import', { Panel: ImportNodePanel, replaceForm: true, ownsRun: true, cardRun: false, Card: ImportCardFace });

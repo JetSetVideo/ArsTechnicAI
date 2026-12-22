@@ -394,6 +394,26 @@ describe('E3 · canvas drops make unified Import cards with library files (sourc
     const { explorerDropSources } = await import('@/components/workshop/flow/useCanvasInput');
     expect(explorerDropSources(JSON.stringify({ name: 'a.webp', path: '/generated/imp-6b43-a.webp', dataUrl: DATA }))).toEqual([{ kind: 'library', url: '/generated/imp-6b43-a.webp', name: 'a.webp' }]);
     expect(explorerDropSources(JSON.stringify([{ name: 'b', thumbnail: '/api/assets/b.jpg' }]))).toEqual([{ kind: 'upload', src: '/api/assets/b.jpg', name: 'b' }]);
+    // A Cut / Generate row in the project folder: virtual path, real file on `thumbnail`.
+    expect(explorerDropSources(JSON.stringify({
+      name: 'SB01_6p_raging_coal_cut_02.png',
+      path: '/projects/untitled-project/~canvas/4507ef49-5e53-4ce3-8613-599f3689cd72/41e0dc5b-d1e9-4397-a0c9-bb955d7f09a9',
+      thumbnail: '/generated/SB01_6p_raging_coal_cut_02.png',
+    }))).toEqual([{ kind: 'library', url: '/generated/SB01_6p_raging_coal_cut_02.png', name: 'SB01_6p_raging_coal_cut_02.png' }]);
     expect(explorerDropSources('not json')).toEqual([]);
+  });
+  it('dragging a project-folder Cut piece carries its asset even though the row is not in the file store', async () => {
+    const { explorerDragAssets } = await import('@/components/layout/ExplorerPanel');
+    const asset = {
+      id: 'canvas:p:n:v',
+      name: 'SB01_6p_raging_coal_cut_02.png',
+      type: 'image' as const,
+      path: '/projects/untitled-project/~canvas/n/v',
+      createdAt: 1,
+      modifiedAt: 1,
+      thumbnail: '/generated/SB01_6p_raging_coal_cut_02.png',
+    };
+    const node = { id: asset.id, name: asset.name, type: 'file' as const, path: asset.path, asset };
+    expect(explorerDragAssets(node, [node.path], () => null)).toEqual([asset]);
   });
 });

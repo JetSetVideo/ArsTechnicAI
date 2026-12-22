@@ -10,6 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import type { Size } from '@/lib/cut/types';
 import { cutFacts, cutPlan, cutSentence, piecesOf, specFromParams } from '@/lib/cut/plan';
+import { pieceAt } from '@/lib/cut/hit';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { FactsLine, SentenceFace } from '../nodePanels/SentenceFace';
 import { faceWords, shortWarnings } from './faceWords';
@@ -19,13 +20,21 @@ import { useCutSources } from './cutSources';
 import { requestCutField, type CutField } from './cutFields';
 import styles from './Cut.module.css';
 
+/** The saved picture of one piece (newest version of that piece, if the card has run). */
+function pieceVariant(node: PipelineNode, piece: number): NodeVariant | undefined {
+  return node.variants.find((v) => !!v.image && (v.meta?.cut as { piece?: number } | undefined)?.piece === piece);
+}
+
 /** Height a default-size Cut card takes when its picture arrives (sentence band + a readable picture + strip). */
 export const CUT_CARD_H = 440;
 
-/** The cuts + pins over the picture's DRAWN box (contain) inside the face's stage. */
+/** The cuts + pins over the picture's DRAWN box (contain) inside the face's stage.
+ *  After a run, moving the cursor across a piece edge shows the next piece in that cell. */
 function FaceArt({ size, node }: { size: Size; node: PipelineNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  const down = useRef<{ x: number; y: number; piece: number } | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  const [hover, setHover] = useState<number | null>(null);
   useEffect(() => {
     const el = ref.current; if (!el) return undefined;
     const measure = () => setBox({ w: el.clientWidth, h: el.clientHeight });
@@ -40,13 +49,55 @@ function FaceArt({ size, node }: { size: Size; node: PipelineNode }) {
   const w = size.w * k; const h = size.h * k;
   const left = (box.w - w) / 2; const top = (box.h - h) / 2;
   const MAX_PINS = 48;
+  const hot = hover != null ? pieces.find((p) => p.piece === hover) : undefined;
+  const hotVariant = hot ? pieceVariant(node, hot.piece) : undefined;
+  const locate = (clientX: number, clientY: number, target: HTMLElement) => {
+    // Bounding rect, not clientWidth: the canvas zoom is a CSS transform, so the drawn box on screen is scaled.
+    const r = target.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return pieceAt(((clientX - r.left) / r.width) * size.w, ((clientY - r.top) / r.height) * size.h, pieces);
+  };
   return (
     <div ref={ref} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} data-cut-face-art>
       {k > 0 && (
-        <div className={styles.faceArt} style={{ left, top, width: w, height: h }}>
+        <div
+          className={styles.faceArt}
+          data-cut-face-pieces
+          data-cut-face-hover={hover ?? undefined}
+          style={{ left, top, width: w, height: h, pointerEvents: pieces.length ? 'auto' : 'none' }}
+          onPointerMove={(e) => {
+            if (e.buttons !== 0) { setHover(null); return; }
+            setHover(locate(e.clientX, e.clientY, e.currentTarget));
+          }}
+          onPointerLeave={() => setHover(null)}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            const piece = locate(e.clientX, e.clientY, e.currentTarget);
+            const variant = piece != null ? pieceVariant(node, piece) : undefined;
+            if (piece == null || !variant) return;
+            const start = { x: e.clientX, y: e.clientY, piece };
+            down.current = start;
+            const up = (ev: PointerEvent) => {
+              window.removeEventListener('pointerup', up, true);
+              if (down.current !== start) return;
+              down.current = null;
+              if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 4) return;
+              if (variant.id !== node.activeVariantId) usePipelineStore.getState().selectVariant(node.id, variant.id);
+            };
+            window.addEventListener('pointerup', up, true);
+          }}
+        >
           <CutOverlay spec={spec} size={size} small />
+          {hot && hotVariant?.image && (
+            <img className={styles.facePeek} src={hotVariant.image} alt="" draggable={false} data-cut-face-peek={hot.piece}
+              style={{ left: hot.box.x * k, top: hot.box.y * k, width: hot.box.w * k, height: hot.box.h * k }} />
+          )}
+          {hot && (
+            <span className={styles.faceHot} data-cut-face-hot={hot.piece}
+              style={{ left: hot.box.x * k, top: hot.box.y * k, width: hot.box.w * k, height: hot.box.h * k }} />
+          )}
           {pieces.slice(0, MAX_PINS).map((p) => (
-            <span key={p.piece} className={styles.facePin} data-cut-face-pin={p.piece}
+            <span key={p.piece} className={`${styles.facePin} ${hover === p.piece ? styles.facePinHot : ''}`} data-cut-face-pin={p.piece}
               style={{ left: (p.box.x + p.box.w / 2) * k, top: (p.box.y + p.box.h / 2) * k, opacity: spec.skip.includes(p.piece) ? 0.4 : 1 }}>{p.piece}</span>
           ))}
           {pieces.length > MAX_PINS && <span className={styles.faceMore}>+{pieces.length - MAX_PINS} pieces</span>}
@@ -81,7 +132,7 @@ export function CutCardFace({ node, active }: { node: PipelineNode; active?: Nod
   return (
     <div className={styles.cardFace} data-cut-card-face data-cut-pieces={plan.total}
       onDoubleClick={(e) => { e.stopPropagation(); requestCutField(node.id, 'cuts'); }}>
-      <SentenceFace node={node} kind="cut" words={faceWords(words)} onWord={onWord}
+      <SentenceFace node={node} kind="cut" words={faceWords(words)} onWord={onWord} strip="compact"
         // The body always shows the SOURCE with its cuts (what the card does); the pieces live in the results strip.
         active={first ? undefined : active} source={first?.src} running={running} failure={failure}
         empty={{ text: 'Wire a picture into Picture', title: 'Open the Source section', field: 'source' }}>

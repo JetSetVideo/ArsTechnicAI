@@ -3,6 +3,8 @@
  * pipeline store: mixed picks split per kind + grouped, kind set through retypeNode (wires re-checked), titles,
  * skipped lines, failures, removal. fetch is mocked (no server, no paid call).
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('uuid', () => ({ v4: () => `id-${Math.random().toString(36).slice(2, 10)}` }));
@@ -65,6 +67,20 @@ describe('registry', () => {
     expect(entry?.replaceForm).toBe(true);
     expect(entry?.Card).toBeTypeOf('function');
     expect(entry?.ownsRun).toBe(true); // hides the inspector's no-op Apply; the card still says "Open"
+    expect(entry?.cardRun).toBe(false); // no footer: the versions badge lives in the face strip
+  });
+  it('the Import card drops the film chip and catalog subtitle; the face docks at the bottom with the versions badge', () => {
+    const root = join(__dirname, '..', '..');
+    const card = readFileSync(join(root, 'components/workshop/PipelineNodeCard.tsx'), 'utf8');
+    const face = readFileSync(join(root, 'components/workshop/nodePanels/ImportNodePanel.tsx'), 'utf8');
+    const css = readFileSync(join(root, 'components/workshop/nodePanels/ImportNodePanel.module.css'), 'utf8');
+    const chip = readFileSync(join(root, 'components/workshop/film/links/MakeFilmChip.tsx'), 'utf8');
+    expect(chip).not.toMatch(/registerCardNote\('import'/);
+    expect(card).toMatch(/node\.type === 'import' \? null/);
+    expect(card).toMatch(/node\.type !== 'import'/);
+    expect(face).toMatch(/<VersionsBadge node=\{node\} \/>/);
+    expect(css).toMatch(/\.faceDock \{/);
+    expect(card).toMatch(/node\.type === 'import' && !!active\?\.image/);
   });
 });
 

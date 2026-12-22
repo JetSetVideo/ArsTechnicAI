@@ -7,7 +7,7 @@
 // node then runs once per picture (stores/pipelineStore.ts, batch in runNode).
 // ─────────────────────────────────────────────────────────────────────────────
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { NodeVariant, PipelineNode } from '@/types/pipeline';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import styles from './VersionScrubber.module.css';
@@ -30,9 +30,23 @@ export const VersionScrubber: React.FC<Props> = ({ node, active }) => {
   const pictured = node.variants.filter((v) => v.image);
   const [hover, setHover] = useState<number | null>(null);
   const down = useRef<{ x: number; y: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const activeIndex = Math.max(0, pictured.findIndex((v) => v.id === active?.id));
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || pictured.length < 2) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = (e.deltaY || e.deltaX) > 0 ? 1 : -1;
+      const next = pictured[Math.min(pictured.length - 1, Math.max(0, activeIndex + dir))];
+      if (next && next.id !== active?.id) usePipelineStore.getState().selectVariant(node.id, next.id);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [pictured, activeIndex, active?.id, node.id]);
   if (pictured.length < 2) return null;
 
-  const activeIndex = Math.max(0, pictured.findIndex((v) => v.id === active?.id));
   const shown = hover ?? activeIndex;
   const shownVariant = pictured[shown];
   const all = !!node.outputAll;
@@ -45,8 +59,10 @@ export const VersionScrubber: React.FC<Props> = ({ node, active }) => {
 
   return (
     <div
+      ref={rootRef}
       className={styles.scrub}
       data-version-scrubber
+      data-canvas-overlay
       onPointerMove={onMove}
       onPointerLeave={() => setHover(null)}
       onPointerDown={(e) => {
@@ -66,13 +82,13 @@ export const VersionScrubber: React.FC<Props> = ({ node, active }) => {
         };
         window.addEventListener('pointerup', up, true);
       }}
-      title="Move across the picture to flip through the versions · click to send this one"
+      title="Move across the picture or scroll to flip through the files in order · click to send this one"
     >
       {hover != null && hover !== activeIndex && shownVariant?.image && (
         <img className={styles.peek} src={shownVariant.image} alt="" draggable={false} />
       )}
 
-      <div className={styles.bar} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      {node.type !== 'import' && <div className={styles.bar} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
         <div className={styles.ticks} aria-hidden>
           {pictured.map((v, i) => (
             <span
@@ -110,7 +126,7 @@ export const VersionScrubber: React.FC<Props> = ({ node, active }) => {
             </button>
           </span>
         </div>
-      </div>
+      </div>}
     </div>
   );
 };

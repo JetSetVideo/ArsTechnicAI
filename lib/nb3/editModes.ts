@@ -89,7 +89,7 @@ export const REMOVE_BG_PROMPT = 'Remove the background completely. Keep all fore
  * The instruction of a Retouch-derived mode, or null when the node is in a mode that is not
  * Retouch-derived (nb3-edit `edit`, upscale `upscale`, cutout `cutout`, depth `maps`, layers, svg).
  */
-export function editInstruction(type: string, params: Record<string, unknown>): EditInstruction | null {
+export function editInstruction(type: string, params: Record<string, unknown>, ctx: { wiredCharacter?: string } = {}): EditInstruction | null {
   const mode = modeOf(type, params);
   switch (type) {
     case 'nb3-edit': {
@@ -134,9 +134,21 @@ export function editInstruction(type: string, params: Record<string, unknown>): 
       const who = str(params.who) || 'the main character';
       const change = str(params.change);
       const to = str(params.to);
-      if (!change && !to) return { ok: false, error: 'Describe the new look, the new expression / pose, or both.' };
+      const wired = str(ctx.wiredCharacter);
+      const keepPose = params.keepPose === 'no' ? 'no' : 'yes';
+      // A wired Character is the replacement. Clothes, expression and pose stay optional notes on top of that swap.
+      if (wired) {
+        const parts = [`Replace ${who} with ${wired}.`];
+        if (change) parts.push(`Clothes and look: ${change}.`);
+        if (to) parts.push(`New expression / pose: ${to}.`);
+        parts.push(to || keepPose === 'no' ? 'The pose may adapt to the new character.' : 'Keep the pose exactly.');
+        parts.push('Match the scene lighting and perspective.');
+        parts.push(RETOUCH_PRESERVE);
+        return { ok: true, label: to ? 'Replace character + expression' : 'Replace character', prompt: parts.join(' ') };
+      }
+      if (!change && !to) return { ok: false, error: 'Wire a Character, or describe the new look, the new expression / pose.' };
       if (change && !to) {
-        return { ok: true, label: 'Character', prompt: buildRetouchInstruction(retouchOp('character'), { who, change, keepPose: params.keepPose === 'no' ? 'no' : 'yes' }) };
+        return { ok: true, label: 'Character', prompt: buildRetouchInstruction(retouchOp('character'), { who, change, keepPose }) };
       }
       if (!change) return { ok: true, label: 'Expression', prompt: buildRetouchInstruction(retouchOp('expression'), { who, to }) };
       const swap = withoutPreserve(buildRetouchInstruction(retouchOp('character'), { who, change, keepPose: 'no' }));
@@ -239,6 +251,26 @@ export interface EditSentenceContext {
   masked?: boolean;
   /** Text wired into the notes / prompt port. */
   wiredText?: boolean;
+  /** Name of the Character wired into Character & expression. */
+  wiredCharacter?: string;
+}
+
+/** Names of the Character cards wired into `characters`, in wire order. */
+export function wiredCharacterLabel(
+  nodeId: string,
+  nodes: readonly { id: string; title: string; params?: Record<string, unknown> }[],
+  edges: readonly { from: string; to: string; toPort: string }[],
+): string {
+  const names: string[] = [];
+  for (const e of edges) {
+    if (e.to !== nodeId || e.toPort !== 'characters') continue;
+    const src = nodes.find((n) => n.id === e.from);
+    if (!src) continue;
+    const bible = src.params?.bible as { name?: unknown } | undefined;
+    const name = str(src.params?.name) || str(bible?.name) || str(src.title);
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names.join(' and ');
 }
 
 const SENTENCE_CLIP = 38;
@@ -419,13 +451,20 @@ export function editSentence(type: string, params: Record<string, unknown> = {},
       break;
     }
     case 'edit-character': {
-      push(verbChip(type, p, 'who', 'Change'));
-      push(textChip(type, p, 'who', '', '', 'the main character'));
       const change = str(p.change);
       const to = str(p.to);
-      if (!change && !to) push(textChip(type, p, 'change', 'what? — describe a look or an expression', 'into'));
-      if (change) push(textChip(type, p, 'change', '', 'into'));
-      if (to) push(textChip(type, p, 'to', '', change ? 'with' : 'to'));
+      const wired = str(ctx.wiredCharacter);
+      push(verbChip(type, p, 'who', wired || (!change && !to) ? 'Replace' : 'Change'));
+      push(textChip(type, p, 'who', '', '', 'the main character'));
+      if (wired) {
+        push({ field: 'characters', text: wired, lead: 'with', label: `Replace with ${wired} — the Character wired into this card` });
+        if (change) push(textChip(type, p, 'change', '', 'in'));
+        if (to) push(textChip(type, p, 'to', '', 'with'));
+      } else {
+        if (!change && !to) push(textChip(type, p, 'change', 'whom? — wire a Character, or describe a look or an expression', 'with'));
+        if (change) push(textChip(type, p, 'change', '', 'with'));
+        if (to) push(textChip(type, p, 'to', '', change ? 'with' : 'to'));
+      }
       push(sizeChip(type, p));
       break;
     }
@@ -500,7 +539,10 @@ export function editFacts(type: string, params: Record<string, unknown> = {}, ct
   if (thinking) extra.push(`thinking ${thinking}`);
   if (type === 'edit-restyle') extra.push(`strength ${pct(p.strength, 0.8)}`);
   if (type === 'nb3-edit' && modeOf(type, p) === 'fix') extra.push(`strength ${pct(p.strength, 0.6)}`);
-  if (type === 'edit-character') extra.push(p.keepPose === 'no' ? 'pose may adapt' : 'pose kept');
+  if (type === 'edit-character') {
+    if (str(ctx.wiredCharacter)) extra.push(`with ${str(ctx.wiredCharacter)}`);
+    extra.push(p.keepPose === 'no' || str(p.to) ? 'pose may adapt' : 'pose kept');
+  }
   return [`${input} → ${output}`, ...extra].join(' · ');
 }
 

@@ -53,6 +53,8 @@ export interface PlanContext {
   height?: number;
   /** Color Grade: the look + balance prompt built from its template (catalog buildPrompt). */
   legacyPrompt?: string;
+  /** Character & expression: the wired Character's name, which is enough to replace the person in the picture. */
+  wiredCharacter?: string;
 }
 
 /** Size tier closest to a picture's long side ("enhance detail" keeps the size). */
@@ -144,7 +146,7 @@ export function planNb3Node(type: string, params: Record<string, unknown>, ctx: 
   const mode = modeOf(type, params);
   const instr = type === 'color-grade'
     ? { ok: true as const, label: 'Color grade', prompt: colorGradePrompt(params, ctx.legacyPrompt ?? '') }
-    : editInstruction(type, params);
+    : editInstruction(type, params, { wiredCharacter: ctx.wiredCharacter });
   if (instr) {
     if (!instr.ok) return { ok: false, error: instr.error };
     const text = [instr.prompt, type === 'color-grade' ? '' : wired].filter(Boolean).join('\n');

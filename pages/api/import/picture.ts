@@ -97,6 +97,101 @@ function header(req: NextApiRequest, name: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+export class ImportPictureError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+export interface StoredImportedPicture {
+  url: string;
+  name: string;
+  width: number;
+  height: number;
+  bytes: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  masterUrl?: string;
+  masterBytes?: number;
+  masterFormat?: string;
+  modelUrl?: string;
+  modelWidth?: number;
+  modelHeight?: number;
+  modelBytes?: number;
+}
+
+/** Store picture bytes in public/generated. Shared by the upload route and local-folder import. */
+export async function storeImportedPicture(
+  raw: Buffer,
+  original: string,
+  projectHeader = '',
+  keepMaster = false,
+): Promise<StoredImportedPicture> {
+  if (raw.length === 0) throw new ImportPictureError('Empty upload', 400);
+  if (raw.length > MAX_IMPORT_BYTES) throw new ImportPictureError('Picture too large (max 80 MB)', 413);
+
+  let out: { data: Buffer; info: sharp.OutputInfo };
+  let meta: sharp.Metadata;
+  try {
+    meta = await sharp(raw, { limitInputPixels: 120_000_000 }).metadata();
+    if (!meta.width || !meta.height) throw new Error('no size');
+    out = await sharp(raw, { limitInputPixels: 120_000_000 })
+      .rotate()
+      .resize(IMPORT_MAX_DIMENSION, IMPORT_MAX_DIMENSION, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 92 })
+      .toBuffer({ resolveWithObject: true });
+  } catch {
+    throw new ImportPictureError(`${original}: not a picture this machine can read`, 422);
+  }
+
+  const hash = createHash('sha256').update(out.data).digest('hex').slice(0, 16);
+  const name = `imp-${hash}-${importSlug(original)}.webp`;
+  const dir = generatedDir();
+  await fs.mkdir(dir, { recursive: true });
+  try {
+    await fs.writeFile(path.join(dir, name), out.data, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw new ImportPictureError('Could not save the picture', 500);
+  }
+  const owner = cleanProjectId(projectHeader);
+  if (owner) {
+    await fs.writeFile(path.join(dir, ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
+  }
+  const swap = (meta.orientation ?? 1) >= 5;
+  const base: StoredImportedPicture = {
+    url: `/generated/${name}`,
+    name: original,
+    width: out.info.width,
+    height: out.info.height,
+    bytes: out.data.length,
+    originalWidth: swap ? meta.height : meta.width,
+    originalHeight: swap ? meta.width : meta.height,
+  };
+  if (!keepMaster) return base;
+  const fmt = String(meta.format ?? '');
+  const rawHash = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  const masterName = `imp-${rawHash}-${importSlug(original)}-original.${MASTER_EXT[fmt] ?? 'bin'}`;
+  let model: Awaited<ReturnType<typeof modelCopy>>;
+  try {
+    await writeOnce(dir, masterName, raw, owner);
+    model = await modelCopy(raw, meta);
+  } catch {
+    throw new ImportPictureError('Could not save the original picture', 500);
+  }
+  const modelName = model.data ? `imp-${rawHash}-${importSlug(original)}-model.${model.ext}` : masterName;
+  if (model.data) {
+    try { await writeOnce(dir, modelName, model.data, owner); } catch { throw new ImportPictureError('Could not save the picture', 500); }
+  }
+  return {
+    ...base,
+    masterUrl: `/generated/${masterName}`,
+    masterBytes: raw.length,
+    masterFormat: MASTER_EXT[fmt] ?? fmt,
+    modelUrl: `/generated/${modelName}`,
+    modelWidth: model.width,
+    modelHeight: model.height,
+    modelBytes: model.data ? model.data.length : raw.length,
+  };
+}
+
 export async function handleImportPicture(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') {
@@ -110,74 +205,14 @@ export async function handleImportPicture(req: NextApiRequest, res: NextApiRespo
     if (err instanceof TooLarge) return res.status(413).json({ error: 'Picture too large (max 80 MB)' });
     return res.status(400).json({ error: 'Could not read the upload' });
   }
-  if (raw.length === 0) return res.status(400).json({ error: 'Empty upload' });
   const original = header(req, 'x-ars-name') || 'picture';
-
-  let out: { data: Buffer; info: sharp.OutputInfo };
-  let meta: sharp.Metadata;
   try {
-    meta = await sharp(raw, { limitInputPixels: 120_000_000 }).metadata();
-    if (!meta.width || !meta.height) throw new Error('no size');
-    out = await sharp(raw, { limitInputPixels: 120_000_000 })
-      .rotate()
-      .resize(IMPORT_MAX_DIMENSION, IMPORT_MAX_DIMENSION, { fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 92 })
-      .toBuffer({ resolveWithObject: true });
-  } catch {
-    return res.status(422).json({ error: `${original}: not a picture this machine can read` });
-  }
-
-  const hash = createHash('sha256').update(out.data).digest('hex').slice(0, 16);
-  const name = `imp-${hash}-${importSlug(original)}.webp`;
-  const dir = generatedDir();
-  await fs.mkdir(dir, { recursive: true });
-  try {
-    await fs.writeFile(path.join(dir, name), out.data, { flag: 'wx' });
+    const stored = await storeImportedPicture(raw, original, header(req, 'x-ars-project'), header(req, 'x-ars-master') === '1');
+    return res.status(200).json(stored);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return res.status(500).json({ error: 'Could not save the picture' });
+    if (err instanceof ImportPictureError) return res.status(err.status).json({ error: err.message });
+    return res.status(500).json({ error: 'Could not save the picture' });
   }
-  const owner = cleanProjectId(header(req, 'x-ars-project'));
-  if (owner) {
-    await fs.writeFile(path.join(dir, ownerSidecarName(name)), JSON.stringify(makeOwnerRecord(owner)), { flag: 'wx' }).catch(() => {});
-  }
-  const swap = (meta.orientation ?? 1) >= 5;
-  const base = {
-    url: `/generated/${name}`,
-    name: original,
-    width: out.info.width,
-    height: out.info.height,
-    bytes: out.data.length,
-    originalWidth: swap ? meta.height : meta.width,
-    originalHeight: swap ? meta.width : meta.height,
-  };
-  // The master is opt-in (`x-ars-master: 1`, sent by the Import node): canvas ingests and sketch saves only need the
-  // working copy.
-  if (header(req, 'x-ars-master') !== '1') return res.status(200).json(base);
-  // Master: the original bytes, unchanged (content-addressed on those bytes). Model copy only when needed.
-  const fmt = String(meta.format ?? '');
-  const rawHash = createHash('sha256').update(raw).digest('hex').slice(0, 16);
-  const masterName = `imp-${rawHash}-${importSlug(original)}-original.${MASTER_EXT[fmt] ?? 'bin'}`;
-  let model: Awaited<ReturnType<typeof modelCopy>>;
-  try {
-    await writeOnce(dir, masterName, raw, owner);
-    model = await modelCopy(raw, meta);
-  } catch {
-    return res.status(500).json({ error: 'Could not save the original picture' });
-  }
-  const modelName = model.data ? `imp-${rawHash}-${importSlug(original)}-model.${model.ext}` : masterName;
-  if (model.data) {
-    try { await writeOnce(dir, modelName, model.data, owner); } catch { return res.status(500).json({ error: 'Could not save the picture' }); }
-  }
-  return res.status(200).json({
-    ...base,
-    masterUrl: `/generated/${masterName}`,
-    masterBytes: raw.length,
-    masterFormat: MASTER_EXT[fmt] ?? fmt,
-    modelUrl: `/generated/${modelName}`,
-    modelWidth: model.width,
-    modelHeight: model.height,
-    modelBytes: model.data ? model.data.length : raw.length,
-  });
 }
 
 export default withPrincipal(handleImportPicture, { allowLocal: true });

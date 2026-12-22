@@ -120,7 +120,7 @@ describe('R18 FACE — card wiring (RS-3, RS-4)', () => {
     expect(CARD).toMatch(/node\.type === RESIZE_TYPE \|\| node\.variants\.filter\(\(v\) => v\.image\)\.length > 1 \? styles\.previewBadgeTop/);
     expect(FACE).toMatch(/<ModelChip node=\{node\} placement="card"/);
     expect(FACE).toMatch(/<GenerateVersionStrip node=\{node\} \/>/);
-    expect(CARD).toMatch(/node\.type !== 'generate' && node\.type !== RESIZE_TYPE && <VersionScrubber/);
+    expect(CARD).toMatch(/node\.type !== 'generate' && node\.type !== RESIZE_TYPE && node\.type !== 'cut' && <VersionScrubber/);
   });
   it('corner double-click fits the RESULT picture (R17 picture fit reused)', () => {
     expect(CARD).toMatch(/WHOLE_PICTURE_TYPES = new Set\(\['import', 'generate', 'image-expand'\]\)/);

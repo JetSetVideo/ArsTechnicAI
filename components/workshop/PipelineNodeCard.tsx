@@ -36,6 +36,7 @@ import {
   visibleFitMaxH, type FirstPictureState, type PictureFitKind, type PictureLock, type Rect,
 } from '@/lib/pipeline/cardFit';
 import { foldedSocketCount, FOLDED_SOCKET_Y } from '@/lib/pipeline/nodeSizing';
+import { collapsedDeckOffset, collapsedDeckRise } from '@/lib/canvas/deckFan';
 import { AddSlotChooser, announceLanding, clickAddSlot, routeDroppedWire, useAddSlotChooser } from './prompt/addSlot';
 import promptStyles from './prompt/PromptComposition.module.css';
 import { PromptUnrolled } from './prompt/PromptText';
@@ -1318,7 +1319,10 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
     ? []
     : node.variants.filter((v) => v.id !== (active?.id ?? node.activeVariantId));
   const stackOpen = !!node.deckOpen && buriedVariants.length > 0;
-  const stackCards = stackOpen ? buriedVariants : buriedVariants.slice(0, 3);
+  // Collapsed preview keeps every buried picture: each one needs its own border strip.
+  const stackCards = buriedVariants;
+  const deckRise = stackOpen ? 0 : collapsedDeckRise(stackCards.length);
+  const peekVariant = !stackOpen && peekVariantId ? stackCards.find((v) => v.id === peekVariantId) : undefined;
   const canFanStack = picture && buriedVariants.length > 0 && !folded;
   // R15.2 CH-13 / CH-9b: a Character shows its own name (+ the id chip) and its status as the subtitle.
   const importLabels = picture
@@ -1374,7 +1378,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
         top: fold ? fold.top : pos.y + shiftY,
         width: folded ? NODE_W : size.w,
         height: folded ? NODE_H : size.h,
-        zIndex: fold ? foldCount - foldIndex! : (resizing || connectorOpen ? 50 : isSelected ? 20 : 10),
+        zIndex: fold ? foldCount - foldIndex! : (resizing || connectorOpen ? 50 : peekVariantId ? 45 : isSelected ? 20 : 10),
         ['--stage-color' as string]: stage.color,
         ['--family-color' as string]: cardFamilies(node).color,
         ['--family-gradient' as string]: cardFamilies(node).gradient,
@@ -1397,16 +1401,16 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
       }}
       title={emptyPicture ? 'Click to choose pictures' : undefined}
     >
-      {/* Interactive version stack — hover peeks a card; click brings it to front */}
+      {/* Interactive version stack — hover a border strip to see that picture; click brings it to front */}
       {stackCards.map((variant, i) => {
         const peek = peekVariantId === variant.id;
-        const stepX = stackOpen ? Math.min(56, Math.max(28, Math.round(size.w * 0.14))) : 7;
-        const stepY = stackOpen ? 18 : 7;
-        const baseX = (i + 1) * stepX;
-        const baseY = -(i + 1) * stepY;
-        const pullX = peek ? baseX + (stackOpen ? 12 : 16) : baseX;
-        const pullY = peek ? baseY - (stackOpen ? 10 : 12) : baseY;
-        const scale = stackOpen ? 0.92 : 1 - Math.min(0.1, (i + 1) * 0.02);
+        const stepX = Math.min(56, Math.max(28, Math.round(size.w * 0.14)));
+        const stepY = 18;
+        const fan = stackOpen ? { x: (i + 1) * stepX, y: -(i + 1) * stepY } : collapsedDeckOffset(i, stackCards.length);
+        // Expanded fan still pulls the hovered card. Collapsed strips stay put so the cursor can cross to the next border.
+        const pullX = stackOpen && peek ? fan.x + 12 : fan.x;
+        const pullY = stackOpen && peek ? fan.y - 10 : fan.y;
+        const scale = stackOpen ? 0.92 : 1;
         return (
           <button
             key={variant.id}
@@ -1418,13 +1422,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
             aria-label={`Bring ${variant.label || `version ${variant.version ?? i + 1}`} to front`}
             style={{
               transform: `translate(${pullX}px, ${pullY}px) scale(${scale})`,
-              opacity: stackOpen ? 0.95 : 0.78 - i * 0.18,
+              opacity: stackOpen ? 0.95 : 1,
               // Front card stays above the stack; only a hovered peek rises over it.
-              zIndex: peek ? 5 : stackOpen ? 0 : -1 - i,
+              zIndex: stackOpen && peek ? 5 : stackOpen ? 0 : -1 - i,
             }}
             onPointerDown={(e) => e.stopPropagation()}
             onPointerEnter={() => setPeekVariantId(variant.id)}
-            onPointerLeave={() => setPeekVariantId((cur) => (cur === variant.id ? null : cur))}
+            onPointerLeave={(e) => {
+              const next = e.relatedTarget as HTMLElement | null;
+              if (next?.closest?.('[data-deck-card]')) return;
+              setPeekVariantId((cur) => (cur === variant.id ? null : cur));
+            }}
             onClick={(e) => {
               e.stopPropagation();
               usePipelineStore.getState().selectVariant(node.id, variant.id);
@@ -1442,6 +1450,17 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
           </button>
         );
       })}
+      {/* Hovered border: the picture sits to the side (opposite axis from the upward fan) so the strips stay free. */}
+      {peekVariant?.image && (
+        <div
+          className={styles.deckPeek}
+          data-deck-peek
+          aria-hidden
+          style={{ ['--deck-rise' as string]: `${deckRise}px` }}
+        >
+          <img src={peekVariant.image} alt="" draggable={false} />
+        </div>
+      )}
 
       <div className={styles.node} style={{ zIndex: 2 }}>
         {isScriptNode ? (
@@ -1528,7 +1547,8 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     </>
                   ) : importLabels.title}
                 </div>
-                {panelEntry?.Subtitle && !folded
+                {node.type === 'import' ? null
+                  : panelEntry?.Subtitle && !folded
                   ? <panelEntry.Subtitle node={node} className={styles.nodeSubtitle} />
                   : noCardRun
                   ? <NoRunSubtitle node={node} base={importLabels.subtitle} apiKey={apiKey} />
@@ -1581,7 +1601,7 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                     style={WHOLE_PICTURE_TYPES.has(node.type) ? { objectFit: 'contain' } : undefined} />
                   <LayerOverlay variant={active} />
                   {/* R17 FACE (L7): the Generate face draws its own results strip (GenerateVersionStrip). */}
-                  {!folded && !SENTENCE_FACE_TYPES.has(node.type) && node.type !== 'generate' && node.type !== RESIZE_TYPE && <VersionScrubber node={node} active={active} />}
+                  {!folded && !SENTENCE_FACE_TYPES.has(node.type) && node.type !== 'generate' && node.type !== RESIZE_TYPE && node.type !== 'cut' && <VersionScrubber node={node} active={active} />}
                   {picture && (
                     <button type="button" className={importStyles.cardAdd} title="Add more pictures or a folder (in the inspector)"
                       onClick={(e) => { e.stopPropagation(); requestImport(node.id, 'files'); }}>
@@ -1607,10 +1627,14 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                   </span>
                 </div>
               )}
-              {(() => { const Face = folded ? undefined : panelEntry?.Card; return Face ? <Face node={node} active={active} /> : null; })()}
+              {(() => {
+                // Picture imports dock the face UNDER the preview so the strip never covers the image.
+                const Face = folded || (node.type === 'import' && !!active?.image) ? undefined : panelEntry?.Card;
+                return Face ? <Face node={node} active={active} /> : null;
+              })()}
               {/* R15 CS-1 / CH-1: no footer on cards without a card Run — the versions badge sits inside the picture / face,
                   with its meaning written out ("1 version"). */}
-              {noCardRun && !picture && !folded && (
+              {noCardRun && !picture && node.type !== 'import' && !folded && (
                 <button
                   type="button"
                   data-deck
@@ -1629,6 +1653,9 @@ export const PipelineNodeCard: React.FC<Props> = React.memo(function PipelineNod
                 </button>
               )}
             </div>}
+            {node.type === 'import' && !!active?.image && !folded && !cardFolded && panelEntry?.Card
+              ? <panelEntry.Card node={node} active={active} />
+              : null}
 
             {!picture && !noCardRun && (
               <div className={styles.nodeFooter}>

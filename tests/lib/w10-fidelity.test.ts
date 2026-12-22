@@ -346,9 +346,10 @@ describe('7 · picture imports keep the original bytes as master; Generate gets 
     expect(modelSrc(v)).toBe(r.body.modelUrl);
     expect(isLossless(v)).toBe(true);
     const sizes = pictureSizes(meta);
-    expect(sizes.line).toBe('original 3120 × 4200 px · card copy 1521 × 2048');
-    expect(sizes.detail).toMatch(/Original PNG 3120 × 4200 px · .* \(kept unchanged\) · card copy WebP 1521 × 2048 · .* · AI gets 3043 × 4096/);
+    expect(sizes.line).toBe('3120 × 4200 px · shown 1521 × 2048');
+    expect(sizes.detail).toMatch(/PNG 3120 × 4200 px · .* kept unchanged · card copy WebP 1521 × 2048 · .* · AI gets 3043 × 4096/);
     expect(pictureFormats([v])).toBe('1 PNG');
+    expect(pictureFormats([{ ...v, label: 'SB01_6p_raging_coal.png', meta: { ...meta, name: 'SB01_6p_raging_coal.png', masterFormat: 'webp' } }])).toBe('1 PNG');
   });
 
   it('a small JPEG is sent as-is (model url = master); without x-ars-master only the working copy is written', async () => {
@@ -359,7 +360,7 @@ describe('7 · picture imports keep the original bytes as master; Generate gets 
     const plain = await post('other.jpg', await sharp({ create: { width: 30, height: 20, channels: 3, background: '#999' } }).jpeg().toBuffer(), false);
     expect(plain.body.masterUrl).toBeUndefined();
     // legacy import (no master) is described honestly
-    expect(pictureSizes({ width: 1521, height: 2048, originalWidth: 3120, originalHeight: 4200 }).line).toBe('copy 1521 × 2048 of 3120 × 4200 px');
+    expect(pictureSizes({ width: 1521, height: 2048, originalWidth: 3120, originalHeight: 4200 }).line).toBe('shown 1521 × 2048 of 3120 × 4200 px');
   });
 
   it('a picture with drawing marks keeps its working copy (marks are baked on that)', () => {

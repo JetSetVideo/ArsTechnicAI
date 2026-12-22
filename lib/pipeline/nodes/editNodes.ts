@@ -41,15 +41,15 @@ export const editNodeDefs: NodeDefBuilder = (kit) => {
     },
     'edit-character': {
       type: 'edit-character', stage: 'visual',
-      title: 'Character & expression', subtitle: 'Banana 3 · restyle a character, change face or pose', icon: 'user',
+      title: 'Character & expression', subtitle: 'Banana 3 · replace a character, or change clothes, face or pose', icon: 'user',
       execution: 'nb3',
       // W10 fix (lane reuse): a wired Character (name, look, model sheet) says who to keep / change.
       inputs: [image, notes, { id: 'characters', label: 'Character', type: 'character' as const, optional: true, multi: true }], outputs: out,
       params: [
-        { id: 'who', label: 'Which character', widget: 'text', section: 'Change', default: 'the main character', placeholder: 'the woman in the red coat' },
-        { id: 'change', label: 'Change appearance to (optional)', widget: 'textarea', section: 'Change', default: '',
-          placeholder: 'an older sailor with a grey beard and oilskin jacket…' },
-        { id: 'to', label: 'New expression / pose (optional)', widget: 'textarea', section: 'Change', default: '',
+        { id: 'who', label: 'Who in the picture', widget: 'text', section: 'Change', default: 'the main character', placeholder: 'the woman in the red coat' },
+        { id: 'change', label: 'Clothes or look (optional)', widget: 'textarea', section: 'Change', default: '',
+          placeholder: 'a worn miner shirt, or an older sailor with a grey beard…' },
+        { id: 'to', label: 'Expression or pose (optional)', widget: 'textarea', section: 'Change', default: '',
           placeholder: 'a weary half-smile, eyes toward the horizon' },
         { id: 'keepPose', label: 'Pose', widget: 'select', section: 'Change', default: 'yes',
           options: kit.opts(['yes', 'Keep exact pose'], ['no', 'Pose may adapt']) },

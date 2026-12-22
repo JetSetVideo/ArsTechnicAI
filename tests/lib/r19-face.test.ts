@@ -51,7 +51,8 @@ describe('editSentence — one sentence per tool (P4)', () => {
     expect(q.dim).toBe(true);
     expect(q.text).toMatch(/^what\? — say what should change$/);
     expect(editSentenceText(editSentence('edit-time-weather', { time: 'keep', weather: 'keep' }))).toMatch(/pick a time or a weather/);
-    expect(editSentenceText(editSentence('edit-character', {}))).toBe('Change the main character into what? — describe a look or an expression at 2K');
+    expect(editSentenceText(editSentence('edit-character', {}))).toBe('Replace the main character with whom? — wire a Character, or describe a look or an expression at 2K');
+    expect(editSentenceText(editSentence('edit-character', {}, { wiredCharacter: 'Len Ancestor' }))).toBe('Replace the main character with Len Ancestor at 2K');
   });
 
   it('wired words / masks change the sentence (the request carries them)', () => {
@@ -102,7 +103,7 @@ describe('card wiring (source gates)', () => {
   });
   it('the 12 tools show the whole picture and no hover scrubber', () => {
     expect(card).toMatch(/for \(const t of SENTENCE_FACE_TYPES\) WHOLE_PICTURE_TYPES\.add\(t\)/);
-    expect(card).toMatch(/!SENTENCE_FACE_TYPES\.has\(node\.type\) && node\.type !== 'generate' && node\.type !== RESIZE_TYPE && <VersionScrubber/);
+    expect(card).toMatch(/!SENTENCE_FACE_TYPES\.has\(node\.type\) && node\.type !== 'generate' && node\.type !== RESIZE_TYPE && node\.type !== 'cut' && <VersionScrubber/);
   });
   it('no price and no run on the face', () => {
     expect(face).not.toMatch(/formatUsd|estimatePlanUsd|runNode\(|nodeRunEstimate/);
